@@ -23,7 +23,7 @@ Every layer (the shared layer, `[profile.<p>]`, `[machine.<m>]`) takes these:
 | `apps.<name>` | `domain`, `process` (restarted after a change), `launch` (start it when it is not running), `values` |
 | `appearance` | `dark`, `auto_switch` (booleans), `accent` (`multicolor`, `graphite`, `red`, `orange`, `yellow`, `green`, `blue`, `purple`, `pink`), `highlight` (a color name or `default`), `icon_theme`, `icon_tint`, `scrollbars` (`WhenScrolling`, `Automatic`, `Always`, or `default`) |
 | `menubar` | `hide_extras`, `show_extras` (plain names such as `TimeMachine`; a path is refused) |
-| `dock` | `left`, `right`: paths, `~/…`, `spacer`, `spacer:small`, `spacer:flex`, `other:<type>` |
+| `dock` | `left`, `right`: paths, `~/…`, `spacer`, `spacer:small`, `spacer:flex`, `other:<type>` ([The Dock](dock.md)) |
 | `wallpaper` | `{ source = "url", url, sha256 }`, `{ source = "file", path }` (in the repo), `{ source = "system", path }`, `{ source = "path", path }`, each with an optional `title` |
 | `terminal` | `plist`, a file in the repo |
 | `sudo` | `touch_id = true`; `false` leaves the setting as it is |

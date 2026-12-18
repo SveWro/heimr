@@ -183,6 +183,7 @@ anything else.
 | [Example configurations](docs/examples.md) | six small files for typical Macs, each tried on a new Mac |
 | [Everyday use](docs/everyday.md) | changes in both directions, conflicts, removing and updating programs, the agent |
 | [Troubleshooting](docs/troubleshooting.md) | what common messages mean and how to go on |
+| [The Dock](docs/dock.md) | arranging it with the mouse or from the command line, a different Dock on one Mac |
 | [Commands](docs/commands.md) | every command and flag |
 | [heimr.toml](docs/config.md) | layers, every key, which layer a capture writes to, several Macs in one repository |
 | [The agent](docs/agent.md) | unattended runs, what a Mac allows, the checks before anything is applied |

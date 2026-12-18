@@ -233,6 +233,7 @@ pub fn plan(
     let areas = areas::all();
     print_plan(ctx, &areas, &sel);
     restart_note(&sel);
+    dock_note(&rows, &sel);
     let root = sel.iter().filter(|r| r.entry.needs_root).count();
     ui::blank();
     if !all {
@@ -251,6 +252,36 @@ pub fn plan(
         ),
     );
     Ok(left_unread(2))
+}
+
+fn installs(sel: &[&Row]) -> bool {
+    sel.iter().any(|r| r.entry.area() == AreaKind::Packages)
+}
+
+fn dock_note(rows: &[Row], sel: &[&Row]) {
+    if !installs(sel) {
+        return;
+    }
+    let waiting: Vec<&str> = rows
+        .iter()
+        .filter(|r| r.entry.area() == AreaKind::Dock && r.status == Status::InSync)
+        .filter_map(|r| r.entry.note.as_deref()?.strip_prefix(areas::dock::SKIPPED))
+        .flat_map(|apps| apps.split(", "))
+        .filter(|app| !app.starts_with("other:"))
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    ui::note(&format!(
+        "{} {} into the Dock as soon as {} installed",
+        waiting.join(", "),
+        if waiting.len() == 1 { "goes" } else { "go" },
+        if waiting.len() == 1 {
+            "it is"
+        } else {
+            "they are"
+        }
+    ));
 }
 
 fn restart_note(sel: &[&Row]) {
@@ -432,8 +463,11 @@ pub fn apply(
         ControlFlow::Continue(sel) => sel,
         ControlFlow::Break(code) => return Ok(left_unread(code)),
     };
-    let (applied, failed) = run.apply_rows(state, &sel)?;
-    let remaining = run.still_differing(state, &sel, &applied)?;
+    let (applied, mut failed) = run.apply_rows(state, &sel)?;
+    let mut remaining = run.still_differing(state, &sel, &applied)?;
+    if installs(&sel) {
+        remaining += run.dock_newcomers(state, &rows, &mut failed)?;
+    }
     let code = report_applied(&sel, &applied, &failed, remaining)?;
     if unread.is_empty() {
         return Ok(code);
@@ -487,6 +521,7 @@ impl ApplyRun<'_> {
         }
         print_plan(self.ctx, &self.areas, &sel);
         restart_note(&sel);
+        dock_note(rows, &sel);
         if yes && !all {
             pending_hint(rows, &sel, &self.scope(), false);
         }
@@ -687,6 +722,33 @@ impl ApplyRun<'_> {
         apply_selected(self.ctx, state, &again, true)
     }
 
+    fn dock_newcomers(
+        &self,
+        state: &mut State,
+        before: &[Row],
+        failed: &mut Vec<String>,
+    ) -> Result<usize> {
+        let settled: HashSet<String> = before
+            .iter()
+            .filter(|r| r.entry.area() == AreaKind::Dock && r.status == Status::InSync)
+            .map(|r| r.entry.key())
+            .collect();
+        if settled.is_empty() {
+            return Ok(0);
+        }
+        let fresh = collect(self.ctx, state, Some(AreaKind::Dock.name()), self.filter)?;
+        let sel: Vec<&Row> = fresh
+            .iter()
+            .filter(|r| r.status == Status::Apply && settled.contains(&r.entry.key()))
+            .collect();
+        if sel.is_empty() {
+            return Ok(0);
+        }
+        let done = apply_selected(self.ctx, state, &sel, true)?;
+        failed.extend(done.failed);
+        self.still_differing(state, &sel, &done.keys)
+    }
+
     fn still_differing(
         &self,
         state: &State,
@@ -817,6 +879,8 @@ fn apply_areas(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row], attended: bool)
                 n(mine.len(), "change", "changes")
             ));
         }
+        let fresh = after_installs(ctx, a.as_ref(), &mine, &run.applied);
+        let mine: Vec<&Entry> = fresh.as_ref().map_or(mine, |f| f.iter().collect());
         let done = match a.apply(ctx, &mine) {
             Ok(d) => d,
             Err(e) => {
@@ -830,6 +894,20 @@ fn apply_areas(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row], attended: bool)
         run.refused.extend(done.refused);
     }
     run
+}
+
+fn after_installs(
+    ctx: &Ctx,
+    area: &dyn Area,
+    mine: &[&Entry],
+    applied: &HashSet<String>,
+) -> Option<Vec<Entry>> {
+    if area.kind() != AreaKind::Dock || applied.is_empty() {
+        return None;
+    }
+    let mut now = area.entries(ctx).ok()?;
+    now.retain(|e| e.unreadable.is_none() && mine.iter().any(|m| m.key() == e.key()));
+    (now.len() == mine.len()).then_some(now)
 }
 
 fn quiet_followups(followups: &mut Vec<FollowUp>, notes: &mut Vec<String>) {
@@ -862,7 +940,7 @@ fn remember_applied(
     applied: &HashSet<String>,
     state: &mut State,
 ) -> Result<()> {
-    let mut now: HashMap<String, String> = HashMap::new();
+    let mut now: HashMap<String, (String, String)> = HashMap::new();
     for a in areas {
         let touched = sel
             .iter()
@@ -875,14 +953,17 @@ fn remember_applied(
                 fresh
                     .iter()
                     .filter(|e| applied.contains(&e.key()) && e.unreadable.is_none())
-                    .map(|e| (e.key(), e.mac_canon())),
+                    .map(|e| (e.key(), (e.mac_canon(), e.repo_canon()))),
             );
         }
     }
     for r in sel {
-        let want = r.entry.repo_canon();
-        if now.get(&r.entry.key()) == Some(&want) {
-            state.set(&r.entry.key(), want);
+        let key = r.entry.key();
+        let Some((mac, repo)) = now.remove(&key) else {
+            continue;
+        };
+        if mac == r.entry.repo_canon() || mac == repo {
+            state.set(&key, mac);
         }
     }
     state.save(ctx.sys)

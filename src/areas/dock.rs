@@ -12,6 +12,7 @@ use toml_edit::{DocumentMut, Item, TableLike};
 
 pub struct Dock;
 pub const DOMAIN: &str = "com.apple.dock";
+pub const SKIPPED: &str = "not on this Mac, skipped: ";
 
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
@@ -386,7 +387,7 @@ impl Area for Dock {
             let note = if missing.is_empty() {
                 None
             } else {
-                Some(format!("not on this Mac, skipped: {}", missing.join(", ")))
+                Some(format!("{SKIPPED}{}", missing.join(", ")))
             };
             let mut entry = dock_entry(side, Some(Val::List(repo)), mac, note);
             if read.is_none() {

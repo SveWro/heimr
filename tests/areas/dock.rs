@@ -1450,3 +1450,93 @@ fn a_full_path_after_after_picks_that_entry_among_two_with_the_same_name() {
         text(&sys)
     );
 }
+
+fn rectangle_after_one_apply(dock_now: &[&str]) {
+    let bundle = "brew bundle install --no-upgrade --verbose --file /tmp/heimr-Brewfile";
+    let sys = two_apps_in_the_dock(
+        "[machine.Air]\n\n[packages]\ncasks = [\"rectangle\"]\n\n[dock]\nleft = [\"/Applications/Safari.app\", \"/Applications/Rectangle.app\"]\n",
+    );
+    dock_export(&sys, dock_now);
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[]}"#,
+    );
+    sys.set_output(bundle, 0, "");
+    sys.set_output_after(
+        bundle,
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[{"token":"rectangle","full_token":"rectangle"}]}"#,
+    );
+    sys.set_file_after(
+        bundle,
+        Path::new("/Applications/Rectangle.app/Contents/Info.plist"),
+        b"",
+    );
+    let (ctx, mut state) = load(&sys);
+    let code = commands::apply(
+        &ctx,
+        &mut state,
+        None,
+        None,
+        ApplyOptions::default().all(true).yes(true),
+    )
+    .unwrap();
+    assert!(sys.called(bundle), "{:?}", sys.calls());
+    let (status, lists) = status_of(&sys, "dock", "dock/left");
+    assert_eq!(status, Status::InSync, "{lists}");
+    assert_eq!(
+        lists.matches("/Applications/Rectangle.app").count(),
+        3,
+        "{lists}"
+    );
+    assert_eq!(code, 0);
+    assert_eq!(
+        state.get("dock/left"),
+        Some("list:/Applications/Safari.app\u{1f}/Applications/Rectangle.app")
+    );
+}
+
+#[test]
+fn an_app_installed_in_the_same_run_goes_into_the_dock_at_once() {
+    rectangle_after_one_apply(&["/Applications/Safari.app", "/Applications/Mail.app"]);
+}
+
+#[test]
+fn an_installed_app_joins_a_dock_that_was_in_sync_before() {
+    rectangle_after_one_apply(&["/Applications/Safari.app"]);
+}
+
+#[test]
+fn plan_names_the_app_that_joins_the_dock_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = two_apps_in_the_dock(
+        "[machine.Air]\n\n[packages]\ncasks = [\"rectangle\"]\n\n[dock]\nleft = [\"/Applications/Safari.app\", \"/Applications/Rectangle.app\", \"/Applications/Mail.app\"]\n",
+    );
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[]}"#,
+    );
+    let (ctx, mut state) = load(&sys);
+    commands::plan(
+        &ctx,
+        &mut state,
+        None,
+        None,
+        commands::PlanOptions::default().all(true),
+    )
+    .unwrap();
+}
+
+#[test]
+fn plan_names_the_app_that_joins_the_dock() {
+    let out = printed!("plan_names_the_app_that_joins_the_dock_scenario");
+    assert!(
+        out.contains("/Applications/Rectangle.app goes into the Dock as soon as it is installed"),
+        "{out}"
+    );
+}

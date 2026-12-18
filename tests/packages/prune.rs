@@ -1669,6 +1669,7 @@ fn prune_respects_manage_and_protects_ignored_packages() {
 
 #[test]
 fn the_second_password_prompt_names_what_homebrew_removes() {
+    crate::support::apart!("the_second_password_prompt_names_what_homebrew_removes");
     let sys = setup("");
     sys.set_output(
         INFO_CALL,

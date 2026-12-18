@@ -89,8 +89,8 @@ fn dock_applied_together_with_the_app_it_lists() {
     let (after, detail) = status_of(&sys, "dock", "dock/left");
     assert_eq!(
         after,
-        Status::Apply,
-        "the Dock got what was applied and the new tile is still pending: {detail}"
+        Status::InSync,
+        "the app arrives before the Dock is rebuilt: {detail}"
     );
 }
 
@@ -117,7 +117,7 @@ fn first_apply_all_with_the_app_it_lists() {
         .unwrap();
     }
     let (after, detail) = status_of(&sys, "dock", "dock/left");
-    assert_eq!(after, Status::Apply, "{detail}");
+    assert_eq!(after, Status::InSync, "{detail}");
 }
 
 #[test]

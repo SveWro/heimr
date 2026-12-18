@@ -225,6 +225,7 @@ fn without_a_password_the_app_store_is_left_out() {
 
 #[test]
 fn homebrew_asking_for_a_password_prompts_once_and_is_retried() {
+    crate::support::apart!("homebrew_asking_for_a_password_prompts_once_and_is_retried");
     let sys = setup_as(
         "TestMac",
         &format!("{ONLY_PACKAGES}[packages]\ncasks = [\"zed\"]\n"),
@@ -440,6 +441,7 @@ fn one_command_keeps_its_runs_in_one_log() {
 
 #[test]
 fn apply_asks_once_when_homebrew_wants_a_password_and_installs_again() {
+    crate::support::apart!("apply_asks_once_when_homebrew_wants_a_password_and_installs_again");
     let sys = setup_as(
         "TestMac",
         &format!("{ONLY_PACKAGES}[packages]\ncasks = [\"zed\"]\n"),

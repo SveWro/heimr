@@ -182,12 +182,28 @@ macro_rules! rerun {
     };
 }
 
+macro_rules! apart {
+    ($test:expr) => {
+        if !$crate::support::child() {
+            let out = $crate::support::rerun_in(module_path!(), $test);
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+    };
+}
+
 macro_rules! printed {
     ($scenario:expr) => {
         $crate::support::printed_in(module_path!(), $scenario)
     };
 }
 
+pub(crate) use apart;
 pub(crate) use printed;
 pub(crate) use rerun;
 pub(crate) use scenario;

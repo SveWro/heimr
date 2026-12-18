@@ -193,7 +193,8 @@ $ heimr capture dock
 ↑↓ move · space on/off · ctrl-a all · ↵ confirm · esc cancel
 ```
 
-Both halves are already selected, so press Return.
+Both halves are already selected, so press Return. [The Dock](dock.md) covers
+gaps, folders and a Dock of its own for one Mac.
 
 ### Look at the result
 

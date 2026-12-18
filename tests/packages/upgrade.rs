@@ -2364,6 +2364,7 @@ fn a_mas_in_a_folder_writable_by_others_never_runs_as_root() {
 
 #[test]
 fn the_password_prompt_names_the_app_store_apps() {
+    crate::support::apart!("the_password_prompt_names_the_app_store_apps");
     let sys = keynote_mac();
     sys.set_output("/usr/bin/sudo -n true", 1, "");
     sys.set_output("/usr/bin/sudo -v", 0, "");

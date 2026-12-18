@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
-const SHIM: &str = "#!/bin/sh\ntarget=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) shift 2 ;;\n    --) shift; break ;;\n    -*) shift ;;\n    *) target=\"$1\"; shift ;;\n  esac\ndone\ncase \"$target\" in\n  me@b) HOME=\"$FLEET_B_HOME\" ;;\n  me@nothing) HOME=\"$FLEET_EMPTY_HOME\" ;;\n  *) echo \"ssh: Could not resolve hostname $target\" >&2; exit 255 ;;\nesac\nexport HOME\nexport HEIMR_HOME=\"$HOME\"\nexec /bin/zsh -f -c \"$*\"\n";
+const SHIM: &str = "#!/bin/sh\ntarget=\"\"\nwhile [ $# -gt 0 ]; do\n  case \"$1\" in\n    -o) shift 2 ;;\n    --) shift; break ;;\n    -*) shift ;;\n    *) target=\"$1\"; shift ;;\n  esac\ndone\ncase \"$target\" in\n  me@b) HOME=\"$FLEET_B_HOME\" ;;\n  me@nothing) HOME=\"$FLEET_EMPTY_HOME\"; set -- \"$(printf %s \"$*\" | sed -e 's#^sh -lc#sh -c#' -e 's#/opt/homebrew/bin:/usr/local/bin#/nowhere#')\" ;;\n  *) echo \"ssh: Could not resolve hostname $target\" >&2; exit 255 ;;\nesac\nexport HOME\nexport HEIMR_HOME=\"$HOME\"\nexec /bin/zsh -f -c \"$*\"\n";
 
 const CONFIG: &str = "[machine.Here]\n\n[machine.B]\nssh = \"me@b\"\n\n[machine.C]\nssh = \"me@c\"\n\n[machine.D]\nssh = \"me@nothing\"\n\n[manage]\npackages = false\ndock = false\nmenubar = false\nappearance = false\nwallpaper = false\nterminal = false\nsudo = false\nfiles = false\napps = false\n\n[defaults.\"dev.heimr.fleettest\"]\nk = 1\n";
 

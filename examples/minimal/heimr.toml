@@ -1,0 +1,20 @@
+# One Mac, a few programs and three settings.
+
+[machine.Laptop]
+
+[packages]
+formulae = ["jq", "ripgrep"]
+casks = ["rectangle"]
+
+[defaults."com.apple.dock"]
+tilesize = 48.0
+show-recents = false
+
+[defaults."com.apple.finder"]
+ShowPathbar = true
+
+# heimr status leaves these areas out until you want them.
+[manage]
+appearance = false
+dock = false
+terminal = false

@@ -1,0 +1,27 @@
+# A Mac mini without a display. The agent keeps the settings current, and
+# everything that needs root waits for heimr apply in a terminal.
+
+[machine.Mini]
+
+[machine.Mini.headless]
+sleep = 0
+disk_sleep = 0
+remote_login = true
+screen_sharing = true
+bluetooth_assistant = false
+updates = "download"
+
+[packages]
+formulae = ["htop", "tmux"]
+
+[defaults."com.apple.dock"]
+autohide = true
+
+[automation]
+auto_apply = ["defaults", "dock"]
+interval = 900
+
+[manage]
+appearance = false
+dock = false
+terminal = false

@@ -1,0 +1,121 @@
+[heimr]
+requires = "0.3.0"
+
+[settings]
+account = "me"
+noise = ["com.apple.Terminal"]
+wallpaper_dir = "~/Pictures/heimr"
+wallpaper_max_repo_size = 5242880
+catalog = "docs/catalog.md"
+
+[tap]
+name = "me/mac"
+url = "ssh://git.example/me/mac-config.git"
+
+[automation]
+auto_apply = ["defaults", "dock", "menubar"]
+notify = { ntfy = "https://ntfy.example/macs" }
+require_signed = true
+interval = 900
+
+[capture]
+wallpaper = "machine"
+
+[machine.Laptop]
+profiles = ["dev"]
+wallpaper = { source = "url", url = "https://cdn.esawebb.org/archives/images/large/weic2205a.jpg", sha256 = "99771479d4d83f439c95792b54069e7fd368f416c021346b1aa85058b3ca4d79", title = "Cosmic Cliffs" }
+
+[machine.Studio]
+profiles = ["dev", "media"]
+ssh = "me@studio.local"
+wallpaper = { source = "system", path = "/System/Library/Desktop Pictures/Solid Colors/Black.png" }
+manage = { dock = false }
+
+[machine.Studio.headless]
+sleep = 0
+wake_on_network = true
+remote_login = true
+bluetooth_assistant = false
+
+[packages]
+taps = ["hashicorp/tap"]
+formulae = ["gh", "mas", "wireguard-tools", "hashicorp/tap/terraform"]
+casks = ["stats", { name = "element", appdir = "/Applications/Messenger" }, "me/mac/nova@12"]
+appstore = [{ name = "Keynote", id = 361285480 }]
+vscode = []
+cargo = ["cargo-audit"]
+go = ["github.com/wjdp/htmltest"]
+npm = ["yarn"]
+uv = ["ruff"]
+ignore = ["3dxware"]
+
+[profile.dev.packages]
+casks = ["visual-studio-code", "zed"]
+vscode = ["ocamllabs.ocaml-platform"]
+
+[profile.media.packages]
+appstore = [{ name = "Final Cut Pro", id = 424389933 }]
+
+[machine.Laptop.defaults."com.apple.dock"]
+tilesize = 48.0
+
+[machine.Laptop.packages]
+casks = ["-zed", "aldente"]
+
+[defaults."com.apple.dock"]
+tilesize = 40.0
+showhidden = true
+
+[defaults."NSGlobalDomain"]
+"com.apple.mouse.scaling" = 0.6875
+AppleShowAllExtensions = true
+
+[defaults_host."NSGlobalDomain"]
+"com.apple.trackpad.scrollBehavior" = 2
+
+[defaults_reset]
+"com.apple.finder" = ["FXPreferredViewStyle"]
+
+[defaults_whole]
+"com.apple.symbolichotkeys" = "files/defaults/com.apple.symbolichotkeys.plist"
+
+[appearance]
+dark = true
+accent = "purple"
+icon_theme = "RegularDark"
+icon_tint = "Purple"
+scrollbars = "WhenScrolling"
+
+[apps.Stats]
+domain = "eu.exelban.Stats"
+process = "Stats"
+launch = true
+[apps.Stats.values]
+setupProcess = true
+Network_state = true
+Network_widget = "speed"
+CPU_state = false
+
+[apps.AlDente]
+domain = "com.apphousekitchen.aldente-pro"
+[apps.AlDente.values]
+chargeVal = 80.0
+
+[menubar]
+hide_extras = ["TimeMachine"]
+show_extras = ["TimeMachine"]
+
+[dock]
+left = ["/System/Applications/System Settings.app", "spacer:small", "/Applications/Stats.app"]
+right = ["~/Downloads"]
+
+[terminal]
+plist = "files/defaults/com.apple.Terminal.plist"
+
+[sudo]
+touch_id = true
+
+[files]
+dir = "files/home"
+early = [".ssh/config"]
+mode = { ".ssh/config" = "600" }

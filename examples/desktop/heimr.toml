@@ -1,0 +1,42 @@
+# How the Mac looks: light and dark, Dock, desktop picture, settings of an app,
+# and Touch ID for sudo.
+
+[machine.Laptop]
+wallpaper = { source = "system", path = "/System/Library/Desktop Pictures/Solid Colors/Cyan.png", title = "Cyan" }
+
+[packages]
+casks = ["stats"]
+
+[appearance]
+dark = true
+accent = "purple"
+highlight = "purple"
+scrollbars = "Always"
+
+[dock]
+left = [
+  "/System/Applications/Apps.app",
+  "/System/Applications/Mail.app",
+  "/System/Applications/Calendar.app",
+  "spacer:small",
+  "/System/Applications/Utilities/Terminal.app",
+  "/System/Applications/System Settings.app",
+]
+right = ["~/Downloads"]
+
+# Stats reads these values only when it starts, so heimr restarts it.
+[apps.Stats]
+domain = "eu.exelban.Stats"
+process = "Stats"
+launch = true
+
+[apps.Stats.values]
+setupProcess = true
+CPU_state = true
+GPU_state = false
+
+[sudo]
+touch_id = true
+
+[manage]
+terminal = false

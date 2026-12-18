@@ -1,0 +1,29 @@
+# Control sends signed requests, and the two nodes carry them out.
+
+[machine.Control]
+
+[machine.node-01]
+profiles = ["node"]
+
+[machine.node-02]
+profiles = ["node"]
+
+# {machine} becomes the name of each Mac.
+[profile.node]
+ssh = "admin@{machine}.local"
+
+[profile.node.packages]
+formulae = ["tmux"]
+
+[profile.node.defaults."com.apple.dock"]
+autohide = true
+
+[automation]
+auto_apply = ["defaults", "dock"]
+require_signed = true
+remote = "manage"
+
+[manage]
+appearance = false
+dock = false
+terminal = false

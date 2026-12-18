@@ -1,0 +1,24 @@
+# Programs from every source except the App Store, which needs an Apple Account.
+# go, node, rust and uv are listed, so they stay when a tool goes away.
+
+[machine.Laptop]
+
+[packages]
+formulae = ["git", "go", "jq", "node", "rust", "uv"]
+casks = ["font-fira-code", "visual-studio-code"]
+vscode = ["editorconfig.editorconfig"]
+cargo = ["hexyl"]
+go = ["github.com/rakyll/hey"]
+npm = ["cowsay"]
+uv = ["pycowsay"]
+# Installed by hand on purpose: status hides it, and prune keeps it.
+ignore = ["docker-desktop"]
+
+[files]
+mode = { ".ssh/config" = "600" }
+early = [".ssh/config"]
+
+[manage]
+appearance = false
+dock = false
+terminal = false

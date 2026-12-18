@@ -1,0 +1,38 @@
+[package]
+name = "heimr"
+version = "0.3.0"
+edition = "2021"
+description = "Sync the setup of your Macs with a Git repository in both directions"
+license = "GPL-3.0-only"
+repository = "https://github.com/SveWro/heimr"
+homepage = "https://heimr.sh"
+readme = "README.md"
+keywords = ["macos", "dotfiles", "homebrew", "defaults", "configuration"]
+categories = ["command-line-utilities", "config"]
+publish = false
+
+[lib]
+name = "heimr"
+path = "src/lib.rs"
+
+[[bin]]
+name = "heimr"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+plist = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+toml_edit = "0.22"
+
+[profile.dist]
+inherits = "release"
+lto = "thin"
+
+[package.metadata.dist]
+dist = true

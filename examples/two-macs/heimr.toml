@@ -1,0 +1,36 @@
+# A laptop and a desktop. Both get the shared part, and each has its own.
+
+[machine.Laptop]
+profiles = ["travel"]
+
+[machine.Studio]
+
+# The big display gets a bigger Dock.
+[machine.Studio.defaults."com.apple.dock"]
+tilesize = 64.0
+
+# "-tree" takes a shared entry out again.
+[machine.Studio.packages]
+formulae = ["-tree", "ffmpeg"]
+
+# Every Mac that lists the profile gets this on top of the shared part.
+[profile.travel.packages]
+casks = ["hiddenbar"]
+
+[profile.travel.defaults."com.apple.dock"]
+autohide = true
+
+[packages]
+formulae = ["ripgrep", "tree"]
+
+[defaults."com.apple.dock"]
+tilesize = 48.0
+autohide = false
+
+# A Dock captured on one Mac stays on that Mac.
+[capture]
+dock = "machine"
+
+[manage]
+appearance = false
+terminal = false

@@ -11,6 +11,9 @@ use heimr::{
 };
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+const SHORT_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Parser)]
 #[command(
@@ -1694,6 +1697,20 @@ enum ReleaseCmd {
     },
 }
 
+fn keep_unwatched_git_plain(cmd: &Cmd) {
+    let runs = matches!(
+        cmd,
+        Cmd::Agent {
+            cmd: AgentCmd::Run { .. } | AgentCmd::Tick | AgentCmd::Poll
+        } | Cmd::Remote {
+            cmd: RemoteCmd::Setup { .. }
+        }
+    );
+    if runs {
+        agent::keep_git_plain();
+    }
+}
+
 fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
@@ -1719,6 +1736,7 @@ fn main() {
             verbose: cli.verbose,
         },
     );
+    keep_unwatched_git_plain(&cli.cmd);
     heimr::ui::set_prefix(invocation(&cli));
     heimr::ui::title_start(&title_of(&raw));
     let code = match run(cli) {
@@ -1767,21 +1785,56 @@ fn invocation(cli: &Cli) -> String {
     words.join(" ")
 }
 
-fn acquire_lock(ctx: &Ctx, patient: bool) -> Result<Option<heimr::system::Lock>> {
+fn acquire_lock(ctx: &Ctx, cmd: &Cmd) -> Result<Option<(heimr::system::Lock, bool)>> {
     let path = heimr::state::lock_path(&ctx.state_path);
-    let tries = if patient { 2400 } else { 20 };
-    for _ in 0..tries {
+    let started = Instant::now();
+    let mut waited = false;
+    let mut notice = None;
+    loop {
         if let Some(lock) = ctx.sys.try_lock(&path)? {
             note_holder(&path);
-            return Ok(Some(lock));
+            return Ok(Some((lock, waited)));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        waited = true;
+        let behind_agent = !cmd.unattended() && agent_holds(&path);
+        if started.elapsed() >= patience(cmd, behind_agent) {
+            return Ok(None);
+        }
+        if behind_agent && notice.is_none() && started.elapsed() >= SHORT_WAIT {
+            notice = Some(waiting_notice());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    let lock = ctx.sys.try_lock(&path)?;
-    if lock.is_some() {
-        note_holder(&path);
+}
+
+fn patience(cmd: &Cmd, behind_agent: bool) -> Duration {
+    let agent_run = matches!(
+        cmd,
+        Cmd::Agent {
+            cmd: AgentCmd::Run { .. }
+        }
+    );
+    match (agent_run, behind_agent) {
+        (true, _) => Duration::from_secs(120),
+        (false, true) => Duration::from_secs(30),
+        (false, false) => SHORT_WAIT,
     }
-    Ok(lock)
+}
+
+fn waiting_notice() -> heimr::ui::Spinner {
+    let text = "waiting for the agent to finish its run";
+    if !heimr::ui::err().tty {
+        heimr::ui::progress(text);
+    }
+    heimr::ui::Spinner::start(text)
+}
+
+fn agent_holds(path: &std::path::Path) -> bool {
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words
+        .windows(2)
+        .any(|w| w[0] == "agent" && matches!(w[1], "run" | "tick"))
 }
 
 fn note_holder(path: &std::path::Path) {
@@ -1812,6 +1865,12 @@ fn load_ctx<'a>(sys: &'a RealSystem, cli: &Cli, new_machine_ok: bool) -> Result<
         new_machine_ok,
     );
     match loaded {
+        Err(e) if cli.cmd.checks_the_mac() && e.is::<heimr::ctx::NoRepo>() => Ctx::without_config(
+            sys,
+            cli.repo.clone(),
+            cli.machine.clone(),
+            cli.state.clone(),
+        ),
         Err(e) if cli.cmd.works_without_config() => {
             let why = format!("{e:#}");
             heimr::ui::warn(&format!(
@@ -1829,6 +1888,29 @@ fn load_ctx<'a>(sys: &'a RealSystem, cli: &Cli, new_machine_ok: bool) -> Result<
     }
 }
 
+fn at_terminal() -> bool {
+    std::io::stdin().is_terminal()
+        && (std::io::stdout().is_terminal() || std::io::stderr().is_terminal())
+}
+
+fn usable_ctx<'a>(sys: &'a RealSystem, cli: &Cli) -> Result<Option<Ctx<'a>>> {
+    let new_machine_ok = matches!(&cli.cmd, Cmd::Capture(c) if c.to.as_deref() == Some("here"));
+    let mut ctx = load_ctx(sys, cli, new_machine_ok)?;
+    ctx.interactive =
+        std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !cli.quiet;
+    ctx.terminal = at_terminal();
+    if let Some(text) = commands::too_old(&ctx).filter(|_| cli.cmd.writes()) {
+        heimr::ui::failure(&too_old_failure(&ctx, text));
+        return Ok(None);
+    }
+    let acts = cli.cmd.writes() || cli.cmd.unattended();
+    if ctx.machine_unknown() && acts && !new_machine_ok {
+        heimr::ui::failure(&unknown_machine_failure(&ctx));
+        return Ok(None);
+    }
+    Ok(Some(ctx))
+}
+
 fn run(cli: Cli) -> Result<i32> {
     if cli.json && !matches!(cli.cmd, Cmd::Status(_) | Cmd::Plan(_)) {
         return Err(heimr::ui::wrong_use(
@@ -1836,36 +1918,23 @@ fn run(cli: Cli) -> Result<i32> {
         ));
     }
     let sys = RealSystem;
-    let terminal = std::io::stdin().is_terminal()
-        && (std::io::stdout().is_terminal() || std::io::stderr().is_terminal());
-    let interactive =
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !cli.quiet;
-    if let Some(code) = without_repo(&sys, &cli, terminal)? {
+    if let Some(code) = without_repo(&sys, &cli, at_terminal())? {
         return Ok(code);
     }
-    let new_machine_ok = matches!(&cli.cmd, Cmd::Capture(c) if c.to.as_deref() == Some("here"));
-    let mut ctx = load_ctx(&sys, &cli, new_machine_ok)?;
-    ctx.interactive = interactive;
-    ctx.terminal = terminal;
-    if let Some(text) = commands::too_old(&ctx).filter(|_| cli.cmd.writes()) {
-        heimr::ui::failure(&too_old_failure(&ctx, text));
+    let Some(mut ctx) = usable_ctx(&sys, &cli)? else {
         return Ok(1);
-    }
-    let acts = cli.cmd.writes() || cli.cmd.unattended();
-    if ctx.machine_unknown() && acts && !new_machine_ok {
-        heimr::ui::failure(&unknown_machine_failure(&ctx));
-        return Ok(1);
-    }
+    };
     let exclusive = !cli.cmd.read_only();
     let _lock = if exclusive {
-        let patient = matches!(
-            cli.cmd,
-            Cmd::Agent {
-                cmd: AgentCmd::Run { .. }
+        match acquire_lock(&ctx, &cli.cmd)? {
+            Some((file, false)) => Some(file),
+            Some((file, true)) => {
+                let Some(fresh) = usable_ctx(&sys, &cli)? else {
+                    return Ok(1);
+                };
+                ctx = fresh;
+                Some(file)
             }
-        );
-        match acquire_lock(&ctx, patient)? {
-            Some(file) => Some(file),
             None if cli.cmd.unattended() => {
                 heimr::ui::done(
                     heimr::ui::Mark::Skip,
@@ -1907,6 +1976,10 @@ impl Cmd {
                 cmd: RemoteCmd::Off | RemoteCmd::Status | RemoteCmd::Prepare { url: Some(_) }
             }
         )
+    }
+
+    fn checks_the_mac(&self) -> bool {
+        matches!(self, Cmd::Doctor { remote: false, .. })
     }
 
     fn unattended(&self) -> bool {

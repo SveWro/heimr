@@ -1422,3 +1422,25 @@ fn a_new_mac_with_the_wallpaper_of_macos_is_not_unreadable_and_the_picture_is_tr
         .count();
     assert_eq!(sets, 3, "{:?}", sys.calls());
 }
+
+#[test]
+fn a_picture_macos_reports_a_moment_later_is_in_sync_after_one_apply() {
+    let sys = setup_as(
+        "Air",
+        "[machine.Air]\nwallpaper = { source = \"path\", path = \"~/Pictures/beach.jpg\" }\n",
+    );
+    sys.add_file(Path::new("/Users/test/Pictures/beach.jpg"), V1);
+    let old = b"/Users/test/Pictures/old.jpg\n".to_vec();
+    let new = b"/Users/test/Pictures/beach.jpg\n".to_vec();
+    let (ctx, mut state) = load(&sys);
+    sys.set_outputs_in_order(
+        "wallpaper get",
+        &[(0, old.clone()), (0, old.clone()), (0, old), (0, new)],
+    );
+    let options = ApplyOptions::default().all(true).yes(true);
+    let code = commands::apply(&ctx, &mut state, Some("wallpaper"), None, options).unwrap();
+    assert_eq!(code, 0, "{:?}", sys.calls());
+    assert!(sys.called("pause 250"), "{:?}", sys.calls());
+    let rows = commands::collect(&ctx, &state, Some("wallpaper"), None).unwrap();
+    assert_eq!(rows[0].status, Status::InSync, "{:?}", rows[0].entry);
+}

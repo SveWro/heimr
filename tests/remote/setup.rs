@@ -1320,7 +1320,11 @@ fn going_through_setup_again_still_says_when_the_agent_holds_back() {
     let sys = at_mac("Mini");
     target_ready(&sys);
     sys.set_output(&git("fetch --quiet"), 0, "");
-    sys.set_output(&git("merge --ff-only --quiet @{u}"), 0, "");
+    sys.set_output(
+        &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+        0,
+        "",
+    );
     let verify = git("-c gpg.ssh.allowedSignersFile=/allowed-signers -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false verify-commit HEAD");
     sys.set_output(&verify, 0, "");
     sys.set_answers(&["y"]);
@@ -1344,7 +1348,7 @@ fn mode_manage_takes_the_interval_from_the_caught_up_repository() {
     let sys = at_mac("Mini");
     target_ready(&sys);
     sys.set_output(&git("fetch --quiet"), 0, "");
-    let merge = git("merge --ff-only --quiet @{u}");
+    let merge = git("-c merge.autoStash=false merge --ff-only --quiet @{u}");
     sys.set_output(&merge, 0, "");
     sys.set_file_after(
         &merge,
@@ -1375,7 +1379,11 @@ fn mode_manage_writes_the_allowed_signers_and_catches_up_first() {
     let sys = at_mac("Mini");
     target_ready(&sys);
     sys.set_output(&git("fetch --quiet"), 0, "");
-    sys.set_output(&git("merge --ff-only --quiet @{u}"), 0, "");
+    sys.set_output(
+        &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+        0,
+        "",
+    );
     let verify = git("-c gpg.ssh.allowedSignersFile=/allowed-signers -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false verify-commit HEAD");
     sys.set_output(&verify, 0, "");
     sys.set_answers(&["y"]);
@@ -1402,10 +1410,31 @@ fn mode_manage_writes_the_allowed_signers_and_catches_up_first() {
     let order = sys.calls();
     let merged = order
         .iter()
-        .position(|c| *c == git("merge --ff-only --quiet @{u}"))
+        .position(|c| *c == git("-c merge.autoStash=false merge --ff-only --quiet @{u}"))
         .unwrap();
     let verified = order.iter().position(|c| *c == verify).unwrap();
     assert!(merged < verified, "{order:?}");
+}
+
+#[test]
+fn mode_manage_does_not_take_a_commit_that_links_heimr_toml() {
+    let sys = at_mac("Mini");
+    target_ready(&sys);
+    sys.set_output(&git("fetch --quiet"), 0, "");
+    sys.set_output(
+        &git("ls-tree -z @{u}"),
+        0,
+        "120000 blob 0a1b2c3d\theimr.toml\0",
+    );
+    let verify = git("-c gpg.ssh.allowedSignersFile=/allowed-signers -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false verify-commit HEAD");
+    sys.set_output(&verify, 0, "");
+    sys.set_answers(&["y"]);
+    let (ctx, _) = load(&sys);
+    assert_eq!(
+        setup::setup(&ctx, with_key("manage"), "/bin/heimr").unwrap(),
+        setup::HELD_BACK
+    );
+    assert!(sys.calls().iter().all(|c| !c.contains("merge --ff-only")));
 }
 
 #[test]
@@ -1436,7 +1465,11 @@ fn mode_manage_merges_nothing_when_the_fetch_fails() {
     let sys = at_mac("Mini");
     target_ready(&sys);
     sys.set_output_full(&git("fetch --quiet"), 1, "", "fatal: could not read\n");
-    sys.set_output(&git("merge --ff-only --quiet @{u}"), 0, "");
+    sys.set_output(
+        &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+        0,
+        "",
+    );
     sys.set_answers(&["y"]);
     let (ctx, _) = load(&sys);
     let _ = setup::setup(&ctx, with_key("manage"), "/bin/heimr");
@@ -1448,7 +1481,11 @@ fn remote_setup_ends_with_3_while_the_agent_holds_back() {
     let sys = at_mac("Mini");
     target_ready(&sys);
     sys.set_output(&git("fetch --quiet"), 0, "");
-    sys.set_output(&git("merge --ff-only --quiet @{u}"), 0, "");
+    sys.set_output(
+        &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+        0,
+        "",
+    );
     sys.set_answers(&["y"]);
     let (ctx, _) = load(&sys);
     assert_eq!(
@@ -1491,7 +1528,11 @@ fn an_existing_signers_file_keeps_its_lines_and_gets_each_key_once() {
         "",
     );
     sys.set_output(&git("fetch --quiet"), 0, "");
-    sys.set_output(&git("merge --ff-only --quiet @{u}"), 0, "");
+    sys.set_output(
+        &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+        0,
+        "",
+    );
     sys.set_answers(&["y"]);
     let (ctx, _) = load(&sys);
     assert_eq!(
@@ -2446,7 +2487,7 @@ fn a_missing_heimr_is_copied_to_a_mac_of_the_same_kind() {
     sys.set_output(
         &ssh_query(TARGET, &setup::probe()),
         0,
-        format!("{}\n", setup::own_arch()),
+        format!("Darwin {}\n", setup::own_arch()),
     );
     let feed = ssh_query(TARGET, &setup::copy_command("Pro"));
     sys.set_output(&feed, 0, "heimr test\n");
@@ -2485,7 +2526,11 @@ fn a_mac_of_another_kind_gets_heimr_the_way_this_mac_got_its_own() {
     } else {
         "arm64"
     };
-    sys.set_output(&ssh_query(TARGET, &setup::probe()), 0, format!("{other}\n"));
+    sys.set_output(
+        &ssh_query(TARGET, &setup::probe()),
+        0,
+        format!("Darwin {other}\n"),
+    );
     let inner = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; export PATH; CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git ssh://git.example.com/me/heimr.git --tag v0.2.8 --locked heimr";
     let install = ssh_session(TARGET, &format!("sh -lc {}", shell_quote(inner)));
     sys.set_output(&install, 0, "");
@@ -2494,6 +2539,34 @@ fn a_mac_of_another_kind_gets_heimr_the_way_this_mac_got_its_own() {
     assert_eq!(setup::add(&ctx, add_mini()).unwrap(), 0);
     assert!(sys.called(&install), "{:?}", sys.calls());
     assert!(!sys.called(&ssh_query(TARGET, &setup::copy_command("Pro"))));
+}
+
+#[test]
+fn a_linux_server_of_the_same_processor_gets_no_heimr() {
+    let sys = at_mac("Pro");
+    store_signer(&sys, chosen_key());
+    own_binary_here(&sys);
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        br#"{"installs":{"heimr 0.2.8 (git+ssh://git.example.com/me/heimr.git?tag=v0.2.8#0123456789abcdef)":{}}}"#,
+    );
+    sys.set_answers(&["settings", ""]);
+    let (ctx, _) = load(&sys);
+    sys.set_output(&ssh_open(TARGET), 0, "");
+    sys.set_output(&prepare_query(&ctx), 127, "");
+    sys.set_output(
+        &ssh_query(TARGET, &setup::probe()),
+        0,
+        format!("Linux {}\n", setup::own_arch()),
+    );
+    assert_eq!(setup::add(&ctx, add_mini()).unwrap(), 1);
+    assert_eq!(sys.questions().len(), 1, "{:?}", sys.questions());
+    assert!(!sys.called(&ssh_query(TARGET, &setup::copy_command("Pro"))));
+    assert!(
+        !sys.calls().iter().any(|c| c.contains("cargo install")),
+        "{:?}",
+        sys.calls()
+    );
 }
 
 #[test]
@@ -2514,11 +2587,11 @@ fn an_old_copy_is_replaced_and_an_old_install_is_upgraded() {
         );
         let probe = if copied {
             format!(
-                "{}\ncopied by heimr fleet from Pro\nheimr 0.1.0\n",
+                "Darwin {}\ncopied by heimr fleet from Pro\nheimr 0.1.0\n",
                 setup::own_arch()
             )
         } else {
-            format!("{}\n", setup::own_arch())
+            format!("Darwin {}\n", setup::own_arch())
         };
         sys.set_output(&ssh_query(TARGET, &setup::probe()), 0, probe);
         let feed = ssh_query(TARGET, &setup::copy_command("Pro"));
@@ -2537,39 +2610,44 @@ fn an_old_copy_is_replaced_and_an_old_install_is_upgraded() {
 #[test]
 fn the_probe_tells_what_is_there() {
     let me = setup::own_arch();
-    let bare = setup::parse_probe(&format!("{me}\n"));
+    let bare = setup::parse_probe(&format!("Darwin {me}\n"));
     assert!(bare.fits() && !bare.behind() && bare.copied.is_none());
     let old = setup::parse_probe(&format!(
-        "{me}\ncopied by heimr fleet from Pro\nheimr 0.0.1\n"
+        "Darwin {me}\ncopied by heimr fleet from Pro\nheimr 0.0.1\n"
     ));
     assert_eq!(old.version.as_deref(), Some("0.0.1"));
     assert!(old.behind());
     let same = setup::parse_probe(&format!(
-        "{me}\ncopied by heimr fleet from Pro\nheimr {}\n",
+        "Darwin {me}\ncopied by heimr fleet from Pro\nheimr {}\n",
         setup::own_version()
     ));
     assert!(!same.behind());
     let printed = setup::parse_probe(&format!(
-        "{me}\ncopied by heimr fleet from Pro\n{}\n",
+        "Darwin {me}\ncopied by heimr fleet from Pro\n{}\n",
         setup::own_version()
     ));
     assert_eq!(printed.version.as_deref(), Some(setup::own_version()));
     assert!(!printed.behind(), "heimr --version prints the bare version");
-    let newer_printed =
-        setup::parse_probe(&format!("{me}\ncopied by heimr fleet from Pro\n99.0.0\n"));
+    let newer_printed = setup::parse_probe(&format!(
+        "Darwin {me}\ncopied by heimr fleet from Pro\n99.0.0\n"
+    ));
     assert!(!newer_printed.behind());
     let newer = setup::parse_probe(&format!(
-        "{me}\ncopied by heimr fleet from Pro\nheimr 99.0.0\n"
+        "Darwin {me}\ncopied by heimr fleet from Pro\nheimr 99.0.0\n"
     ));
     assert!(
         !newer.behind(),
         "a newer copy is never replaced by an older heimr"
     );
     let broken = setup::parse_probe(&format!(
-        "{me}\ncopied by heimr fleet from Pro\nheimr none\n"
+        "Darwin {me}\ncopied by heimr fleet from Pro\nheimr none\n"
     ));
     assert!(broken.behind() && broken.version.is_none());
     assert!(!setup::parse_probe("").fits());
+    assert_eq!(bare.other_system(), None);
+    let server = setup::parse_probe(&format!("Linux {me}\n"));
+    assert!(!server.fits());
+    assert_eq!(server.other_system(), Some("Linux"));
 }
 
 #[test]
@@ -2892,6 +2970,30 @@ fn return_at_the_key_question_keeps_the_keys_already_allowed() {
         "{:?}",
         sys.questions()
     );
+}
+
+#[test]
+fn setup_again_after_a_move_points_the_agent_at_this_state() {
+    let sys = at_mac("Mini");
+    target_ready(&sys);
+    settings_grant(&sys, "read", &[]);
+    let (ctx, _) = load(&sys);
+    let again = || {
+        sys.set_answers(&["", "y"]);
+        assert_eq!(
+            setup::setup(&ctx, without_key("read"), "/bin/heimr").unwrap(),
+            0
+        );
+    };
+    again();
+    let agent = agent::plist_path(&ctx);
+    let text = sys.file_text(&agent).unwrap();
+    let here = "<string>--state</string><string>/state.json</string>";
+    assert!(text.contains(here), "{text}");
+    sys.add_file(&agent, text.replace("/state.json", "/old.json").as_bytes());
+    again();
+    let text = sys.file_text(&agent).unwrap();
+    assert!(text.contains(here), "{text}");
 }
 
 #[test]
@@ -3732,6 +3834,155 @@ fn a_mac_set_up_from_another_takes_the_answer_given_there_for_this_key_and_mode(
     }
 }
 
+fn earlier_grant(sys: &FakeSystem, mode: &str, areas: &[&str], until: Option<u64>) {
+    settings_grant(sys, mode, areas);
+    let grant = Grant {
+        keys: vec![OTHER_KEY.into()],
+        until,
+        poll: 0,
+        ..grant_of(sys).unwrap()
+    };
+    sys.add_file(
+        Path::new("/remote.json"),
+        &serde_json::to_vec(&grant).unwrap(),
+    );
+}
+
+fn agreed_elsewhere(mode: &str) -> SetupArgs {
+    let parsed = Mode::parse(mode).unwrap();
+    SetupArgs {
+        driven: true,
+        agreed: Some(setup::agreement(parsed, &[FLEET_KEY.to_string()])),
+        ..with_key(mode)
+    }
+}
+
+fn asks_for_both(sys: &FakeSystem, args: SetupArgs, name: &str) -> bool {
+    sys.set_answers(&["n"]);
+    let (ctx, _) = load(sys);
+    let code = setup::setup(&ctx, args, "/bin/heimr").unwrap();
+    let asked = sys.questions().iter().any(|q| q.contains("these 2 keys"));
+    let keys = grant_of(sys).unwrap().keys.len();
+    let wanted = if asked { (2, 1) } else { (0, 2) };
+    assert_eq!((code, keys), wanted, "{name}: {:?}", sys.questions());
+    asked
+}
+
+#[test]
+fn an_answer_given_for_one_key_does_not_give_an_earlier_key_more() {
+    let later = Some(agent::now() + 3600);
+    let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let plain = || agreed_elsewhere("settings");
+    let read = || agreed_elsewhere("read");
+    let with_areas = |names: &[&str]| SetupArgs {
+        areas: list(names),
+        ..plain()
+    };
+    let for_long = SetupArgs {
+        until: Some("8h".into()),
+        ..plain()
+    };
+    let domains = SetupArgs {
+        domains: list(&["org.example.app"]),
+        ..plain()
+    };
+    for (name, (mode, areas, until), args, asked) in [
+        ("the same mode", ("settings", &[][..], None), plain(), false),
+        ("a higher mode", ("manage", &[], None), plain(), false),
+        ("the same limit", ("settings", &[], later), plain(), false),
+        ("a lower mode", ("read", &[], None), plain(), true),
+        (
+            "the same areas",
+            ("settings", &["dock"], None),
+            plain(),
+            false,
+        ),
+        (
+            "no areas left",
+            ("manage", &["packages"], None),
+            plain(),
+            true,
+        ),
+        (
+            "areas and read",
+            ("manage", &["packages"], None),
+            read(),
+            false,
+        ),
+        (
+            "fewer areas",
+            ("settings", &["dock", "apps"], None),
+            with_areas(&["dock"]),
+            false,
+        ),
+        (
+            "more areas",
+            ("settings", &["dock"], None),
+            with_areas(&["dock", "apps"]),
+            true,
+        ),
+        (
+            "a limit in the past",
+            ("settings", &[], Some(1)),
+            plain(),
+            true,
+        ),
+        ("more time", ("settings", &[], later), for_long, true),
+        ("more domains", ("settings", &[], None), domains, true),
+    ] {
+        let sys = at_mac("Mini");
+        target_ready(&sys);
+        earlier_grant(&sys, mode, areas, until);
+        assert_eq!(asks_for_both(&sys, args, name), asked, "{name}");
+    }
+}
+
+#[test]
+fn an_answer_given_for_one_key_does_not_let_an_earlier_key_sign_commits() {
+    let named = Some("/allowed-signers");
+    for (name, mode, policy, listed, asked) in [
+        ("listed", "manage", named, Some(OTHER_KEY), false),
+        (
+            "taken off, mode settings",
+            "settings",
+            named,
+            Some(FILE_KEY),
+            false,
+        ),
+        ("taken off", "manage", named, Some(FILE_KEY), true),
+        ("without the file", "manage", named, None, true),
+        ("without a policy", "manage", None, Some(OTHER_KEY), true),
+    ] {
+        let sys = at_mac("Mini");
+        target_ready(&sys);
+        sys.set_output(&git("fetch --quiet"), 0, "");
+        sys.set_output(
+            &git("-c merge.autoStash=false merge --ff-only --quiet @{u}"),
+            0,
+            "",
+        );
+        let verify = git("-c gpg.ssh.allowedSignersFile=/allowed-signers -c gpg.ssh.program=/usr/bin/ssh-keygen -c gpg.program=/usr/bin/false -c gpg.x509.program=/usr/bin/false verify-commit HEAD");
+        sys.set_output(&verify, 0, "");
+        earlier_grant(&sys, "manage", &[], None);
+        if let Some(key) = listed {
+            let line = format!("heimr namespaces=\"git\" {key}\n");
+            sys.add_file(Path::new("/allowed-signers"), line.as_bytes());
+        }
+        let (ctx, _) = load(&sys);
+        let policy = agent::Policy {
+            signers: policy.map(String::from),
+            require_signed: policy.is_some(),
+            ..Default::default()
+        };
+        agent::save_policy(&ctx, &policy).unwrap();
+        assert_eq!(
+            asks_for_both(&sys, agreed_elsewhere(mode), name),
+            asked,
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn several_macs_over_ssh_take_one_answer_at_the_driving_mac() {
     let config =
@@ -3950,4 +4201,87 @@ fn the_tools_probe_answers_in_any_login_shell() {
             "{shell}: {out:?}"
         );
     }
+}
+
+fn ssh_open_with_the_password(target: &str) -> String {
+    ssh_open(target).replace(
+        "ForwardAgent=no ",
+        "ForwardAgent=no -o PubkeyAuthentication=no -o PreferredAuthentications=keyboard-interactive,password ",
+    )
+}
+
+fn ssh_probe(target: &str) -> String {
+    format!("ssh -o BatchMode=yes -o ConnectTimeout=10 {target} -- true")
+}
+
+#[test]
+fn too_many_keys_in_the_agent_leave_the_password() {
+    let sys = at_mac("Pro");
+    store_signer(&sys, chosen_key());
+    sys.set_answers(&["settings"]);
+    let (ctx, _) = load(&sys);
+    sys.set_output(&ssh_open(TARGET), 255, "");
+    sys.set_output_full(
+        &ssh_probe(TARGET),
+        255,
+        "",
+        "Received disconnect from 10.0.0.2 port 22:2: Too many authentication failures\n",
+    );
+    sys.set_output(&ssh_open_with_the_password(TARGET), 0, "");
+    sys.set_output(&prepare_query(&ctx), 0, prepared(true));
+    sys.set_output(&setup_session(&ctx, "settings"), 0, "");
+    assert_eq!(setup::add(&ctx, add_mini()).unwrap(), 0);
+    assert_eq!(fleet_of(&ctx).trusted["Mini"], print(REPORT_KEY));
+}
+
+#[test]
+fn a_refused_login_is_not_tried_again_without_keys() {
+    let sys = at_mac("Pro");
+    store_signer(&sys, chosen_key());
+    sys.set_answers(&["settings", "s"]);
+    let (ctx, _) = load(&sys);
+    sys.set_output(&ssh_open(TARGET), 255, "");
+    sys.set_output_full(
+        &ssh_probe(TARGET),
+        255,
+        "",
+        "me@mini: Permission denied (publickey,password).\n",
+    );
+    setup::add(&ctx, add_mini()).unwrap();
+    assert!(sys.called(&ssh_probe(TARGET)), "{:?}", sys.calls());
+    assert!(!sys.called(&ssh_open_with_the_password(TARGET)));
+}
+
+fn add_mini_in(mode: &str) {
+    let sys = at_mac("Pro");
+    store_signer(&sys, chosen_key());
+    sys.set_answers(&[mode]);
+    let (ctx, _) = load(&sys);
+    sys.set_output(&ssh_open(TARGET), 0, "");
+    sys.set_output(&prepare_query(&ctx), 0, prepared(true));
+    sys.set_output(&setup_session(&ctx, mode), 0, "");
+    assert_eq!(setup::add(&ctx, add_mini()).unwrap(), 0);
+}
+
+#[test]
+fn add_in_read_scenario() {
+    if crate::support::child() {
+        add_mini_in("read");
+    }
+}
+
+#[test]
+fn add_in_settings_scenario() {
+    if crate::support::child() {
+        add_mini_in("settings");
+    }
+}
+
+#[test]
+fn next_steps_name_apply_only_for_a_mode_that_allows_it() {
+    let read = crate::support::printed!("add_in_read_scenario");
+    assert!(read.contains("heimr fleet plan"), "{read}");
+    assert!(!read.contains("fleet apply"), "{read}");
+    let settings = crate::support::printed!("add_in_settings_scenario");
+    assert!(settings.contains("heimr fleet apply --yes"), "{settings}");
 }

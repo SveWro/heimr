@@ -1,4 +1,4 @@
-use crate::support::{dict, load, s, setup_as, xml, ONLY_PACKAGES};
+use crate::support::{child, dict, load, printed, s, setup_as, xml, ONLY_PACKAGES};
 use heimr::bootstrap::BootstrapOptions;
 use heimr::casks::Pin;
 use heimr::casks::{interpolate, major, parse_cask, pin_text};
@@ -1396,4 +1396,155 @@ fn bootstrap_accepts_the_line_homebrew_itself_suggests() {
         sys.file_text(zprofile).unwrap(),
         format!("{off}eval \"$(/opt/homebrew/bin/brew shellenv)\"\n")
     );
+}
+
+const TRUST: &str = "brew trust --json=v1";
+
+const FOREIGN: &str = "taps = [{ name = \"third/x\", url = \"https://git.example/third/x\" }]\ncasks = [\"third/x/fine\", \"stats\"]\n";
+
+fn trust_mac(packages: &str, trusted: &str) -> FakeSystem {
+    let sys = setup_as("TestMac", &format!("{ONLY_PACKAGES}{packages}"));
+    sys.set_output(
+        "git -C /repo remote get-url origin",
+        0,
+        "ssh://git@git.example/me/conf.git\n",
+    );
+    if packages.contains("[tap]") {
+        sys.add_file(Path::new("/repo/Casks/fine.rb"), b"cask");
+    }
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[]}"#,
+    );
+    sys.set_output("brew tap", 0, "");
+    sys.set_output(BUNDLE, 0, "");
+    sys.set_output(TRUST, 0, trusted);
+    sys
+}
+
+fn apply_packages(sys: &FakeSystem) -> (i32, String) {
+    let (ctx, mut state) = load(sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    let code = heimr::commands::apply(&ctx, &mut state, Some("packages"), None, options).unwrap();
+    let files = sys.removed_texts(Path::new("/tmp/heimr-Brewfile"));
+    (code, files.join("--\n"))
+}
+
+#[test]
+fn a_cask_from_a_tap_nobody_trusts_here_is_not_handed_to_homebrew() {
+    let packages = format!("[packages]\n{FOREIGN}");
+    for trusted in [
+        "{}",
+        r#"{"taps":["third/x"],"formulae":["third/x/fine"],"casks":["third/x/other"]}"#,
+        r#"{"taps":["https://git.example/third/y"],"casks":["https://git.example/third/y/fine"]}"#,
+    ] {
+        let sys = trust_mac(&packages, trusted);
+        let (code, brewfile) = apply_packages(&sys);
+        assert_eq!(code, 1, "{trusted}");
+        assert!(brewfile.contains("cask \"stats\""), "{brewfile}");
+        assert!(!brewfile.contains("third/x/fine"), "{trusted}: {brewfile}");
+        assert!(
+            brewfile.contains("tap \"third/x\", \"https://git.example/third/x\""),
+            "{brewfile}"
+        );
+    }
+    let sys = trust_mac(&packages, "{}");
+    sys.set_output_full(TRUST, 1, "", "Error: trust.json is writable by others\n");
+    assert!(!apply_packages(&sys).1.contains("third/x/fine"));
+}
+
+#[test]
+fn a_cask_goes_to_homebrew_once_it_or_its_tap_is_trusted() {
+    let custom = format!("[packages]\n{FOREIGN}");
+    let usual = "[packages]\ntaps = [\"third/x\"]\ncasks = [\"third/x/fine\", \"stats\"]\n";
+    let official = "[packages]\ntaps = [\"homebrew/x\"]\ncasks = [\"homebrew/x/fine\"]\n";
+    let own = "[tap]\nname = \"me/mac\"\n\n[packages]\ncasks = [\"me/mac/fine\"]\n";
+    for (packages, trusted) in [
+        (custom.as_str(), r#"{"casks":["third/x/fine"]}"#),
+        (&custom, r#"{"taps":["https://git.example/third/x"]}"#),
+        (&custom, r#"{"casks":["https://git.example/third/x/fine"]}"#),
+        (usual, r#"{"taps":["third/x"]}"#),
+        (usual, r#"{"casks":["third/x/fine"]}"#),
+        (official, "{}"),
+        (own, "{}"),
+    ] {
+        let sys = trust_mac(packages, trusted);
+        let (_, brewfile) = apply_packages(&sys);
+        assert!(brewfile.contains("/fine\""), "{trusted}: {brewfile}");
+        assert_eq!(bundles(&sys), 1);
+    }
+    let sys = trust_mac(&custom, "");
+    sys.set_output_full(TRUST, 1, "", "Error: Unknown command: brew trust\n");
+    assert!(apply_packages(&sys).1.contains("third/x/fine"));
+}
+
+#[test]
+fn trust_counts_for_the_remote_homebrew_really_has() {
+    let place = "/opt/homebrew/Library/Taps/third/homebrew-x";
+    let trusted = r#"{"taps":["third/x"]}"#;
+    for (remote, goes) in [
+        ("git@github.com:Third/homebrew-x.git", true),
+        ("https://git.example/third/x", false),
+    ] {
+        let list = "[packages]\ntaps = [\"third/x\"]\ncasks = [\"third/x/fine\"]\n";
+        let sys = trust_mac(list, trusted);
+        sys.set_output("brew tap", 0, "third/x\n");
+        sys.set_output("brew --repository", 0, "/opt/homebrew\n");
+        sys.add_dir(Path::new(&format!("{place}/.git")));
+        let asked = format!("git -C {place} config --get remote.origin.url");
+        sys.set_output(&asked, 0, format!("{remote}\n"));
+        apply_packages(&sys);
+        assert_eq!(bundles(&sys), usize::from(goes), "{remote}");
+    }
+}
+
+#[test]
+fn a_foreign_address_under_a_trusted_name_is_not_trusted() {
+    for list in [
+        "[packages]\ntaps = [{ name = \"homebrew/x\", url = \"https://git.example/x\" }]\ncasks = [\"homebrew/x/fine\"]\n",
+        "[tap]\nname = \"me/mac\"\n\n[packages]\ntaps = [{ name = \"me/homebrew-mac\", url = \"https://git.example/x\" }, \"me/mac\"]\ncasks = [\"me/mac/fine\"]\n",
+    ] {
+        let sys = trust_mac(list, "{}");
+        let (code, brewfile) = apply_packages(&sys);
+        assert_eq!(code, 1, "{list}");
+        assert!(!brewfile.contains("cask "), "{brewfile}");
+    }
+}
+
+#[test]
+fn untrusted_cask_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = trust_mac(&format!("[packages]\n{FOREIGN}"), "{}");
+    apply_packages(&sys);
+}
+
+#[test]
+fn a_cask_from_an_untrusted_tap_gets_the_words_a_formula_gets() {
+    let out = printed!("untrusted_cask_scenario");
+    assert!(
+        out.contains("cask/third/x/fine: Homebrew installs nothing from the tap third/x until you trust it on this Mac; look at what it offers, then run `brew trust --tap third/x` and apply again"),
+        "{out}"
+    );
+    assert!(!out.contains("brew bundle install failed"), "{out}");
+}
+
+#[test]
+fn upgrade_leaves_a_cask_from_an_untrusted_tap_out() {
+    use heimr::commands::{upgrade, UpgradeOptions};
+    let fine = r#"{"formulae":[],"casks":[{"token":"fine","full_token":"third/x/fine","installed":"1.0","version":"2.0","outdated":true}]}"#;
+    let list = "[packages]\ntaps = [\"third/x\"]\ncasks = [\"third/x/fine\"]\n";
+    for (trusted, code) in [("{}", 1), (r#"{"taps":["third/x"]}"#, 1)] {
+        let sys = trust_mac(list, trusted);
+        sys.set_output("brew info --json=v2 --installed", 0, fine);
+        sys.set_output("brew update --quiet", 0, "");
+        let (ctx, mut state) = load(&sys);
+        let options = UpgradeOptions::default().yes(true);
+        let ended = upgrade(&ctx, &mut state, Some("fine"), options).unwrap();
+        assert_eq!(ended, code, "{trusted}");
+        let ran = sys.called("brew upgrade --cask third/x/fine");
+        assert_eq!(ran, trusted != "{}", "{:?}", sys.calls());
+    }
 }

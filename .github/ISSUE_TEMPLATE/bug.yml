@@ -1,0 +1,36 @@
+name: Something doesn't work
+description: heimr fails or does something you didn't expect
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: The command you ran, what heimr printed and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: The matching part of heimr.toml
+      description: Leave out names, addresses and anything else that shouldn't be public.
+      render: toml
+  - type: input
+    id: version
+    attributes:
+      label: heimr version
+      description: The output of heimr --version.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "27.3, Apple silicon"
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of heimr doctor
+      description: Look through it first and remove what shouldn't be public.
+      render: text

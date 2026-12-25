@@ -1,66 +1,81 @@
 # Updating heimr
 
-Installed with cargo from the repository, heimr follows its releases.
-`heimr upgrade` looks for a newer release tag and builds it, and while the
-repository has no release yet, it follows its default branch. Installed with
-`--branch main`, it follows every commit of that branch, and with `--rev` it
-stays where it is. `heimr doctor --interfaces` says which of these applies. A
-heimr built from a local folder, such as an unpacked source archive, cannot
-follow anything and says so.
+`heimr upgrade` updates heimr together with your packages. Whether it can do
+that depends on how heimr was installed. `heimr doctor --interfaces` tells you.
 
-For a cargo install, heimr builds a new version of itself only from a tag or
-commit signed with a key this Mac trusts. This command sets that key:
+| Installed with | `heimr upgrade` updates heimr |
+|---|---|
+| Homebrew | yes, like any other formula |
+| `cargo install --locked heimr` | yes, from crates.io and without a signature check |
+| `cargo install --git` | yes, once you trust the release key |
+| the installer script | no; run the script again |
+| an archive you unpacked | no; unpack the new one |
+| `heimr fleet add` from another Mac | no; run `heimr fleet upgrade --ssh --yes` there |
+
+## Homebrew and the installer script
+
+Both use the programs of the GitHub release. They are built from a tag, and the
+build starts only if that tag is signed with the release key in
+`.github/release-signer.pub`.
+
+## crates.io
+
+crates.io stores no signatures from the authors of a crate. Cargo compares the
+download with the checksum in the index of crates.io, which shows that the file
+arrived unchanged but not who uploaded it. `heimr upgrade` treats a heimr from
+there like every other crate and builds the newest version, even if you named a
+release key.
+
+If you want the signature checked, install heimr with `cargo install --git`
+from its repository on GitHub instead. The new copy replaces the old one.
+
+## Cargo with the repository
+
+A copy from `cargo install --git` builds each new version on your Mac, and only
+from a release signed with a key you trust. Name that key once:
 
 ```bash
 heimr release trust ~/.ssh/heimr-release.pub
 ```
 
-heimr keeps the list of trusted keys next to the state file, outside any
-repository. `heimr upgrade` then fetches the new release tag into a folder of
-its own and checks three things there: the signature; that the signed tag
-carries the name it was fetched under, so an older release cannot come back
-under a newer name; and that it descends from the installed release. cargo then
-builds exactly that copy without your Git configuration, so no Git rule can
-send it elsewhere. Any proxy and credentials that cargo needs to fetch
-crates.io or a mirror through Git therefore have to be in cargo's own
-configuration. When heimr follows a branch, it takes only a signed commit that
-descends from the installed one. Without a trusted key, or when a check fails,
-`heimr upgrade` leaves heimr itself out and explains why. The answer to
-another Mac that asked for the upgrade gives the same reason, and
-`heimr doctor --interfaces` names the missing key. If the newest release fails
-a check, heimr tries the next older release that is still newer than the
-installed one, up to five in all, takes the first that passes and reports why
-the newest one was skipped. heimr is not published on crates.io, so a crate
-called heimr on that registry does not come from this repository.
-`heimr upgrade` never looks there for heimr and leaves a copy installed from
-crates.io alone.
+heimr keeps it next to its state and outside your repository. For every new
+release it checks
 
-A Homebrew install and a copy from the installer script both come from the
-GitHub release that `.github/workflows/release.yml` builds from each tag. The
-workflow first checks that the tag is signed by the key in
-`.github/release-signer.pub` and builds nothing from a tag that is not.
-`heimr upgrade` updates a Homebrew install like any other formula. It cannot
-update a copy from the installer script or a binary unpacked by hand from a
-release archive, so install a newer release the same way again.
+- the signature,
+- that the signed tag has the name it was fetched under, so that an old release
+  can't come back under a new name, and
+- that it continues the history of the installed release.
 
-When another Mac has no heimr yet, `heimr fleet add` can copy its own
-program to `~/.local/bin` there. `heimr upgrade` on that Mac leaves the copy
-alone. `heimr fleet upgrade --ssh --yes`, run from a Mac with the same kind
-of processor and a newer heimr, replaces the copy with that newer heimr
-before it runs `heimr upgrade` there.
+If the newest release fails a check, heimr tries up to four older ones that are
+still newer than yours and tells you why it skipped the first. Without a trusted
+key it leaves itself out and explains why.
+
+Which releases it follows depends on how you installed it. Without options it
+takes the newest release tag. With `--branch main` it follows the signed commits
+of that branch, and with `--rev` it stays where it is. A copy built from a local
+folder can't be updated.
+
+Cargo builds without your Git configuration, so that no rule in it can lead the
+build elsewhere. If Cargo needs a proxy or a login, put that into Cargo's own
+configuration.
+
+## Copied from another Mac
+
+When you add a Mac with `heimr fleet add`, heimr can copy itself there, to
+`~/.local/bin`. `heimr upgrade` on that Mac leaves the copy alone. Run
+`heimr fleet upgrade --ssh --yes` from a Mac with a newer heimr and the same
+kind of processor, and it is replaced.
 
 ## A minimum version for a config repository
 
-A config repository can ask for a minimum version:
+When `heimr.toml` uses something new, an older heimr on another Mac wouldn't
+understand it. The repository can name the oldest version it works with:
 
 ```toml
 [heimr]
-requires = "0.2.0"
+requires = "0.3.0"
 ```
 
 An older heimr then stops at `apply`, `capture`, `prune`, `record` and
-`headless`, says which version is needed and how to update, and the agent
-reports it instead of acting. Everything else keeps working, `upgrade`
-included, so the older heimr can still update itself. Raise `requires` when
-`heimr.toml` starts using a setting or section that earlier versions do not
-understand.
+`headless` and says how to update. The agent reports it and changes nothing.
+Everything else keeps working, `heimr upgrade` included.

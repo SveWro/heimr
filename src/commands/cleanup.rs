@@ -1,5 +1,6 @@
 use super::*;
 use crate::areas::packages::PackageKind;
+use crate::taps::{remote_like, trusted_entries};
 
 pub fn prune(ctx: &Ctx, options: crate::prune::PruneOptions) -> Result<i32> {
     let crate::prune::PruneOptions { zap, yes } = options;
@@ -615,34 +616,6 @@ impl Removed {
     }
 }
 
-fn trusted_entries(ctx: &Ctx) -> Option<Vec<(String, String)>> {
-    let out = ctx
-        .sys
-        .run_env("brew", &["trust", "--json=v1"], &runner::BREW_ENV)
-        .ok()?;
-    if !out.ok() {
-        return None;
-    }
-    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let mut list = Vec::new();
-    for (key, flag) in [
-        ("taps", "--tap"),
-        ("formulae", "--formula"),
-        ("casks", "--cask"),
-        ("commands", "--command"),
-    ] {
-        for name in v[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|n| n.as_str())
-        {
-            list.push((flag.to_string(), name.to_string()));
-        }
-    }
-    Some(list)
-}
-
 fn tapped(ctx: &Ctx) -> Option<Vec<(String, String)>> {
     let out = ctx
         .sys
@@ -663,14 +636,6 @@ fn tapped(ctx: &Ctx) -> Option<Vec<(String, String)>> {
             })
             .collect(),
     )
-}
-
-fn remote_like(name: &str) -> bool {
-    name.contains("://")
-        || name.starts_with(['/', '.', '~'])
-        || name
-            .split_once(':')
-            .is_some_and(|(host, rest)| !host.contains('/') && !rest.is_empty())
 }
 
 fn remote_key(url: &str) -> String {

@@ -50,7 +50,15 @@ and the tag. Pushing the tag starts `.github/workflows/release.yml`, which
 `dist` generated. It checks the tag's signature against
 `.github/release-signer.pub`, builds both Mac binaries, publishes the GitHub
 release with the changelog section as its notes, a shell installer,
-checksums and build attestations, and pushes the formula to the tap.
+checksums and build attestations, and pushes the formula to the tap. When the
+repository variable `CRATES_IO` is `true`, it also uploads the crate.
+
+The upload uses Trusted Publishing: crates.io accepts the workflow
+`release.yml` with the environment `release` and hands it a token that expires
+after a short time, so no token is stored on GitHub. crates.io allows this only
+for a crate that exists already, which is why the first version has to be
+uploaded by hand. The crate holds `src` and the texts named under `include` in
+`Cargo.toml`.
 
 A fork puts the public half of its own release key into
 `.github/release-signer.pub`. The token that may push to the tap,
@@ -60,7 +68,8 @@ workflow, only the step that pushes the formula sees it. A tag ruleset
 should let only you create, move or delete those tags. The workflow's
 actions are pinned to commits, and it installs dist from crates.io with
 `--locked`. The signature check, the `release` environment, the pinned
-actions and the locked install were added by hand to the workflow that dist
-generated. `dist-workspace.toml` therefore sets `allow-dirty = ["ci"]`,
-which makes `dist generate` leave the workflow alone. When a change to the
-dist settings calls for a different workflow, edit `release.yml` to match.
+actions, the locked install and the upload to crates.io were added by hand to
+the workflow that dist generated. `dist-workspace.toml` therefore sets
+`allow-dirty = ["ci"]`, which makes `dist generate` leave the workflow alone.
+When a change to the dist settings calls for a different workflow, edit
+`release.yml` to match.

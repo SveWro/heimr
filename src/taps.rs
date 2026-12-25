@@ -1,5 +1,5 @@
 use crate::casks::{self, quoted_after};
-use crate::config::cask_name;
+use crate::config::{cask_name, Tap};
 use crate::ctx::Ctx;
 use crate::search::{Kind, Pkg};
 use std::path::{Path, PathBuf};
@@ -161,6 +161,247 @@ fn tapped(ctx: &Ctx) -> Vec<(String, PathBuf)> {
         }
     }
     out
+}
+
+enum TrustList {
+    Read(Vec<(String, String)>),
+    NoSuchCommand,
+    Failed,
+}
+
+fn trust_list(ctx: &Ctx) -> TrustList {
+    let asked = ctx
+        .sys
+        .run_env("brew", &["trust", "--json=v1"], &crate::runner::BREW_ENV);
+    let Ok(out) = asked else {
+        return TrustList::Failed;
+    };
+    if !out.ok() {
+        let older = ["unknown command", "invalid option"];
+        let said = out.stderr.to_lowercase();
+        return if older.iter().any(|words| said.contains(words)) {
+            TrustList::NoSuchCommand
+        } else {
+            TrustList::Failed
+        };
+    }
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return TrustList::Failed;
+    };
+    let mut list = Vec::new();
+    for (key, flag) in [
+        ("taps", "--tap"),
+        ("formulae", "--formula"),
+        ("casks", "--cask"),
+        ("commands", "--command"),
+    ] {
+        for name in v[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str())
+        {
+            list.push((flag.to_string(), name.to_string()));
+        }
+    }
+    TrustList::Read(list)
+}
+
+pub(crate) fn trusted_entries(ctx: &Ctx) -> Option<Vec<(String, String)>> {
+    match trust_list(ctx) {
+        TrustList::Read(list) => Some(list),
+        _ => None,
+    }
+}
+
+pub(crate) fn remote_like(name: &str) -> bool {
+    name.contains("://")
+        || name.starts_with(['/', '.', '~'])
+        || name
+            .split_once(':')
+            .is_some_and(|(host, rest)| !host.contains('/') && !rest.is_empty())
+}
+
+fn same_place(a: &str, b: &str) -> bool {
+    place(a) == place(b)
+}
+
+fn place(url: &str) -> String {
+    let low = url.trim().to_lowercase();
+    let (rest, sep) = match low.split_once("://") {
+        Some((_, rest)) => (rest, '/'),
+        None => (low.as_str(), ':'),
+    };
+    let bare = match rest.split_once('@') {
+        Some((user, bare)) if !user.contains('/') => bare,
+        _ => rest,
+    };
+    let github = bare
+        .strip_prefix("github.com")
+        .and_then(|r| r.strip_prefix(sep))
+        .map(|path| format!("https://github.com/{path}"));
+    let host = bare.split(['/', ':']).next().unwrap_or_default();
+    let known = ["codeberg.org", "github.com", "gitlab.com"].contains(&host);
+    let full = github.unwrap_or_else(|| low.clone());
+    if !known {
+        return full;
+    }
+    let short = full.trim_end_matches('/');
+    short.strip_suffix(".git").unwrap_or(short).to_string()
+}
+
+pub(crate) fn tap_key(name: &str) -> String {
+    let low = name.to_lowercase();
+    let Some((user, repo)) = low.split_once('/') else {
+        return low;
+    };
+    let short = ["homebrew-", "linuxbrew-"]
+        .iter()
+        .find_map(|p| repo.strip_prefix(p))
+        .unwrap_or(repo);
+    format!("{user}/{short}")
+}
+
+fn split_full(name: &str) -> Option<(String, String)> {
+    let (tap, item) = name.rsplit_once('/')?;
+    (tap.split('/').count() == 2).then(|| (tap_key(tap), item.to_lowercase()))
+}
+
+struct Source {
+    tap: String,
+    remote: String,
+    custom: bool,
+}
+
+impl Source {
+    fn new(tap: &str, remote: Option<String>) -> Self {
+        let (user, repo) = tap.split_once('/').unwrap_or((tap, ""));
+        let usual = format!("https://github.com/{user}/homebrew-{repo}");
+        let remote = remote
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| usual.clone());
+        Source {
+            tap: tap.to_string(),
+            custom: !same_place(&remote, &usual),
+            remote,
+        }
+    }
+
+    fn official(&self) -> bool {
+        !self.custom && self.tap.starts_with("homebrew/")
+    }
+
+    fn is(&self, trusted: &str) -> bool {
+        if remote_like(trusted) {
+            same_place(trusted, &self.remote)
+        } else {
+            !self.custom && tap_key(trusted) == self.tap
+        }
+    }
+}
+
+struct Trusting<'a> {
+    ctx: &'a Ctx<'a>,
+    entries: Vec<(String, String)>,
+    there: Vec<(String, PathBuf)>,
+}
+
+impl<'a> Trusting<'a> {
+    fn new(ctx: &'a Ctx<'a>, entries: Vec<(String, String)>) -> Self {
+        Trusting {
+            ctx,
+            entries,
+            there: tapped(ctx),
+        }
+    }
+
+    fn tapped_at(&self, tap: &str) -> Option<&PathBuf> {
+        self.there
+            .iter()
+            .find(|(name, _)| tap_key(name) == tap)
+            .map(|(_, dir)| dir)
+    }
+
+    fn sources(&self, tap: &str) -> Vec<Source> {
+        if let Some(dir) = self.tapped_at(tap) {
+            return vec![Source::new(tap, origin_of(self.ctx, dir))];
+        }
+        let mut listed: Vec<Source> = self
+            .ctx
+            .desired
+            .taps
+            .iter()
+            .filter(|t| tap_key(&t.name) == tap)
+            .map(|t| Source::new(tap, t.url.clone()))
+            .collect();
+        if listed.is_empty() {
+            listed.push(Source::new(tap, None));
+        }
+        listed
+    }
+
+    fn tap(&self, tap: &str) -> bool {
+        let taps: Vec<&String> = self.of("--tap").collect();
+        self.sources(tap)
+            .iter()
+            .all(|s| s.official() || taps.iter().any(|t| s.is(t)))
+    }
+
+    fn item(&self, flag: &str, tap: &str, item: &str) -> bool {
+        let full = format!("{tap}/{item}");
+        let named = |s: &Source| {
+            self.of(flag).any(|entry| {
+                let at = entry.rsplit_once('/').filter(|(_, name)| *name == item);
+                *entry == full || at.is_some_and(|(place, _)| s.is(place))
+            })
+        };
+        self.sources(tap).iter().all(named)
+    }
+
+    fn of<'t>(&'t self, flag: &'t str) -> impl Iterator<Item = &'t String> {
+        let entries = self.entries.iter();
+        entries
+            .filter(move |(f, _)| f == flag)
+            .map(|(_, name)| name)
+    }
+}
+
+fn origin_of(ctx: &Ctx, dir: &Path) -> Option<String> {
+    if !ctx.sys.exists(&dir.join(".git")) {
+        return None;
+    }
+    let place = dir.to_string_lossy();
+    let args = ["-C", &place, "config", "--get", "remote.origin.url"];
+    let out = ctx.sys.run("git", &args).ok().filter(|o| o.ok())?;
+    Some(out.stdout_str().trim().to_string())
+}
+
+fn marked_trusted(ctx: &Ctx, tap: &str) -> bool {
+    let same = |t: &&Tap| tap_key(&t.name) == tap;
+    let mut taps = ctx.desired.taps.iter().filter(same).peekable();
+    taps.peek().is_some() && taps.all(|t| t.trusted)
+}
+
+pub fn untrusted_casks(ctx: &Ctx, names: &[&str]) -> Vec<String> {
+    let foreign: Vec<(&str, String, String)> = names
+        .iter()
+        .filter_map(|full| split_full(full).map(|(tap, item)| (*full, tap, item)))
+        .filter(|(_, tap, _)| !marked_trusted(ctx, tap))
+        .collect();
+    if foreign.is_empty() {
+        return vec![];
+    }
+    let entries = match trust_list(ctx) {
+        TrustList::Read(list) => list,
+        TrustList::NoSuchCommand => return vec![],
+        TrustList::Failed => vec![],
+    };
+    let trusting = Trusting::new(ctx, entries);
+    foreign
+        .into_iter()
+        .filter(|(_, tap, item)| !trusting.tap(tap) && !trusting.item("--cask", tap, item))
+        .map(|(full, ..)| full.to_string())
+        .collect()
 }
 
 pub fn own_casks_behind(ctx: &Ctx, tokens: &[&str]) -> Vec<String> {

@@ -644,3 +644,51 @@ fn taps_homebrew_does_not_trust_are_collected_and_not_shown_as_a_warning() {
     );
     assert_eq!(outcome.untrusted, ["hashicorp/tap", "me/mac"]);
 }
+
+#[test]
+fn only_a_script_of_this_run_that_takes_long_counts_as_a_question() {
+    let waits = |pid: u32, parent: u32, age: &str, name: &str| {
+        let table = format!(
+            "    1     0 05-05:37:31 launchd\n  100     1 10:00 heimr\n  200   100 05:00 ruby\n  300   301 10:00 sh\n  301   300 10:00 sh\n{pid:>5} {parent:>5} {age} {name}\n"
+        );
+        heimr::runner::script_waits(&table, 100)
+    };
+    for age in ["00:15", "02:29", "01:00:00", "01-00:00:01"] {
+        assert!(waits(201, 200, age, "osascript"), "{age}");
+    }
+    assert!(!waits(201, 200, "00:14", "osascript"));
+    assert!(!waits(201, 200, "05:00", "curl"));
+    assert!(!waits(201, 1, "05:00", "osascript"));
+    assert!(!waits(201, 300, "05:00", "osascript"));
+    assert!(!heimr::runner::script_waits("garbage\n1 2\n", 1));
+}
+
+fn permission_scenario(age: &str) {
+    let sys = setup_as("TestMac", ONLY_PACKAGES);
+    let table = format!("  777 {} {age} osascript\n", std::process::id());
+    sys.set_output("/bin/ps -axo pid=,ppid=,etime=,ucomm=", 0, table);
+    let outcome = download_run(&sys, "==> Removing login item\n");
+    print!("{}", sys.file_text(&outcome.log.unwrap()).unwrap());
+}
+
+#[test]
+fn a_waiting_question_scenario() {
+    if child() {
+        permission_scenario("00:16");
+    }
+}
+
+#[test]
+fn a_quick_script_scenario() {
+    if child() {
+        permission_scenario("00:03");
+    }
+}
+
+#[test]
+fn a_question_on_the_screen_is_named_while_homebrew_waits() {
+    let shown = printed!("a_waiting_question_scenario");
+    assert_eq!(shown.matches("macOS may be asking").count(), 2, "{shown}");
+    let quiet = printed!("a_quick_script_scenario");
+    assert!(!quiet.contains("macOS may be asking"), "{quiet}");
+}

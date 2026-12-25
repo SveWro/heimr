@@ -231,6 +231,27 @@ fn stays(r: &Row) -> bool {
     installed_by_hand(r) || held(r)
 }
 
+fn hold_untrusted(ctx: &Ctx, rows: &mut [Row], except: &[String]) -> Vec<String> {
+    let spared = |e: &Entry| except.iter().any(|x| filter_matches(e, x));
+    let newer = |r: &Row| {
+        let updated = newer_version(r).is_some() && !stays(r) && !spared(&r.entry);
+        updated && is_kind(r, PackageKind::Cask)
+    };
+    let names: Vec<String> = rows.iter().filter(|r| newer(r)).map(brew_name).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let held = crate::taps::untrusted_casks(ctx, &names);
+    let mut ids = Vec::new();
+    for r in rows.iter_mut().filter(|r| newer(r)) {
+        let name = brew_name(r);
+        if let Some((tap, _)) = name.rsplit_once('/').filter(|_| held.contains(&name)) {
+            ui::warn(&packages::needs_trust(&r.entry.label, tap, "upgrade"));
+            ids.push(r.entry.id.to_string());
+            r.entry.versions = None;
+        }
+    }
+    ids
+}
+
 type Behind = (Vec<Row>, Vec<String>, HashSet<String>);
 
 pub struct Survey {
@@ -425,10 +446,11 @@ pub fn upgrade_report(
     }
     let behind = behind_now(ctx, state, names);
     checking.stop();
-    let (rows, deps, unchecked) = behind?;
+    let (mut rows, deps, mut unchecked) = behind?;
     if !names_fit(names, &rows, &deps) || !except_fit(except, names, &rows, &deps) {
         return upgraded(2);
     }
+    unchecked.extend(hold_untrusted(ctx, &mut rows, except));
     let mut plan = Upgrade::new(ctx, &rows, deps, except, options);
     plan.unchecked = unchecked.len();
     if plan.sel.is_empty() && plan.deps.is_empty() {

@@ -1,6 +1,6 @@
 [package]
 name = "heimr"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Sync the setup of your Macs with a Git repository in both directions"
 license = "GPL-3.0-only"
@@ -9,7 +9,7 @@ homepage = "https://heimr.sh"
 readme = "README.md"
 keywords = ["macos", "dotfiles", "homebrew", "defaults", "configuration"]
 categories = ["command-line-utilities", "config"]
-publish = false
+include = ["/src", "/CHANGELOG.md", "/LICENSE", "/README.md", "/THIRD-PARTY-NOTICES"]
 
 [lib]
 name = "heimr"

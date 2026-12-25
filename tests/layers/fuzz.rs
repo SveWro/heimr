@@ -1,3 +1,4 @@
+use crate::support::committed;
 use heimr::areas::{self, Area, AreaKind};
 use heimr::commands;
 use heimr::commands::{ApplyOptions, CaptureOptions, Side};
@@ -1224,13 +1225,7 @@ fn gen_mac(rng: &mut Rng, cfg: &ConfigSpec, machine: &str) -> MacSpec {
     if rng.chance(50) {
         rels.insert(rng.pick(&FILES).to_string());
     }
-    let mut dirs = vec!["files/home".to_string()];
-    dirs.extend(cfg.profiles.iter().map(|p| format!("files/profiles/{p}")));
-    dirs.extend(
-        cfg.machines
-            .iter()
-            .map(|(m, _)| format!("files/machines/{m}")),
-    );
+    let dirs = all_layers_folders(cfg);
     for rel in &rels {
         for d in &dirs {
             let p = if d == "files/home" { 80 } else { 30 };
@@ -1417,10 +1412,26 @@ fn dock_tiles(sys: &FakeSystem, specs: &[String], right: bool) -> Value {
     )
 }
 
+fn all_layers_folders(cfg: &ConfigSpec) -> Vec<String> {
+    let mut dirs = vec!["files/home".to_string()];
+    dirs.extend(cfg.profiles.iter().map(|p| format!("files/profiles/{p}")));
+    dirs.extend(
+        cfg.machines
+            .iter()
+            .map(|(m, _)| format!("files/machines/{m}")),
+    );
+    dirs
+}
+
 fn install_mac(sys: &FakeSystem, cfg: &ConfigSpec, cfg_text: &str, mac: &MacSpec) {
     sys.add_file(Path::new(CONFIG), cfg_text.as_bytes());
     for name in EXTRAS {
         sys.add_dir(Path::new(&heimr::areas::menubar::extra_path(name)));
+    }
+    for folder in all_layers_folders(cfg) {
+        for rel in FILES {
+            committed(sys, &[&format!("{folder}/{rel}")]);
+        }
     }
     for (rel, content) in &mac.repo_files {
         sys.add_file(&Path::new("/repo").join(rel), content.as_bytes());

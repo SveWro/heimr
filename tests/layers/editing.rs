@@ -1234,3 +1234,44 @@ fn a_missing_dock_anchor_is_not_found_and_a_bad_mode_or_duration_is_wrong_use() 
     let err = heimr::remote::allow(&ctx, args, "/bin/heimr").unwrap_err();
     assert!(err.downcast_ref::<heimr::ui::WrongUse>().is_some(), "{err}");
 }
+
+#[test]
+fn set_names_a_way_for_lists_and_tables_that_works() {
+    let list = Value::Array(vec![int(1), int(2)]);
+    let mut inner = plist::Dictionary::new();
+    inner.insert("a".into(), int(1));
+    for (held, empty) in [(list, "[]"), (Value::Dictionary(inner), "{}")] {
+        let sys = setup_as("Air", "[machine.Air]\n\n[defaults.\"dev.t\"]\n");
+        sys.set_plist("defaults export dev.t -", &dict(&[("k", held.clone())]));
+        let (ctx, mut state) = load_as(&sys, "Air");
+        let err = heimr::edit::set(&ctx, &mut state, Setting::new("dev.t", "k", "7"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&format!("`k = {empty}`")), "{err}");
+        assert!(err.contains("`heimr capture defaults dev.t/k`"), "{err}");
+        assert!(!err.contains("`heimr set`"), "{err}");
+        let config = format!("[machine.Air]\n\n[defaults.\"dev.t\"]\nk = {empty}\n");
+        sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+        let (ctx, mut state) = load_as(&sys, "Air");
+        let options = heimr::commands::CaptureOptions::default().yes(true);
+        let (area, filter) = (Some("defaults"), Some("dev.t/k"));
+        heimr::commands::capture_to(&ctx, &mut state, area, filter, options).unwrap();
+        let (ctx, state) = load_as(&sys, "Air");
+        let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+        assert_eq!(row_status(&rows, "defaults/dev.t/k"), Status::InSync);
+        assert!(!text(&sys).contains(&format!("k = {empty}")));
+    }
+}
+
+#[test]
+fn set_says_that_dates_need_the_whole_domain() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let date = Value::Date(std::time::SystemTime::UNIX_EPOCH.into());
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", date)]));
+    let (ctx, mut state) = load_as(&sys, "Air");
+    let err = heimr::edit::set(&ctx, &mut state, Setting::new("dev.t", "k", "7"), None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("[defaults_whole]"), "{err}");
+    assert!(!err.contains("heimr capture"), "{err}");
+}

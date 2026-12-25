@@ -610,3 +610,56 @@ fn files_add_of_a_missing_file_says_so_under_a_home_with_links_in_its_path() {
     let err = format!("{:#}", added.unwrap_err());
     assert!(err.contains("does not exist"), "{err}");
 }
+
+fn git(repo: &Path, args: &[&str]) {
+    let own = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    let unsigned = ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=input"];
+    let mut command = std::process::Command::new("git");
+    command.current_dir(repo).args(own).args(unsigned);
+    let out = command.args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+#[test]
+fn a_copy_counts_as_safe_only_when_the_last_commit_holds_it() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    for below in ["repo", "repo/mac"] {
+        let root = scratch("last-commit");
+        let repo = root.join(below);
+        let copy = repo.join("files/home/my notes.txt");
+        write_file(&copy, b"committed\n");
+        std::fs::write(repo.join("heimr.toml"), "[machine.Air]\n").unwrap();
+        write_file(&root.join("home/my notes.txt"), b"mac\n");
+        std::env::set_var("HEIMR_HOME", root.join("home"));
+        let sys = RealSystem;
+        let state_path = root.join("state.json");
+        let ctx = Ctx::load(
+            &sys,
+            Some(repo.clone()),
+            Some("Air".into()),
+            Some(state_path.clone()),
+        )
+        .unwrap();
+        let state = State::load(&sys, &state_path).unwrap();
+        let only_there = || {
+            let found = copies::copy_in(&ctx, &Layer::Shared, "my notes.txt");
+            heimr::only_copy::only_there(&ctx, &state, "my notes.txt", &found)
+        };
+        assert!(only_there(), "no repository");
+        git(&root.join("repo"), &["init", "--quiet"]);
+        assert!(only_there(), "no commit");
+        git(&repo, &["add", "files"]);
+        assert!(only_there(), "only staged");
+        git(&repo, &["commit", "--quiet", "-m", "start"]);
+        assert!(!only_there(), "committed");
+        std::fs::write(&copy, b"edited\n").unwrap();
+        assert!(only_there(), "edited");
+        git(&repo, &["add", "files"]);
+        assert!(only_there(), "edited and staged");
+        std::fs::write(&copy, b"mac\n").unwrap();
+        assert!(!only_there(), "as on this Mac");
+        std::fs::remove_file(&copy).unwrap();
+        assert!(!only_there(), "gone");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

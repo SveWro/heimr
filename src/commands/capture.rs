@@ -1,4 +1,6 @@
 use super::*;
+use crate::copies;
+use crate::only_copy;
 
 pub fn capture(
     ctx: &Ctx,
@@ -374,6 +376,7 @@ pub fn capture_to(
     let parsed = reloaded(ctx, &mut doc)?;
     let (theirs, own) = unasked_changes(ctx, &parsed, &chosen, &got, options.move_in_sync);
     refuse_unasked(theirs, own)?;
+    refuse_lost_copies(ctx, state, &chosen, &got)?;
     write_files(ctx, &got)?;
     ctx.save_doc(&doc)?;
     if added_section {
@@ -601,7 +604,10 @@ fn capture_hints(scope: &str, one: &str, every: &str) {
 fn section_added(ctx: &Ctx) {
     ui::mark(
         Mark::Ok,
-        &format!("added [machine.{}] to {CONFIG_FILE}", ctx.machine),
+        &format!(
+            "added {section} to {CONFIG_FILE}",
+            section = crate::tomlutil::machine_header(&ctx.machine)
+        ),
     );
 }
 
@@ -715,6 +721,38 @@ fn refuse_unasked(theirs: Vec<String>, own: Vec<String>) -> Result<()> {
     );
 }
 
+fn lost_copies(ctx: &Ctx, state: &State, id: &str, got: &Gathered) -> Vec<String> {
+    let decides = copies::deciding(ctx, id).map(|c| c.layer);
+    let mut lost = Vec::new();
+    for layer in ctx.chain() {
+        let file = format!("{}/{id}", copies::layer_rel(ctx, &layer));
+        let copy = copies::copy_in(ctx, &layer, id);
+        let written = got.writes.iter().any(|(at, _)| *at == file);
+        let goes = got.drops.contains(&file) || written && decides.as_ref() != Some(&layer);
+        if goes && copy.link.is_none() && only_copy::only_there(ctx, state, id, &copy) {
+            lost.push(file);
+        }
+    }
+    lost
+}
+
+fn refuse_lost_copies(ctx: &Ctx, state: &State, chosen: &Targets, got: &Gathered) -> Result<()> {
+    let mut lost = Vec::new();
+    for r in &chosen.rows {
+        if let EntryId::File(id) = &r.entry.id {
+            lost.extend(lost_copies(ctx, state, id, got));
+        }
+    }
+    if lost.is_empty() {
+        return Ok(());
+    }
+    bail!(
+        "this capture would replace or remove what only the repository folder has, in {}; nothing was saved; {}, then run the command again",
+        lost.join(", "),
+        only_copy::way_out(ctx)
+    );
+}
+
 fn write_files(ctx: &Ctx, got: &Gathered) -> Result<()> {
     for (rel, _) in &got.writes {
         if !crate::ctx::safe_rel(rel) {
@@ -811,8 +849,8 @@ fn finish(
     if got.keys.is_empty() {
         let unchanged = if added_section {
             format!(
-                "Nothing was captured; only [machine.{}] was added to {CONFIG_FILE}.",
-                ctx.machine
+                "Nothing was captured; only {section} was added to {CONFIG_FILE}.",
+                section = crate::tomlutil::machine_header(&ctx.machine)
             )
         } else {
             format!("Nothing was captured; {CONFIG_FILE} is unchanged.")

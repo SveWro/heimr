@@ -396,12 +396,23 @@ fn set_picture(sys: &dyn System, path: &Path) -> Result<()> {
     }
     for _ in 0..3 {
         set_once(sys, &p)?;
+        wait_until_shown(sys, &p);
         if !keeps_its_own(sys) {
             return Ok(());
         }
         sys.pause(1000);
     }
     bail!("macOS kept its own wallpaper; choose any picture once in System Settings under Wallpaper, then apply again")
+}
+
+fn wait_until_shown(sys: &dyn System, p: &str) {
+    for _ in 0..8 {
+        match current(sys) {
+            Some(shown) if shown.iter().all(|s| s == p || s == NO_PICTURE) => return,
+            Some(_) => sys.pause(250),
+            None => return,
+        }
+    }
 }
 
 fn keeps_its_own(sys: &dyn System) -> bool {

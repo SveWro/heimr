@@ -73,13 +73,18 @@ fn ok(ctx: &Ctx, cmd: &str, args: &[&str]) -> bool {
 }
 
 pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
-    let mut out = vec![command_line_tools(ctx)];
+    let tools = command_line_tools(ctx);
+    let has_git = tools.level == Level::Ok;
+    let mut out = vec![tools];
     let has_brew = ok(ctx, "brew", &["--version"]);
     out.push(if has_brew {
         f(Level::Ok, "Homebrew is installed")
     } else {
-        f(Level::Problem, "Homebrew is missing").run("heimr bootstrap", "installs it")
+        no_homebrew(ctx, "Homebrew is missing")
     });
+    if has_brew {
+        out.extend(locked_folders(ctx));
+    }
     out.extend(missing_tools(ctx));
     let idx = search::load_index(ctx.sys).ok().flatten();
     let inst = if has_brew {
@@ -103,25 +108,74 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
     }
     out.extend(by_hand_findings(ctx, &scan));
     out.extend(account(ctx));
-    if !crate::repo::has_identity(ctx) {
-        out.push(f(
+    if has_repo(ctx) {
+        out.extend(identity(ctx));
+    } else {
+        out.extend(no_repo(ctx, has_git));
+    }
+    out.push(by_hand_steps());
+    Ok(out)
+}
+
+fn has_repo(ctx: &Ctx) -> bool {
+    ctx.sys.exists(&ctx.config_path())
+}
+
+fn identity(ctx: &Ctx) -> Option<Finding> {
+    (!crate::repo::has_identity(ctx)).then(|| {
+        f(
             Level::Note,
             format!(
                 "Git has no user.name or user.email for {}; `heimr commit` needs both",
                 ctx.repo.display()
             ),
-        ));
+        )
+    })
+}
+
+fn no_repo(ctx: &Ctx, has_git: bool) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let asks = [
+        "-c",
+        "user.useConfigOnly=true",
+        "var",
+        "GIT_COMMITTER_IDENT",
+    ];
+    if has_git && !ok(ctx, "git", &asks) {
+        out.push(
+            f(
+                Level::Note,
+                "Git has no user.name or user.email yet, and every commit needs both",
+            )
+            .run(
+                "git config --global user.name \"Your Name\"",
+                "sets the name",
+            )
+            .run(
+                "git config --global user.email you@example.org",
+                "sets the address",
+            ),
+        );
     }
-    out.push(by_hand_steps());
-    Ok(out)
+    out.push(
+        f(Level::Note, "There is no config repository on this Mac yet")
+            .run("heimr init --new", "starts one")
+            .run("heimr init <git url>", "clones the one you have"),
+    );
+    out
 }
 
 fn command_line_tools(ctx: &Ctx) -> Finding {
     if ok(ctx, "xcode-select", &["-p"]) {
         f(Level::Ok, "Command Line Tools are installed")
     } else {
+        let what = if crate::bootstrap::homebrew_refuses(ctx.sys) {
+            "installs them"
+        } else {
+            "installs them and Homebrew"
+        };
         f(Level::Problem, "Command Line Tools are missing")
-            .run("heimr bootstrap", "installs them and Homebrew")
+            .run("heimr bootstrap", what)
             .run("xcode-select --install", "installs only them")
     }
 }
@@ -196,6 +250,46 @@ fn missing_tool(ctx: &Ctx, tool: &str, why: &str, package: &str) -> Finding {
     .run(
         format!("heimr add {package}"),
         "lists it, so it stays and every Mac gets it",
+    )
+}
+
+fn locked_folders(ctx: &Ctx) -> Option<Finding> {
+    if !ctx.is_managed(crate::areas::AreaKind::Packages) {
+        return None;
+    }
+    let args = ["doctor", "check_access_directories"];
+    let said = ctx
+        .sys
+        .run_env_timeout("brew", &args, &crate::runner::BREW_ENV, 60)
+        .ok()?;
+    let text = format!("{}\n{}", said.stdout_str(), said.stderr);
+    let folders: Vec<String> = text
+        .lines()
+        .skip_while(|l| !l.contains("not writable"))
+        .skip(1)
+        .take_while(|l| l.trim_start().starts_with('/'))
+        .map(|l| l.trim().to_string())
+        .collect();
+    if folders.is_empty() {
+        return None;
+    }
+    let quoted: Vec<String> = folders
+        .iter()
+        .map(|p| crate::output::shell_quote(p))
+        .collect();
+    let quoted = quoted.join(" ");
+    Some(
+        f(
+            Level::Problem,
+            "Homebrew cannot write into all of its folders",
+        )
+        .why("It installs nothing until your account owns them and may write there.")
+        .items(folders)
+        .run(
+            format!("sudo chown -R \"$(id -un)\" {quoted}"),
+            "makes your account the owner",
+        )
+        .run(format!("chmod u+w {quoted}"), "lets it write there"),
     )
 }
 
@@ -694,7 +788,18 @@ pub fn remote_checks(ctx: &Ctx) -> Vec<Finding> {
     let on = grant
         .as_ref()
         .is_some_and(|g| remote::effective(ctx, Some(g)) != Mode::Off);
+    let others = agent::under_other_states(ctx);
+    out.extend(others.first().map(|other| {
+        f(
+            Level::Problem,
+            "The agent works with another state file than this folder, so heimr shows a setup it does not use",
+        )
+        .why(agent::other_state_note(ctx, &other.state_path))
+        .run("heimr remote setup", "sets it up again for this folder")
+        .run("heimr remote off", "switches remote control off")
+    }));
     match &grant {
+        None if remote::still_on(ctx).is_some() => {}
         None => out.push(f(Level::Note, "Remote control is off on this Mac").run(
             "heimr remote setup",
             "takes a key, sets up the agent and switches remote control on",
@@ -904,7 +1009,11 @@ pub fn doctor(ctx: &Ctx, which: Checks) -> Result<i32> {
     } else {
         crate::ui::done(
             crate::ui::Mark::Ok,
-            "No problems; this Mac is ready for heimr apply.",
+            if has_repo(ctx) {
+                "No problems; this Mac is ready for heimr apply."
+            } else {
+                "No problems; this Mac is ready for heimr init."
+            },
         );
     }
     Ok(if problems > 0 { 1 } else { 0 })
@@ -985,11 +1094,25 @@ fn ssh_url(remote: &str) -> String {
 }
 
 pub fn interfaces(ctx: &Ctx) -> Vec<Finding> {
-    probe_interfaces(ctx, true).unwrap_or_else(|| {
-        vec![f(Level::Problem, "Homebrew does not answer")
-            .why("heimr installs, upgrades and removes packages through it")
-            .run("heimr bootstrap", "installs it")]
-    })
+    probe_interfaces(ctx, true)
+        .unwrap_or_else(|| vec![no_homebrew(ctx, "Homebrew does not answer")])
+}
+
+fn no_homebrew(ctx: &Ctx, text: &str) -> Finding {
+    if !ctx.is_managed(crate::areas::AreaKind::Packages) {
+        return f(
+            Level::Note,
+            format!("{text}, and packages are off under [manage]"),
+        );
+    }
+    let missing =
+        f(Level::Problem, text).why("heimr installs, upgrades and removes packages through it");
+    if crate::bootstrap::homebrew_refuses(ctx.sys) {
+        return missing
+            .why("its installer no longer runs on Intel Macs")
+            .why("manage = { packages = false } in this Mac's section of heimr.toml leaves the packages out");
+    }
+    missing.run("heimr bootstrap", "installs it")
 }
 
 fn probe_interfaces(ctx: &Ctx, index_note: bool) -> Option<Vec<Finding>> {
@@ -1315,18 +1438,10 @@ fn signing_check(ctx: &Ctx) -> Finding {
 }
 
 fn registry_source() -> Finding {
-    let x = f(
-        Level::Note,
-        "heimr came from crates.io, so heimr upgrade leaves it",
+    f(
+        Level::Ok,
+        "heimr follows its releases on crates.io, which carry no signature",
     )
-    .why("heimr publishes no release on crates.io, so the package of that name there does not come from the heimr repository");
-    match packages::repository() {
-        Some(repo) => x.run(
-            format!("cargo install --git {repo} --locked heimr"),
-            "installs it from its repository, which heimr upgrade can follow",
-        ),
-        None => x,
-    }
 }
 
 fn path_source(ctx: &Ctx, dir: &str) -> Finding {

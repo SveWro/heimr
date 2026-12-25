@@ -66,8 +66,11 @@ gap behind Terminal:
 
 ![A Dock with Terminal behind Safari, a small gap after it and two folders on the right](images/dock-spacer.png)
 
+`heimr dock list` shows both sides position by position, the repository next to
+this Mac.
+
 `heimr dock spacer` without `--small` makes a gap as wide as an icon. In
-`heimr.toml` the gaps are the entries `spacer` and `spacer:small`.
+`heimr.toml` the gaps are the entries `spacer`, `spacer:small` and `spacer:flex`.
 
 ## Put folders on the right
 

@@ -729,7 +729,7 @@ fn key_path(path: &[String]) -> String {
         .join(".")
 }
 
-fn located(text: &str, message: &str) -> Option<String> {
+fn located(text: &str, message: &str) -> Option<Misread> {
     let whole: toml::Table = toml::from_str(text).ok()?;
     let path = culprit(&whole, message);
     if path.is_empty() {
@@ -746,7 +746,39 @@ fn located(text: &str, message: &str) -> Option<String> {
         let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
         format!("line {line}, column {column}, ")
     });
-    Some(format!("{place}{}: {message}", key_path(&path)))
+    Some(Misread {
+        place: format!("{place}{}", key_path(&path)),
+        message: message.to_string(),
+    })
+}
+
+#[derive(Debug)]
+struct Misread {
+    place: String,
+    message: String,
+}
+
+impl std::fmt::Display for Misread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.place, self.message)
+    }
+}
+
+impl std::error::Error for Misread {}
+
+pub(crate) fn without_source(e: &anyhow::Error) -> String {
+    let told = e.chain().map(|cause| {
+        if let Some(misread) = cause.downcast_ref::<Misread>() {
+            return misread.place.clone();
+        }
+        let said = cause.to_string();
+        if cause.is::<toml::de::Error>() || cause.is::<toml_edit::TomlError>() {
+            let place = said.lines().next().unwrap_or_default();
+            return place.to_string();
+        }
+        said
+    });
+    told.collect::<Vec<_>>().join(": ")
 }
 
 impl Config {
@@ -759,7 +791,7 @@ impl Config {
             Err(e) => e,
         };
         match located(text, error.message()) {
-            Some(better) => Err(anyhow::anyhow!(better)).context("cannot parse heimr.toml"),
+            Some(better) => Err(better).context("cannot parse heimr.toml"),
             None => Err(error).context("cannot parse heimr.toml"),
         }
     }

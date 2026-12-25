@@ -24,6 +24,9 @@ run the command from its website:
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
+On a Mac with an Intel processor this command stops, and
+[Intel Macs](packages.md#intel-macs) says what to do there.
+
 It asks for your password and also installs Apple's Command Line Tools, which
 bring Git. You can skip the "Next steps" it prints at the end, because heimr
 takes care of them below. Open a new Terminal window, so that it finds `brew`,

@@ -1,6 +1,6 @@
-use crate::support::{load, row_status, setup_as};
+use crate::support::{child, load, printed, row_status, setup_as};
 use heimr::commands;
-use heimr::commands::ApplyOptions;
+use heimr::commands::{ApplyOptions, StatusOptions};
 use heimr::model::Status;
 use std::path::Path;
 
@@ -60,4 +60,28 @@ fn touch_id_drops_cached_sudo_credentials_after_writing() {
         .rposition(|c| c == "/usr/bin/sudo -k")
         .expect("sudo -k dropped the cached credentials");
     assert!(written < dropped, "{calls:?}");
+}
+
+#[test]
+fn new_touch_id_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup_as("TestMac", "[machine.TestMac]\n\n[sudo]\ntouch_id = true\n");
+    let (ctx, mut state) = load(&sys);
+    commands::status(
+        &ctx,
+        &mut state,
+        Some("sudo"),
+        None,
+        StatusOptions::default(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn status_does_not_suggest_capturing_touch_id() {
+    let out = printed!("new_touch_id_scenario");
+    assert!(out.contains("heimr apply sudo --all"), "{out}");
+    assert!(!out.contains("heimr capture"), "{out}");
 }

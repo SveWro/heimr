@@ -1,4 +1,4 @@
-use crate::support::{dict, int, load_as, setup_as, text};
+use crate::support::{committed, dict, int, load_as, setup_as, text};
 use heimr::areas::files::{sha256, Files};
 use heimr::areas::packages::{PackageKind, Packages};
 use heimr::areas::{self, Area, AreaKind};
@@ -353,6 +353,7 @@ fn a_copy_above_the_target_goes_when_the_other_mac_then_reads_the_captured_conte
     sys.add_file(Path::new("/repo/files/profiles/k/app.toml"), b"mine\n");
     sys.add_file(Path::new("/repo/files/profiles/l/app.toml"), b"l\n");
     sys.add_file(Path::new("/Users/test/app.toml"), b"mine\n");
+    committed(&sys, &["files/home/app.toml", "files/profiles/k/app.toml"]);
     let (_, mut state) = load_as(&sys, "Air");
     state.set("files/app.toml", format!("sha256:{}", sha256(b"l\n")));
     state.save(&sys).unwrap();

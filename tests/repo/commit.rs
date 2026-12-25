@@ -472,3 +472,41 @@ fn commit_takes_the_wallpaper_file_and_leaves_notes_and_finder_files() {
     assert!(!words.contains(&"docs"), "{add}");
     assert!(add.ends_with(":(exclude,glob)**/.DS_Store"), "{add}");
 }
+
+#[test]
+fn commit_takes_the_last_dotfile_along_when_its_folder_is_gone() {
+    let base = std::env::temp_dir().join(format!("heimr-commit-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    std::fs::create_dir_all(repo.join("files/home")).unwrap();
+    let gitconfig = write_gitconfig(&base);
+    let config = "[machine.Air]\n\n[manage]\npackages = false\n";
+    std::fs::write(repo.join("heimr.toml"), config).unwrap();
+    std::fs::write(repo.join("files/home/.zshrc"), "x\n").unwrap();
+    git(&repo, &gitconfig, &["init", "--quiet"]);
+    git(&repo, &gitconfig, &["add", "-A"]);
+    git(&repo, &gitconfig, &["commit", "--quiet", "-m", "start"]);
+    std::fs::remove_dir_all(repo.join("files")).unwrap();
+
+    let fake = FakeSystem::new("Air");
+    fake.add_file(&repo.join("heimr.toml"), config.as_bytes());
+    let sys = GitThrough {
+        fake,
+        gitconfig: gitconfig.clone(),
+    };
+    let ctx = Ctx::load(
+        &sys,
+        Some(repo.clone()),
+        Some("Air".into()),
+        Some(PathBuf::from("/state.json")),
+    )
+    .unwrap();
+    let open = heimr::repo::uncommitted(&ctx);
+    heimr::repo::commit(&ctx, None, false, heimr::merge::Prefer::Neither).unwrap();
+    let status = git_out(&repo, &gitconfig, &["status", "--porcelain"]);
+    let left = git_out(&repo, &gitconfig, &["ls-files"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(open, ["files/home/.zshrc"]);
+    assert_eq!(status, "");
+    assert_eq!(left, "heimr.toml\n");
+}

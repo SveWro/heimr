@@ -287,7 +287,7 @@ pub fn add(ctx: &Ctx, args: AddArgs) -> Result<i32> {
         };
         outcomes.push((machine.clone(), outcome));
     }
-    Ok(conclude(&outcomes, plan.wrote.get()))
+    Ok(conclude(&outcomes, &plan))
 }
 
 fn machines_to_add(ctx: &Ctx, args: &AddArgs) -> Result<Option<Vec<String>>> {
@@ -384,7 +384,10 @@ fn new_section(ctx: &Ctx, machine: &str, args: &AddArgs) -> Result<()> {
     let mut doc = ctx.load_doc()?;
     let table = tomlutil::layer_table_mut(&mut doc, &Layer::Machine(machine.to_string()), true)
         .with_context(|| {
-            format!("in {CONFIG_FILE}, heimr cannot open the table [machine.{machine}]")
+            format!(
+                "in {CONFIG_FILE}, heimr cannot open the table {section}",
+                section = tomlutil::machine_header(machine)
+            )
         })?;
     if !args.profiles.is_empty() {
         let list: toml_edit::Array = args.profiles.iter().map(String::as_str).collect();
@@ -434,9 +437,8 @@ fn add_new_machine(ctx: &Ctx, args: &AddArgs, machines: &[String]) -> Result<boo
     let open = repo::uncommitted(ctx);
     if !open.is_empty() {
         bail!(
-            "changes to {} are not committed yet, and adding [machine.{machine}] would commit and push them along with it; commit them or set them aside first, then run heimr fleet add again",
-            crate::agent::listing(&open)
-        );
+            "changes to {} are not committed yet, and adding {section} would commit and push them along with it; commit them or set them aside first, then run heimr fleet add again",
+            crate::agent::listing(&open), section = tomlutil::machine_header(machine));
     }
     let ahead = unpushed(ctx)?;
     let also = if ahead > 0 {
@@ -449,7 +451,7 @@ fn add_new_machine(ctx: &Ctx, args: &AddArgs, machines: &[String]) -> Result<boo
     } else {
         String::new()
     };
-    let question = format!("{machine} is not in {CONFIG_FILE} yet. Add [machine.{machine}]{listed}, commit it and push it, so that {machine} finds its section{also}?");
+    let question = format!("{machine} is not in {CONFIG_FILE} yet. Add {section}{listed}, commit it and push it, so that {machine} finds its section{also}?", section = tomlutil::machine_header(machine));
     if !yes(ctx, &question, true)? {
         return Ok(false);
     }
@@ -468,7 +470,8 @@ fn add_new_machine(ctx: &Ctx, args: &AddArgs, machines: &[String]) -> Result<boo
     )?;
     if code != 0 {
         bail!(
-            "[machine.{machine}] is in {CONFIG_FILE}, but the commit and push did not go through"
+            "{section} is in {CONFIG_FILE}, but the commit and push did not go through",
+            section = tomlutil::machine_header(machine)
         );
     }
     Ok(true)
@@ -550,13 +553,16 @@ fn remember_address(ctx: &Ctx, machine: &str, target: &str) -> Result<()> {
     let mut doc = ctx.load_doc()?;
     let layer = Layer::Machine(machine.to_string());
     let table = tomlutil::layer_table_mut(&mut doc, &layer, true).with_context(|| {
-        format!("in {CONFIG_FILE}, heimr cannot open the table [machine.{machine}]")
+        format!(
+            "in {CONFIG_FILE}, heimr cannot open the table {section}",
+            section = tomlutil::machine_header(machine)
+        )
     })?;
     tomlutil::put(table, "ssh", toml_edit::value(target));
     ctx.save_doc(&doc)
 }
 
-fn conclude(outcomes: &[(String, Outcome)], wrote: bool) -> i32 {
+fn conclude(outcomes: &[(String, Outcome)], plan: &Plan) -> i32 {
     let named = |want: Outcome| -> Vec<String> {
         outcomes
             .iter()
@@ -574,12 +580,14 @@ fn conclude(outcomes: &[(String, Outcome)], wrote: bool) -> i32 {
             "heimr fleet plan".to_string(),
             "shows what waits on each Mac".to_string(),
         ));
+    }
+    if !ready.is_empty() && plan.mode != Mode::Read {
         hints.push((
             "heimr fleet apply --yes".to_string(),
             "applies what changed in the repo".to_string(),
         ));
     }
-    if wrote {
+    if plan.wrote.get() {
         hints.push((
             "heimr commit --push".to_string(),
             "keeps the new SSH address in the repository".to_string(),
@@ -638,6 +646,49 @@ fn control_dir(ctx: &Ctx) -> Result<PathBuf> {
     ctx.sys.private_dir(&base, "ssh")
 }
 
+const PASSWORD_ONLY: [&str; 4] = [
+    "-o",
+    "PubkeyAuthentication=no",
+    "-o",
+    "PreferredAuthentications=keyboard-interactive,password",
+];
+
+fn open_master(ctx: &Ctx, socket: &str, target: &str, extra: &[&str]) -> Result<i32> {
+    let mut args = vec![
+        "-f",
+        "-N",
+        "-M",
+        "-S",
+        socket,
+        "-o",
+        "ControlPersist=1800",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=ask",
+        "-o",
+        "ForwardAgent=no",
+    ];
+    args.extend_from_slice(extra);
+    args.push(target);
+    ctx.sys.run_inherit("ssh", &args)
+}
+
+fn offers_too_many_keys(ctx: &Ctx, target: &str) -> bool {
+    let args = [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        target,
+        "--",
+        "true",
+    ];
+    ctx.sys.run_timeout("ssh", &args, 20).is_ok_and(|answer| {
+        !answer.ok() && answer.stderr.contains("Too many authentication failures")
+    })
+}
+
 struct Link<'a> {
     ctx: &'a Ctx<'a>,
     target: String,
@@ -650,25 +701,13 @@ impl<'a> Link<'a> {
         fleet::check_target(target).map_err(anyhow::Error::msg)?;
         let dir = control_dir(ctx)?;
         let socket = dir.join("s").to_string_lossy().into_owned();
-        let code = ctx.sys.run_inherit(
-            "ssh",
-            &[
-                "-f",
-                "-N",
-                "-M",
-                "-S",
-                &socket,
-                "-o",
-                "ControlPersist=1800",
-                "-o",
-                "ConnectTimeout=10",
-                "-o",
-                "StrictHostKeyChecking=ask",
-                "-o",
-                "ForwardAgent=no",
-                target,
-            ],
-        );
+        let mut code = open_master(ctx, &socket, target, &[]);
+        if matches!(code, Ok(255)) && offers_too_many_keys(ctx, target) {
+            ui::note(&format!(
+                "{target} hangs up before it asks for a password, because SSH offers it too many keys; trying again with the password alone"
+            ));
+            code = open_master(ctx, &socket, target, &PASSWORD_ONLY);
+        }
         if !matches!(code, Ok(0)) {
             let _ = ctx.sys.remove_private_dir(&dir);
             return code.map(|_| None);
@@ -873,7 +912,15 @@ fn probe_there(link: &Link, machine: &str) -> Result<Option<Probe>> {
         );
         return Ok(None);
     }
-    Ok(Some(parse_probe(&answer.stdout_str())))
+    let probe = parse_probe(&answer.stdout_str());
+    if let Some(system) = probe.other_system() {
+        ui::mark(
+            Mark::Fail,
+            &format!("{machine} runs {system}, and heimr works only on a Mac; nothing was installed there"),
+        );
+        return Ok(None);
+    }
+    Ok(Some(probe))
 }
 
 fn copy_heimr(ctx: &Ctx, link: &Link, machine: &str, question: &str) -> Result<bool> {

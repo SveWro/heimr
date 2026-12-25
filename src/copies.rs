@@ -16,6 +16,23 @@ pub enum Folder {
     Files(Vec<String>),
 }
 
+pub fn dir_problem(dir: &str) -> Option<String> {
+    let git = |part: std::path::Component| part.as_os_str().eq_ignore_ascii_case(".git");
+    if Path::new(dir).components().any(git) {
+        return Some(format!(
+            "files.dir {dir:?} lies in .git, where Git keeps its own files; use a folder such as files/home"
+        ));
+    }
+    (!safe_rel(dir)).then(|| format!("files.dir {dir:?} is not a folder inside the repository"))
+}
+
+pub fn refuse_bad_dir(ctx: &Ctx) -> Result<()> {
+    match dir_problem(&ctx.desired.files_dir) {
+        Some(why) => anyhow::bail!(why),
+        None => Ok(()),
+    }
+}
+
 pub fn layer_rel_from(dir: &str, layer: &Layer) -> String {
     let base = dir.trim_end_matches('/').to_string();
     let parent = match base.rsplit_once('/') {
@@ -104,12 +121,7 @@ pub fn folder(ctx: &Ctx, dir: &str, layer: &Layer) -> Result<Folder> {
 }
 
 pub fn sources(ctx: &Ctx) -> Result<BTreeMap<String, Layer>> {
-    if !safe_rel(&ctx.desired.files_dir) {
-        anyhow::bail!(
-            "files.dir {:?} is not a folder inside the repository",
-            ctx.desired.files_dir
-        );
-    }
+    refuse_bad_dir(ctx)?;
     let mut out = BTreeMap::new();
     for layer in ctx.chain() {
         match folder(ctx, &ctx.desired.files_dir, &layer)? {

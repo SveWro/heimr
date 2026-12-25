@@ -1392,3 +1392,254 @@ fn a_catalog_moved_on_the_other_side_is_no_catalog_in_the_rebase() {
         "{said}"
     );
 }
+
+fn dotfile_pair(name: &str) -> World {
+    let config = CONFIG.replace("files = false\n", "");
+    let w = World::with(name, "", &config);
+    let air = w.mac("Air");
+    let home = air.join("files/home");
+    std::fs::create_dir_all(&home).unwrap();
+    let lines: String = (0..20).map(|n| format!("export V{n}={n}\n")).collect();
+    std::fs::write(home.join(".zshrc"), lines).unwrap();
+    w.git(&air, &["add", "-A"]);
+    w.git(&air, &["commit", "-qm", "dotfile"]);
+    w.git(&air, &["push", "-q", "origin", "HEAD"]);
+    w.git(&w.mac("Pro"), &["pull", "-q"]);
+    let own = air.join("files/machines/Air");
+    std::fs::create_dir_all(&own).unwrap();
+    w.git(
+        &air,
+        &["mv", "files/home/.zshrc", "files/machines/Air/.zshrc"],
+    );
+    w.git(&air, &["commit", "-qm", "move"]);
+    w.git(&air, &["push", "-q", "origin", "HEAD"]);
+    w
+}
+
+#[test]
+fn an_edit_never_follows_a_dotfile_into_the_layer_of_another_mac() {
+    let w = dotfile_pair("moved-dotfile");
+    let pro = w.mac("Pro");
+    let shared = pro.join("files/home/.zshrc");
+    let edited = std::fs::read_to_string(&shared).unwrap() + "export FROM_PRO=1\n";
+    std::fs::write(&shared, &edited).unwrap();
+    w.git(&pro, &["commit", "-qam", "pro"]);
+    let before = w.git(&pro, &["log", "--format=%H"]);
+    let (config, trace) = (w.dir.join("gitconfig"), w.dir.join("trace"));
+    let (config, target) = (config.to_str().unwrap(), trace.to_str().unwrap());
+    let traced = ["config", "--file", config, "trace2.normalTarget", target];
+    w.git(&pro, &traced);
+    let o = w.heimr(&pro, "Pro", &["sync"]);
+    assert_eq!(o.status.code(), Some(1), "{}", text(&o));
+    let ran = std::fs::read_to_string(&trace).unwrap();
+    assert!(ran.contains(" rebase -s recursive "), "{ran}");
+    let said = text(&o).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        said.contains("files/home/.zshrc was edited here and on origin/main"),
+        "{said}"
+    );
+    assert_eq!(before, w.git(&pro, &["log", "--format=%H"]));
+    let hint = "-c merge.renames=false pull --rebase -s recursive";
+    assert!(said.contains(hint), "{said}");
+    let mut c = Command::new("git");
+    c.arg("-C").arg(&pro).args(hint.split(' '));
+    w.env(&mut c);
+    assert!(!c.output().unwrap().status.success());
+    let open = w.git(&pro, &["diff", "--name-only", "--diff-filter=U"]);
+    assert_eq!(open.trim(), "files/home/.zshrc");
+}
+
+#[test]
+fn a_new_dotfile_stays_in_a_folder_that_another_mac_emptied() {
+    let w = dotfile_pair("emptied-folder");
+    let pro = w.mac("Pro");
+    std::fs::write(pro.join("files/home/.vimrc"), "set number\n").unwrap();
+    w.git(&pro, &["add", "files/home/.vimrc"]);
+    w.git(&pro, &["commit", "-qm", "pro"]);
+    ok(w.heimr(&pro, "Pro", &["commit", "--push"]));
+    let files = w.git(
+        &w.dir.join("remote.git"),
+        &["ls-tree", "-r", "--name-only", "main"],
+    );
+    assert!(files.contains("files/home/.vimrc\n"), "{files}");
+    assert!(files.contains("files/machines/Air/.zshrc\n"), "{files}");
+    assert!(!files.contains("files/machines/Air/.vimrc"), "{files}");
+}
+
+#[test]
+fn the_agent_leaves_open_edits_alone_and_runs_no_hook_of_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("agent-plain-git");
+    let (air, pro) = (w.mac("Air"), w.mac("Pro"));
+    w.git(&pro, &["config", "merge.autoStash", "true"]);
+    w.git(&pro, &["config", "core.hooksPath", "hooks"]);
+    let ran = w.dir.join("hook-ran");
+    let hook = format!("#!/bin/bash\ntouch '{}'\n", ran.display());
+    std::fs::create_dir_all(air.join("hooks")).unwrap();
+    for name in ["post-merge", "pre-push", "reference-transaction"] {
+        w.put("Air", &format!("hooks/{name}"), &hook);
+        let at = air.join("hooks").join(name);
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    w.git(&air, &["add", "hooks"]);
+    w.git(&air, &["commit", "-qm", "hooks"]);
+    w.git(&air, &["push", "-q"]);
+    w.heimr(&pro, "Pro", &["agent", "run", "--no-apply"]);
+    assert!(pro.join("hooks/post-merge").exists());
+    assert!(!ran.exists());
+    w.edit("Air", "a = 1\n", "a = 2\n");
+    w.git(&air, &["commit", "-qam", "two"]);
+    w.git(&air, &["push", "-q"]);
+    w.edit("Pro", "a = 1\n", "a = 3\n");
+    let before = w.file("Pro", "heimr.toml");
+    w.heimr(&pro, "Pro", &["agent", "run", "--no-apply"]);
+    assert_eq!(before, w.file("Pro", "heimr.toml"));
+    assert!(!ran.exists());
+    let plain = ["-c", "core.hooksPath=/dev/null", "stash", "list"];
+    assert!(w.git(&pro, &plain).is_empty());
+}
+
+#[test]
+fn an_autostash_setting_does_not_hide_a_conflict() {
+    let w = World::new("autostash");
+    let (air, pro) = (w.mac("Air"), w.mac("Pro"));
+    w.git(&pro, &["config", "merge.autoStash", "true"]);
+    w.edit("Air", "a = 1\n", "a = 2\n");
+    ok(w.heimr(&air, "Air", &["commit", "--push"]));
+    w.edit("Pro", "a = 1\n", "a = 3\n");
+    let before = w.file("Pro", "heimr.toml");
+    let o = w.heimr(&pro, "Pro", &["sync"]);
+    let said = text(&o);
+    assert_eq!(o.status.code(), Some(1), "{said}");
+    assert!(said.contains("cannot take 1 new commit"), "{said}");
+    assert_eq!(before, w.file("Pro", "heimr.toml"), "{said}");
+    assert!(w.git(&pro, &["stash", "list"]).is_empty());
+}
+
+#[test]
+fn a_commit_that_links_heimr_toml_is_refused_on_either_side() {
+    for sub in ["", "mac"] {
+        let w = World::with(&format!("linked-{sub}"), sub, CONFIG);
+        std::fs::write(w.dir.join("outside.toml"), CONFIG).unwrap();
+        let (air, pro) = (w.mac("Air").join(sub), w.mac("Pro").join(sub));
+        let link = |mac: &Path| {
+            std::fs::remove_file(mac.join("heimr.toml")).unwrap();
+            std::os::unix::fs::symlink(w.dir.join("outside.toml"), mac.join("heimr.toml")).unwrap();
+            w.git(mac, &["commit", "-qam", "link"]);
+        };
+        let refused = |mac: &Path, name: &str, why: &str| {
+            let head = w.git(mac, &["rev-parse", "HEAD"]);
+            let o = w.heimr(mac, name, &["sync"]);
+            let said = text(&o);
+            assert!(!o.status.success(), "{said}");
+            assert!(said.contains(why), "{said}");
+            assert_eq!(w.git(mac, &["rev-parse", "HEAD"]), head, "{said}");
+            assert!(!w.git(mac, &["status"]).contains("rebas"), "{said}");
+        };
+        link(&pro);
+        std::fs::write(air.join("note.txt"), "x\n").unwrap();
+        w.git(&air, &["add", "note.txt"]);
+        w.git(&air, &["commit", "-qm", "note"]);
+        w.git(&air, &["push", "-q", "origin", "HEAD"]);
+        refused(&pro, "Pro", "leads out of the repository");
+        w.git(&pro, &["reset", "-q", "--hard", "HEAD~1"]);
+        link(&air);
+        w.git(&air, &["push", "-q", "origin", "HEAD"]);
+        refused(&pro, "Pro", "it is a symbolic link");
+        std::fs::write(pro.join("mine.txt"), "x\n").unwrap();
+        w.git(&pro, &["add", "mine.txt"]);
+        w.git(&pro, &["commit", "-qm", "mine"]);
+        refused(&pro, "Pro", "it is a symbolic link");
+    }
+}
+
+#[test]
+fn a_report_quotes_nothing_of_a_heimr_toml_that_does_not_load() {
+    let secret = "machine git.example.org login me password hunter2";
+    for (name, broken) in [
+        ("line", format!("{secret}\n")),
+        ("value", format!("[manage]\ndock = \"{secret}\"\n")),
+        ("linked", String::new()),
+    ] {
+        let w = World::new(&format!("quote-{name}"));
+        let (air, pro) = (w.mac("Air"), w.mac("Pro"));
+        std::fs::write(w.dir.join("private"), format!("{secret}\n")).unwrap();
+        if broken.is_empty() {
+            std::fs::remove_file(air.join("heimr.toml")).unwrap();
+            std::os::unix::fs::symlink(w.dir.join("private"), air.join("heimr.toml")).unwrap();
+        } else {
+            w.put("Air", "heimr.toml", &broken);
+        }
+        w.git(&air, &["commit", "-qam", "broken", "--no-verify"]);
+        w.git(&air, &["push", "-q", "origin", "HEAD"]);
+        let head = w.git(&pro, &["rev-parse", "HEAD"]);
+        w.heimr(&pro, "Pro", &["agent", "run", "--no-apply"]);
+        assert_eq!(w.git(&pro, &["rev-parse", "HEAD"]), head);
+        let logs = w.dir.join("home/Library/Logs/heimr/report.json");
+        let report = std::fs::read_to_string(&logs).unwrap();
+        assert!(report.contains("does not load"), "{report}");
+        assert!(!report.contains("hunter2"), "{report}");
+    }
+}
+
+#[test]
+fn looking_for_requests_runs_no_hook_of_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new("poll-hooks");
+    let (air, pro) = (w.mac("Air"), w.mac("Pro"));
+    let ran = w.dir.join("hook-ran");
+    let script = |path: &Path, text: String| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let hook = format!("#!/bin/bash\ntouch '{}'\n", ran.display());
+    script(&pro.join("hooks/reference-transaction"), hook);
+    w.git(&air, &["push", "-q", "origin", "HEAD:refs/heads/requests"]);
+    w.git(&pro, &["config", "core.hooksPath", "hooks"]);
+    let grant = r#"{"mode":"settings","keys":["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1mvlnI8ZKLzBZDzLZDcXSi1iFCOfYQYQdGqXnH4WPp probe"],"areas":[],"until":null,"poll":60,"granted":1}"#;
+    std::fs::write(w.dir.join("remote-Pro.json"), grant).unwrap();
+    script(&w.dir.join("bin/launchctl"), "#!/bin/bash\n".into());
+    let path = format!("{}:/usr/bin:/bin", w.dir.join("bin").display());
+    let mut c = Command::new(w.bin());
+    c.arg("--repo").arg(&pro).args(["--machine", "Pro"]);
+    c.arg("--state").arg(w.dir.join("state-Pro.json"));
+    c.args(["agent", "poll"]);
+    w.env(&mut c);
+    let said = ok(c.env("PATH", path).output().unwrap());
+    let plain = [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "for-each-ref",
+        "refs/heimr",
+    ];
+    assert!(!w.git(&pro, &plain).is_empty(), "{said}");
+    assert!(!ran.exists(), "{said}");
+}
+
+#[test]
+fn heimr_toml_may_link_to_another_folder_of_the_same_repository() {
+    let w = World::with("linked-inside", "mac", CONFIG);
+    let top = w.mac("Air");
+    let mac = top.join("mac");
+    let own = mac.join("heimr.toml");
+    std::fs::create_dir_all(top.join("shared")).unwrap();
+    for there in ["shared/h.toml", ".git/h.toml"] {
+        std::fs::write(top.join(there), CONFIG).unwrap();
+    }
+    std::fs::write(w.dir.join("h.toml"), CONFIG).unwrap();
+    let link = |to: &str| {
+        std::fs::remove_file(&own).unwrap();
+        std::os::unix::fs::symlink(to, &own).unwrap();
+        let o = w.heimr(&mac, "Air", &["status"]);
+        let said = text(&o);
+        let refused = said.contains("leads out of the repository");
+        assert_eq!(refused, o.status.code() == Some(1), "{to}: {said}");
+        refused
+    };
+    assert!(!link("../shared/h.toml"));
+    assert!(link("../.git/h.toml"));
+    assert!(link("../../h.toml"));
+    std::fs::rename(top.join(".git"), top.join("no-git")).unwrap();
+    assert!(link("../shared/h.toml"));
+}

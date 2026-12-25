@@ -1781,3 +1781,18 @@ fn the_agent_reports_an_upstream_branch_that_went_back() {
     agent::run(&ctx, &mut state, true).unwrap();
     assert!(!report(&sys)["notes"].to_string().contains("went back"));
 }
+
+#[test]
+fn a_run_in_a_terminal_ends_with_a_sentence() {
+    let mut r = heimr::agent::Report {
+        in_sync: 14,
+        ..Default::default()
+    };
+    assert_eq!(agent::run_summary(&r), "14 of 14 entries in sync.");
+    r.to_apply = 1;
+    r.new = 2;
+    assert_eq!(
+        agent::run_summary(&r),
+        "14 of 17 entries in sync; 1 to apply, 2 new."
+    );
+}

@@ -1358,3 +1358,52 @@ fn a_preferred_dock_order_counts_spacers_from_both_sides() {
         .collect();
     assert_eq!(left, ["spacer", "b", "a", "spacer"], "{}", t.text);
 }
+
+#[test]
+fn a_dictionary_removed_on_one_side_and_changed_on_the_other_is_decided_whole() {
+    let rest = "[machine.Air]\nprofiles = []\n\n[apps.demo]\nname = \"Demo\"\n";
+    let small = "{ home = \"allow\", work = \"allow\" }";
+    let cases = [
+        (
+            small,
+            "{ home = \"allow\", work = \"allow\", guest = \"deny\" }",
+        ),
+        ("{ a = 1, b = 2 }", "{ a = 1, b = 3 }"),
+        ("{ a = { x = 1, y = 1 } }", "{ a = { x = 1, y = 2 } }"),
+        (small, "{ home = \"allow\" }"),
+    ];
+    for domain in [
+        "defaults.\"dev.test\"",
+        "defaults_host.\"dev.test\"",
+        "machine.Air.defaults.\"dev.test\"",
+        "apps.demo.values",
+    ] {
+        for (before, after) in cases {
+            for left in ["", "Window = 1\n"] {
+                let doc = |value: &str| format!("{rest}\n[{domain}]\nRules = {value}\n{left}");
+                let (base, changed) = (doc(before), doc(after));
+                let gone = match left {
+                    "" => rest.to_string(),
+                    left => format!("{rest}\n[{domain}]\n{left}"),
+                };
+                for (ours, theirs, keeper, remover) in [
+                    (&gone, &changed, Prefer::Theirs, Prefer::Ours),
+                    (&changed, &gone, Prefer::Ours, Prefer::Theirs),
+                ] {
+                    let (_, paths) = outcome(&base, ours, theirs);
+                    let path = format!("{}.Rules", domain.replace('"', ""));
+                    assert_eq!(paths, [path], "{ours}\n{theirs}");
+                    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+                    let kept = merge3_with(&base, ours, theirs, keeper).unwrap();
+                    assert_eq!(value(&kept.text), value(&changed));
+                    let dropped = merge3_with(&base, ours, theirs, remover).unwrap();
+                    assert_eq!(value(&dropped.text), value(&gone));
+                }
+                assert_eq!(merged(&base, &gone, &base), gone);
+                let other = format!("{base}\n[machine.Pro]\n");
+                assert!(!merged(&base, &other, &gone).contains("Rules"));
+                assert!(!merged(&base, &gone, &other).contains("Rules"));
+            }
+        }
+    }
+}

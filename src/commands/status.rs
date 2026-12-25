@@ -190,6 +190,11 @@ impl Counts {
                 &format!("heimr apply{scope} --all"),
                 "takes the repo's side for every difference, changes made on this Mac included",
             );
+        }
+        if rows
+            .iter()
+            .any(|r| r.status == Status::New && r.entry.area() != AreaKind::Sudo)
+        {
             hint(
                 &format!("heimr capture{scope} --all"),
                 "takes this Mac's side for every difference, changes that came from the repo included",

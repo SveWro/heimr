@@ -7,6 +7,8 @@ use std::path::PathBuf;
 pub const COPIED: &str = ".local/bin/heimr";
 pub const MARKER: &str = ".local/bin/.heimr-copied";
 
+const MAC: &str = "Darwin";
+
 const COPIED_FROM: &str = "copied by heimr fleet from ";
 
 pub fn own_arch() -> &'static str {
@@ -29,12 +31,13 @@ pub fn own_binary(ctx: &Ctx) -> Result<Vec<u8>> {
 }
 
 pub fn probe() -> String {
-    let script = format!("uname -m; if [ -f \"$HOME/{MARKER}\" ]; then cat \"$HOME/{MARKER}\"; \"$HOME/{COPIED}\" --version 2>/dev/null || echo heimr none; fi");
+    let script = format!("uname -sm; if [ -f \"$HOME/{MARKER}\" ]; then cat \"$HOME/{MARKER}\"; \"$HOME/{COPIED}\" --version 2>/dev/null || echo heimr none; fi");
     format!("/bin/sh -c {}", shell_quote(&script))
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Probe {
+    pub system: String,
     pub arch: String,
     pub copied: Option<String>,
     pub version: Option<String>,
@@ -42,7 +45,8 @@ pub struct Probe {
 
 pub fn parse_probe(text: &str) -> Probe {
     let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    let arch = lines.next().unwrap_or_default().to_string();
+    let first = lines.next().unwrap_or_default();
+    let (system, arch) = first.split_once(' ').unwrap_or(("", first));
     let copied = lines.next().map(str::to_string);
     let version = lines
         .next()
@@ -50,7 +54,8 @@ pub fn parse_probe(text: &str) -> Probe {
         .filter(|v| v.starts_with(|c: char| c.is_ascii_digit()))
         .map(str::to_string);
     Probe {
-        arch,
+        system: system.to_string(),
+        arch: arch.to_string(),
         copied,
         version,
     }
@@ -58,7 +63,11 @@ pub fn parse_probe(text: &str) -> Probe {
 
 impl Probe {
     pub fn fits(&self) -> bool {
-        self.arch == own_arch()
+        self.system == MAC && self.arch == own_arch()
+    }
+
+    pub fn other_system(&self) -> Option<&str> {
+        Some(self.system.as_str()).filter(|s| !s.is_empty() && *s != MAC)
     }
 
     pub fn behind(&self) -> bool {

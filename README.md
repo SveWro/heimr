@@ -86,7 +86,7 @@ covers only one major version, live under `Casks/` in the repository.
 `heimr cask pin nova 12.4` writes such a cask from the official one, and
 `brew bundle` installs it through the generated Brewfile.
 
-[Package sources](docs/config.md#package-sources) shows, for each of the
+[Package sources](docs/package-sources.md) shows, for each of the
 nine sources, its name in `heimr.toml` and on the command line, and which of
 `upgrade`, `search` and `prune` cover it.
 
@@ -115,6 +115,11 @@ explains one.
 
 ## Install
 
+heimr is tested on macOS 26 and 27 with Apple silicon and on macOS 15 and 26
+with Intel. On an Intel Mac,
+[Homebrew may have to build packages itself](docs/packages.md#intel-macs), and
+its installer refuses to run there.
+
 ```bash
 brew install SveWro/tap/heimr
 ```
@@ -133,14 +138,17 @@ The script puts heimr into Cargo's `bin` folder, `~/.cargo/bin` unless
 this way, so run the line again for a newer release; `heimr doctor
 --interfaces` points this out.
 
-You can also build it with your own Rust toolchain:
+You can also build it with your own Rust toolchain, from crates.io or from the
+repository:
 
 ```bash
+cargo install --locked heimr
 cargo install --git https://github.com/SveWro/heimr --locked heimr
 ```
 
-A copy built with `cargo install --git` updates itself only to a release or
-commit signed by a key that `heimr release trust` named on this Mac.
+crates.io has no signatures, so a copy from there updates like any other crate.
+A copy built with `--git` updates itself only to a release or commit signed by a
+key that `heimr release trust` named on this Mac.
 [docs/upgrading.md](docs/upgrading.md) explains how each way of installing
 gets new releases.
 
@@ -177,21 +185,51 @@ anything else.
 
 ## Documentation
 
+The same pages are on [heimr.sh/docs](https://heimr.sh/docs/), with a search.
+
 | Page | Content |
 |---|---|
 | [Getting started](docs/getting-started.md) | two new Macs from the first command to the same setup, with pictures |
+| [Everyday use](docs/everyday.md) | changes in both directions, conflicts, removing and updating programs |
 | [Example configurations](docs/examples.md) | six small files for typical Macs, each tried on a new Mac |
-| [Everyday use](docs/everyday.md) | changes in both directions, conflicts, removing and updating programs, the agent |
 | [Troubleshooting](docs/troubleshooting.md) | what common messages mean and how to go on |
-| [The Dock](docs/dock.md) | arranging it with the mouse or from the command line, a different Dock on one Mac |
-| [Commands](docs/commands.md) | every command and flag |
-| [heimr.toml](docs/config.md) | layers, every key, which layer a capture writes to, several Macs in one repository |
-| [The agent](docs/agent.md) | unattended runs, what a Mac allows, the checks before anything is applied |
-| [Remote control](docs/remote.md) | one Mac driving others through signed requests, rollouts to many Macs |
+
+What heimr manages:
+
+| Page | Content |
+|---|---|
+| [Packages](docs/packages.md) | installing programs, also on one Mac only, and keeping them up to date |
+| [Settings](docs/settings.md) | finding, changing and resetting the settings of macOS and of apps |
+| [Dotfiles](docs/dotfiles.md) | files from your home folder, their permissions, and what heimr refuses |
+| [The Dock](docs/dock.md) | arranging the Dock, and a different one on a single Mac |
+| [Appearance and desktop](docs/appearance.md) | dark mode, colors, desktop picture, menu bar and Terminal profiles |
+| [Touch ID for sudo](docs/touch-id.md) | turning it on, and what happens over SSH and in tmux |
+
+Several Macs:
+
+| Page | Content |
+|---|---|
+| [Syncing several Macs](docs/sync.md) | how commits from two Macs are combined |
+| [Layers and capture](docs/layers.md) | which layer a command writes to, and when heimr refuses |
+| [The agent](docs/agent.md) | letting heimr run in the background |
+| [Remote control](docs/fleet.md) | one Mac asking others to apply the repository, also many at once |
 | [Macs without a display](docs/headless.md) | racks, FileVault over SSH, restarts |
+| [Agent security](docs/agent-security.md) | the checks before an unattended run, and signed commits |
+| [Remote control security](docs/remote-security.md) | the keys, and what a Mac checks before it obeys |
+
+Reference:
+
+| Page | Content |
+|---|---|
+| [heimr.toml](docs/config.md) | every section and key |
+| [Commands](docs/commands.md) | every command and flag |
+| [Package sources](docs/package-sources.md) | how the nine sources differ |
+| [Reading the output](docs/output.md) | status words, scripts and exit codes |
 | [Updating heimr](docs/upgrading.md) | how each way of installing gets new releases |
-| [Output](docs/output.md) | colors, symbols, line width and exit codes |
 | [Development](docs/development.md) | building, testing and releasing |
+| [Output rules](docs/output-design.md) | how heimr's own messages are written |
+
+[SECURITY.md](SECURITY.md) says how to report a vulnerability.
 
 ## Not built yet
 
@@ -202,7 +240,7 @@ missing too. macOS lets another program read them but not change them, so
 heimr could at most show them.
 
 Remote control through the repository is built (see
-[docs/remote.md](docs/remote.md)), and the `--ssh` forms of the fleet commands
+[docs/fleet.md](docs/fleet.md)), and the `--ssh` forms of the fleet commands
 reach other Macs through an ordinary login with a full shell. Access through a
 restricted SSH key is not built yet. It would use an `authorized_keys` entry
 whose forced command can only start heimr, and it is meant for Macs with

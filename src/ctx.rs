@@ -56,6 +56,17 @@ fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+#[derive(Debug)]
+pub struct NoRepo(String);
+
+impl std::fmt::Display for NoRepo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoRepo {}
+
 fn resolve_repo(sys: &dyn System, repo: Option<PathBuf>, home: &Path) -> Result<PathBuf> {
     if let Some(r) = repo {
         return Ok(r);
@@ -72,7 +83,30 @@ fn resolve_repo(sys: &dyn System, repo: Option<PathBuf>, home: &Path) -> Result<
     if sys.exists(&default.join(CONFIG_FILE)) {
         return Ok(default);
     }
-    bail!("no repository found: pass --repo, set HEIMR_REPO, or run inside a directory with {CONFIG_FILE}\n`heimr init <git url>` clones one into {}, and `heimr init --new` starts one there", crate::ui::tilde(home, &default))
+    Err(NoRepo(format!("no repository found: pass --repo, set HEIMR_REPO, or run inside a directory with {CONFIG_FILE}\n`heimr init <git url>` clones one into {}, and `heimr init --new` starts one there", crate::ui::tilde(home, &default))).into())
+}
+
+fn git_folder(sys: &dyn System, repo: &Path) -> PathBuf {
+    let place = repo.to_string_lossy();
+    let asked = sys.run("git", &["-C", &place, "rev-parse", "--show-toplevel"]);
+    let top = asked.ok().filter(|o| o.ok()).map(|o| o.stdout_str());
+    let top = top.as_deref().map(|t| t.trim_end_matches('\n'));
+    sys.resolve(top.filter(|t| !t.is_empty()).map_or(repo, Path::new))
+}
+
+pub(crate) fn read_config(sys: &dyn System, repo: &Path) -> Result<Option<Vec<u8>>> {
+    let path = repo.join(CONFIG_FILE);
+    if sys.is_symlink(&path) {
+        let target = sys.resolve(&path);
+        let inside = target.strip_prefix(git_folder(sys, repo)).is_ok_and(|rel| {
+            !rel.components()
+                .any(|c| c.as_os_str().eq_ignore_ascii_case(".git"))
+        });
+        if !inside {
+            bail!("{CONFIG_FILE} is a symbolic link that leads out of the repository, and heimr reads nothing there; put a plain file in its place");
+        }
+    }
+    sys.read(&path)
 }
 
 pub fn typo_distance(a: &str, b: &str) -> usize {
@@ -161,8 +195,7 @@ impl<'a> Ctx<'a> {
     ) -> Result<Self> {
         let home = sys.home();
         let repo = resolve_repo(sys, repo, &home)?;
-        let bytes = sys
-            .read(&repo.join(CONFIG_FILE))?
+        let bytes = read_config(sys, &repo)?
             .with_context(|| format!("no {CONFIG_FILE} in {}", repo.display()))?;
         let text =
             String::from_utf8(bytes).with_context(|| format!("{CONFIG_FILE} is not UTF-8"))?;
@@ -205,9 +238,8 @@ impl<'a> Ctx<'a> {
         state: Option<PathBuf>,
     ) -> Result<Self> {
         let home = sys.home();
-        let repo = repo
-            .or_else(|| env("HEIMR_REPO").map(PathBuf::from))
-            .unwrap_or_else(|| home.join(".config/heimr/repo"));
+        let repo =
+            resolve_repo(sys, repo, &home).unwrap_or_else(|_| home.join(".config/heimr/repo"));
         let config = Config::parse("")?;
         let (machine, explicit) = chosen_machine(sys, machine)?;
         let desired = config.desired_for(&machine)?;
@@ -468,14 +500,12 @@ fn unknown_machine(config: &Config, machine: &str, strict: bool) -> Result<()> {
     }
     if strict {
         bail!(
-            "no [machine.{machine}] section in {CONFIG_FILE} (known: {}); check --machine or HEIMR_MACHINE, or add the section first",
-            config.machine_names().join(", ")
-        );
+            "no {section} section in {CONFIG_FILE} (known: {}); check --machine or HEIMR_MACHINE, or add the section first",
+            config.machine_names().join(", "), section = crate::tomlutil::machine_header(machine));
     }
     crate::ui::warn(&format!(
-        "no [machine.{machine}] section in {CONFIG_FILE}; known: {}\nthis Mac uses the shared layer only; `heimr capture --to here` adds one",
-        config.machine_names().join(", ")
-    ));
+        "no {section} section in {CONFIG_FILE}; known: {}\nthis Mac uses the shared layer only; `heimr capture --to here` adds one",
+        config.machine_names().join(", "), section = crate::tomlutil::machine_header(machine)));
     Ok(())
 }
 

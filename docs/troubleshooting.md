@@ -8,6 +8,8 @@ heimr check    # is heimr.toml right: keys, package names, missing files
 heimr status   # what differs, and which command settles it
 ```
 
+`heimr doctor` also works before you have a repository.
+
 heimr keeps the full output of Homebrew and the other tools in
 `~/Library/Logs/heimr`, with one file per run. With `--verbose`, the output
 appears while the command runs.
@@ -89,9 +91,9 @@ your repository could otherwise add a tap.
 
 ## A cask of your own isn't found
 
-Homebrew reads the casks in `Casks/` from the pushed repository and not from
-the folder on this Mac. `heimr commit --push` sends a new or changed one, and
-`heimr apply` then has Homebrew fetch it.
+Homebrew reads the casks in `Casks/` from the pushed repository, so it
+doesn't see a file that is only on this Mac. `heimr commit --push` sends a new or
+changed one, and `heimr apply` then has Homebrew fetch it.
 
 ## The App Store asks for a login
 
@@ -103,15 +105,16 @@ run goes on.
 ## An app's settings are `unreadable`
 
 macOS keeps the settings of some apps, Safari and Mail among them, from other
-programs. Allow your terminal under System Settings, Privacy & Security, Full
-Disk Access, and open it again. Until then heimr leaves these entries alone in
-both directions.
+programs, and a setting the Mac doesn't have shows up the same way. Allow your
+terminal under System Settings, Privacy & Security, Full Disk Access, and open
+it again. Until then heimr leaves these entries alone in both directions.
 
 ## macOS asks whether Terminal may administer the computer
 
 This comes up the first time heimr turns on Touch ID for `sudo`. Choose Allow.
 The question whether Terminal may control System Events belongs to dark mode
-and the desktop picture.
+and the desktop picture. [Touch ID for sudo](touch-id.md) and
+[Appearance and desktop](appearance.md) show both windows.
 
 ## The agent runs but applies nothing
 
@@ -120,6 +123,15 @@ repository doesn't allow anything yet: `[automation] auto_apply` in
 `heimr.toml` has to name the same areas as `heimr agent install --allow`.
 The agent also stops while the repository on this Mac has uncommitted changes
 or commits of its own. `heimr commit --push` clears both.
+
+If you require [signed commits](agent-security.md#signed-commits), the newest commit
+needs a signature as well.
+
+## Another Mac refuses a request
+
+`heimr fleet status` shows the reason. Most often something is uncommitted in the
+repository on that Mac, or it needs `heimr sync` in a terminal because it has
+commits of its own. `heimr doctor --remote` on that Mac checks the rest.
 
 ## Homebrew can't take over an app
 

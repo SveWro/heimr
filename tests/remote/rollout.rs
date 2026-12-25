@@ -219,13 +219,13 @@ fn an_upgrade_over_ssh_first_replaces_a_copy_of_heimr_that_is_behind() {
     sys.set_output(
         &probe("me@b"),
         0,
-        format!("{me}\ncopied by heimr fleet from TestMac\nheimr 0.0.1\n"),
+        format!("Darwin {me}\ncopied by heimr fleet from TestMac\nheimr 0.0.1\n"),
     );
-    sys.set_output(&probe("me@c"), 0, format!("{me}\n"));
+    sys.set_output(&probe("me@c"), 0, format!("Darwin {me}\n"));
     sys.set_output(
         &probe("me@d"),
         0,
-        "other\ncopied by heimr fleet from TestMac\nheimr 0.0.1\n",
+        "Darwin other\ncopied by heimr fleet from TestMac\nheimr 0.0.1\n",
     );
     let feed = |t: &str| {
         format!(

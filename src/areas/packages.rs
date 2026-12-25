@@ -4,6 +4,7 @@ use crate::ctx::Ctx;
 use crate::model::{Entry, EntryId, Unreadable, Val, Versions};
 use crate::search;
 use crate::system::System;
+use crate::taps::tap_key;
 use crate::tomlutil::{self, Layer};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -2283,26 +2284,16 @@ impl Area for Packages {
     fn apply(&self, ctx: &Ctx, sel: &[&Entry]) -> Result<Done> {
         let mut done = Done::default();
         let (mut bundle_keys, store_apps) = split_by_store(sel);
-        let takeovers = if bundle_keys.is_empty() {
+        let mut takeovers = if bundle_keys.is_empty() {
             Vec::new()
         } else {
             check_takeovers(ctx, sel, &mut bundle_keys, &mut done)
         };
         wait_for_pushed_casks(ctx, &mut bundle_keys, &mut done);
-        let idx = search::load_index(ctx.sys).ok().flatten();
-        let installers = installer_keys(ctx, idx.as_ref(), &bundle_keys);
+        let held = held_casks(ctx, &bundle_keys);
+        takeovers.retain(|t| bundle_keys.contains(&t.key) && !held.contains(&t.key));
         if !bundle_keys.is_empty() {
-            let installed = self.install_bundle(ctx, idx.as_ref(), &bundle_keys, &installers)?;
-            for k in &installed.refused {
-                bundle_keys.remove(k);
-                done.notes.push(format!(
-                    "{}: its installer needs administrator rights; heimr apply in a terminal asks for them",
-                    installer_name(k)
-                ));
-            }
-            done.keys.extend(installed.arrived.iter().map(EntryId::key));
-            takeover_results(ctx, &takeovers, &installed, &mut done);
-            bundle_failures(&bundle_keys, &installed, &mut done);
+            self.apply_bundle(ctx, bundle_keys, (&held, &takeovers), &mut done)?;
         }
         if !store_apps.is_empty() {
             install_store_apps(ctx, store_apps, &mut done)?;
@@ -2679,6 +2670,52 @@ impl BundleRun {
             }
         }
     }
+
+    fn hold(&mut self, casks: &HashSet<EntryId>) {
+        let mut taps: Vec<&str> = casks.iter().filter_map(tap_of_cask).collect();
+        taps.sort_unstable();
+        for tap in taps {
+            if !self.untrusted.iter().any(|t| t.eq_ignore_ascii_case(tap)) {
+                self.untrusted.push(tap.to_string());
+            }
+        }
+    }
+}
+
+fn tap_of_cask(id: &EntryId) -> Option<&str> {
+    let (tap, _) = id.package_of(PackageKind::Cask)?.rsplit_once('/')?;
+    Some(tap)
+}
+
+fn held_casks(ctx: &Ctx, keys: &HashSet<EntryId>) -> HashSet<EntryId> {
+    let names: Vec<&str> = keys
+        .iter()
+        .filter_map(|k| k.package_of(PackageKind::Cask))
+        .collect();
+    crate::taps::untrusted_casks(ctx, &names)
+        .into_iter()
+        .map(|name| EntryId::Package(PackageKind::Cask, name))
+        .collect()
+}
+
+fn new_taps_of(ctx: &Ctx, casks: &HashSet<EntryId>) -> Vec<EntryId> {
+    let wanted: HashSet<String> = casks.iter().filter_map(tap_of_cask).map(tap_key).collect();
+    if wanted.is_empty() {
+        return vec![];
+    }
+    let there = lines_of(ctx.sys, "brew", &["tap"]).unwrap_or_default();
+    let there: HashSet<String> = there.iter().map(|t| tap_key(t)).collect();
+    let listed = ctx.desired.taps.iter().map(|t| &t.name);
+    listed
+        .filter(|name| wanted.contains(&tap_key(name)) && !there.contains(&tap_key(name)))
+        .map(|name| EntryId::Package(PackageKind::Tap, name.clone()))
+        .collect()
+}
+
+pub fn needs_trust(names: &str, tap: &str, again: &str) -> String {
+    format!(
+        "{names}: Homebrew installs nothing from the tap {tap} until you trust it on this Mac; look at what it offers, then run `brew trust --tap {tap}` and {again} again"
+    )
 }
 
 fn split_by_store(sel: &[&Entry]) -> (HashSet<EntryId>, Vec<StoreApp>) {
@@ -2912,6 +2949,34 @@ impl<'a> Bundle<'a> {
 }
 
 impl Packages {
+    fn apply_bundle(
+        &self,
+        ctx: &Ctx,
+        selected: HashSet<EntryId>,
+        (held, takeovers): (&HashSet<EntryId>, &[Takeover]),
+        done: &mut Done,
+    ) -> Result<()> {
+        let mut keys: HashSet<EntryId> = selected.difference(held).cloned().collect();
+        keys.extend(new_taps_of(ctx, held));
+        let idx = search::load_index(ctx.sys).ok().flatten();
+        let installers = installer_keys(ctx, idx.as_ref(), &keys);
+        let mut installed = self.install_bundle(ctx, idx.as_ref(), &keys, &installers)?;
+        installed.hold(held);
+        keys.extend(held.iter().cloned());
+        for k in &installed.refused {
+            keys.remove(k);
+            done.notes.push(format!(
+                "{}: its installer needs administrator rights; heimr apply in a terminal asks for them",
+                installer_name(k)
+            ));
+        }
+        let arrived = installed.arrived.iter().filter(|k| selected.contains(*k));
+        done.keys.extend(arrived.map(EntryId::key));
+        takeover_results(ctx, takeovers, &installed, done);
+        bundle_failures(&keys, &installed, done);
+        Ok(())
+    }
+
     fn install_bundle(
         &self,
         ctx: &Ctx,
@@ -3086,10 +3151,8 @@ fn bundle_failures(keys: &HashSet<EntryId>, installed: &BundleRun, done: &mut Do
             .partition(|m| m.to_lowercase().contains(&from));
         missing = rest;
         if !waiting.is_empty() {
-            done.notes.push(format!(
-                "{}: Homebrew installs nothing from the tap {tap} until you trust it on this Mac; look at what it offers, then run `brew trust --tap {tap}` and apply again",
-                waiting.join(", ")
-            ));
+            done.notes
+                .push(needs_trust(&waiting.join(", "), tap, "apply"));
         }
     }
     if missing.is_empty() {

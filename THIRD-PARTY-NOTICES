@@ -899,7 +899,6 @@ DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 serde_json
 License: MIT OR Apache-2.0, used under MIT
-Authors: Erick Tryzelaar <erick.tryzelaar@gmail.com>, David Tolnay <dtolnay@gmail.com>
 Source: https://github.com/serde-rs/json
 
 Permission is hereby granted, free of charge, to any

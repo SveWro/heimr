@@ -1,6 +1,7 @@
-use crate::support::{capture_notes, child, load, printed, row_status, setup_as, text};
+use crate::support::{capture_notes, child, committed, load, printed, row_status, setup_as, text};
 use heimr::commands::{ApplyOptions, CaptureOptions};
 use heimr::edit::FileOptions;
+use heimr::fake::FakeSystem;
 use heimr::model::Status;
 use heimr::system::System;
 use heimr::{commands, edit};
@@ -641,6 +642,7 @@ fn files_add_to_a_lower_layer_leaves_the_state_alone() {
         b"machine v1\n",
     );
     sys.add_file(Path::new("/Users/test/.zshrc"), b"my new edit\n");
+    committed(&sys, &["files/home/.zshrc"]);
     let (ctx, mut state) = load(&sys);
     heimr::edit::files_add(
         &ctx,
@@ -969,6 +971,7 @@ fn readd_scenario() {
     let sys = setup_as("Air", "[machine.Air]\n");
     sys.add_file(Path::new("/repo/files/home/.zshrc"), b"from another Mac\n");
     sys.add_file(Path::new("/Users/test/.zshrc"), b"here\n");
+    committed(&sys, &["files/home/.zshrc"]);
     let (ctx, mut state) = load(&sys);
     edit::files_add(&ctx, &mut state, "~/.zshrc", FileOptions::default(), None).unwrap();
     println!("SECOND");
@@ -1356,4 +1359,138 @@ fn the_command_for_a_file_with_a_space_can_be_pasted() {
         squeezed.contains("heimr files remove ~/'Library/My App/a.txt'"),
         "{out}"
     );
+}
+
+#[test]
+fn refused_key_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup_as("Air", "[machine.Air]\n");
+    sys.add_file_mode(
+        Path::new("/Users/test/.ssh/demo"),
+        b"-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n",
+        0o600,
+    );
+    let (ctx, mut state) = load(&sys);
+    let added = heimr::edit::files_add(
+        &ctx,
+        &mut state,
+        "~/.ssh/demo",
+        FileOptions::default(),
+        None,
+    );
+    assert!(added.is_err());
+    println!("REFUSED");
+}
+
+#[test]
+fn a_refused_key_is_not_announced_first() {
+    let out = printed!("refused_key_scenario");
+    assert!(out.contains("REFUSED"), "{out}");
+    assert!(!out.contains("records mode"), "{out}");
+}
+
+const HASHED: &str = "git -C /repo hash-object -- files/home/.zshrc";
+
+#[test]
+fn files_add_keeps_a_copy_that_was_edited_and_not_committed() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let copy = Path::new("/repo/files/home/.zshrc");
+    sys.add_file(copy, b"edited by hand\n");
+    sys.add_file(Path::new("/Users/test/.zshrc"), b"mac\n");
+    sys.set_output(HASHED, 0, "bb\n");
+    let (ctx, mut state) = load(&sys);
+    let add = |state: &mut heimr::state::State| {
+        edit::files_add(&ctx, state, ".zshrc", FileOptions::default(), None)
+    };
+    let err = add(&mut state).expect_err("an open edit");
+    assert!(
+        err.to_string().contains("heimr capture files ~/.zshrc"),
+        "{err}"
+    );
+    assert_eq!(sys.file(copy).as_deref(), Some(&b"edited by hand\n"[..]));
+    committed(&sys, &["files/home/.zshrc"]);
+    add(&mut state).unwrap();
+    assert_eq!(sys.file(copy).as_deref(), Some(&b"mac\n"[..]));
+    sys.set_output(HASHED, 0, "bb\n");
+    sys.add_file(Path::new("/Users/test/.zshrc"), b"mac, newer\n");
+    add(&mut state).unwrap();
+    assert_eq!(sys.file(copy).as_deref(), Some(&b"mac, newer\n"[..]));
+}
+
+#[test]
+fn files_add_keeps_an_edited_copy_in_a_folder_without_git() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let copy = Path::new("/repo/files/home/.zshrc");
+    sys.add_file(Path::new("/Users/test/.zshrc"), b"mac\n");
+    let (ctx, mut state) = load(&sys);
+    let add = |state: &mut heimr::state::State, to| {
+        edit::files_add(&ctx, state, ".zshrc", FileOptions::default(), to)
+    };
+    add(&mut state, None).unwrap();
+    sys.add_file(Path::new("/Users/test/.zshrc"), b"mac, newer\n");
+    add(&mut state, None).unwrap();
+    assert_eq!(sys.file(copy).as_deref(), Some(&b"mac, newer\n"[..]));
+    sys.add_file(copy, b"edited by hand\n");
+    let err = add(&mut state, None).expect_err("an edit nobody else has");
+    assert!(err.to_string().contains("nothing was changed"), "{err}");
+    assert_eq!(sys.file(copy).as_deref(), Some(&b"edited by hand\n"[..]));
+    sys.add_file(Path::new("/repo/files/machines/Air/.zshrc"), b"air\n");
+    let err = add(&mut state, Some("shared")).expect_err("an edit nobody else has");
+    assert!(err.to_string().contains("no Git repository"), "{err}");
+}
+
+const THREE: [&str; 3] = [
+    "files/home/.x",
+    "files/profiles/work/.x",
+    "files/machines/Air/.x",
+];
+
+fn three_copies(saved: &[&str], shared: &[u8]) -> FakeSystem {
+    let config =
+        "[machine.Air]\nprofiles = [\"work\"]\n\n[machine.Mini]\nprofiles = [\"work\"]\n\n[profile.work]\n";
+    let sys = setup_as("Air", config);
+    let texts = [shared, b"work\n", b"air\n"];
+    for (rel, text) in THREE.iter().zip(texts) {
+        sys.add_file(&Path::new("/repo").join(rel), text);
+    }
+    sys.add_file(Path::new("/Users/test/.x"), b"newer\n");
+    committed(&sys, &[]);
+    committed(&sys, saved);
+    sys
+}
+
+fn capture_x(sys: &FakeSystem, to: &str) -> anyhow::Result<i32> {
+    let (ctx, mut state) = load(sys);
+    let air = heimr::model::Val::Hash(heimr::areas::files::sha256(b"air\n")).canon();
+    state.set("files/.x", air);
+    let options = CaptureOptions::default().to(Some(to)).yes(true);
+    commands::capture_to(&ctx, &mut state, Some("files"), Some(".x"), options)
+}
+
+#[test]
+fn capture_keeps_a_copy_that_only_the_repository_folder_has() {
+    let texts = |sys: &FakeSystem| THREE.map(|rel| sys.file_text(&Path::new("/repo").join(rel)));
+    for (saved, to, named) in [
+        (&THREE[..1], "shared", THREE[1]),
+        (&THREE[1..], "shared", THREE[0]),
+        (&THREE[..1], "profile:work", THREE[1]),
+    ] {
+        let sys = three_copies(saved, b"everyone\n");
+        let before = texts(&sys);
+        let err = capture_x(&sys, to).expect_err(named).to_string();
+        assert!(err.contains(&format!("has, in {named}; ")), "{err}");
+        assert!(err.contains("heimr commit"), "{err}");
+        assert_eq!(texts(&sys), before);
+    }
+    for (saved, shared) in [(&THREE[..2], "everyone\n"), (&THREE[1..2], "newer\n")] {
+        let sys = three_copies(saved, shared.as_bytes());
+        assert_eq!(capture_x(&sys, "shared").unwrap(), 0);
+        assert_eq!(texts(&sys), [Some("newer\n".to_string()), None, None]);
+    }
+    let sys = three_copies(&[], b"everyone\n");
+    sys.add_file(&Path::new("/repo").join(THREE[2]), b"by hand\n");
+    assert_eq!(capture_x(&sys, "here").unwrap(), 0);
+    assert_eq!(texts(&sys)[2].as_deref(), Some("newer\n"));
 }

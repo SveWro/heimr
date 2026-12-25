@@ -1023,33 +1023,6 @@ fn except_warns_when_an_upgraded_formula_needs_what_it_leaves_out() {
     );
 }
 
-#[test]
-fn a_heimr_from_crates_io_is_never_updated_from_there() {
-    let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nformulae = []\n"));
-    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
-    sys.add_file(
-        Path::new("/Users/test/.cargo/.crates2.json"),
-        br#"{"installs":{"heimr 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)":{}}}"#,
-    );
-    sys.set_output_full(
-        "curl -q -sL --max-time 5 -w %{stderr}%{http_code} https://index.crates.io/he/im/heimr",
-        0,
-        "{\"vers\":\"0.3.0\",\"yanked\":false}\n",
-        "200",
-    );
-    sys.set_output("cargo install --locked heimr", 0, "");
-    let (ctx, mut state) = load(&sys);
-    let _ = commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true)).unwrap();
-    assert!(!sys.called("cargo install"), "{:?}", sys.calls());
-    assert!(
-        !sys.calls()
-            .iter()
-            .any(|c| c.starts_with("curl") && c.ends_with("/he/im/heimr")),
-        "{:?}",
-        sys.calls()
-    );
-}
-
 const NOVA_AT_12_BREW_PINNED: &str = r#"{"token":"nova@12","full_token":"me/mac/nova@12","installed":"12.4","version":"12.5","outdated":true,"pinned":true,"pinned_version":"12.4","auto_updates":true,"bundle_short_version":"12.4"}"#;
 
 #[test]
@@ -1715,6 +1688,111 @@ fn adding_a_nested_app_cask_installed_by_hand_is_not_a_conflict() {
         rows.iter().all(|r| r.status != Status::Conflict),
         "{seen:?}"
     );
+}
+
+fn intel_without_homebrew() -> FakeSystem {
+    let sys = FakeSystem::new("TestMac");
+    sys.set_output(
+        "xcode-select -p",
+        0,
+        "/Library/Developer/CommandLineTools\n",
+    );
+    sys.set_output("uname -m", 0, "x86_64\n");
+    sys.set_output(
+        "ssh-keygen -t ed25519 -f /Users/test/.ssh/forge -N  -C TestMac",
+        0,
+        "",
+    );
+    sys
+}
+
+#[test]
+fn intel_bootstrap_scenario() {
+    if !crate::support::child() {
+        return;
+    }
+    let sys = intel_without_homebrew();
+    let options = BootstrapOptions::default().interactive(true).yes(true);
+    let code = heimr::bootstrap::run(&sys, Some("forge"), options).unwrap();
+    assert_eq!(code, 0);
+    let calls = sys.calls();
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.contains("sudo") || c.contains("/bin/bash")),
+        "{calls:?}"
+    );
+    assert!(sys.called("ssh-keygen -t ed25519"), "{calls:?}");
+    assert_eq!(sys.file_text(Path::new("/Users/test/.zprofile")), None);
+}
+
+#[test]
+fn bootstrap_on_an_intel_mac_leaves_out_homebrew_and_does_the_rest() {
+    let out = crate::support::printed!("intel_bootstrap_scenario");
+    assert!(
+        out.contains("its installer no longer runs on Intel Macs"),
+        "{out}"
+    );
+    assert!(out.contains("manage = { packages = false }"), "{out}");
+    assert!(out.contains("except for packages"), "{out}");
+    assert!(out.contains("heimr init --new"), "{out}");
+    assert!(!out.contains("shellenv"), "{out}");
+}
+
+#[test]
+fn bootstrap_on_an_intel_mac_keeps_a_homebrew_that_is_there() {
+    let sys = intel_without_homebrew();
+    sys.add_file(Path::new("/usr/local/bin/brew"), b"#!/bin/bash\n");
+    let options = BootstrapOptions::default().interactive(true).yes(true);
+    assert_eq!(heimr::bootstrap::run(&sys, None, options).unwrap(), 0);
+    assert_eq!(
+        sys.file_text(Path::new("/Users/test/.zprofile")).unwrap(),
+        "eval \"$(/usr/local/bin/brew shellenv)\"\n"
+    );
+}
+
+#[test]
+fn bootstrap_over_ssh_on_an_intel_mac_does_not_wait_for_homebrew_to_bring_the_tools() {
+    let sys = intel_without_homebrew();
+    sys.set_output("xcode-select -p", 2, "");
+    sys.set_variable("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22");
+    let options = BootstrapOptions::default().interactive(true);
+    let err = heimr::bootstrap::run(&sys, None, options).unwrap_err();
+    assert!(err.to_string().contains("would wait unseen"), "{err}");
+    assert!(!sys.called("xcode-select --install"), "{:?}", sys.calls());
+}
+
+#[test]
+fn doctor_does_not_send_an_intel_mac_to_an_installer_that_refuses_it() {
+    let found = |config: &str, machine: &str| {
+        let sys = setup(config);
+        sys.set_output("uname -m", 0, machine);
+        sys.set_output("brew --version", 127, "");
+        let (ctx, _) = load(&sys);
+        let missing = heimr::doctor::checks(&ctx)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.text.starts_with("Homebrew is missing"))
+            .unwrap();
+        let silent = heimr::doctor::interfaces(&ctx).remove(0);
+        assert_eq!(silent.level, missing.level);
+        assert_eq!(silent.commands, missing.commands);
+        missing
+    };
+    let intel = found(ONLY_PACKAGES, "x86_64\n");
+    assert_eq!(intel.level, heimr::doctor::Level::Problem);
+    assert!(intel.commands.is_empty(), "{intel:?}");
+    assert!(intel.full().contains("Intel"), "{intel:?}");
+
+    let arm = found(ONLY_PACKAGES, "arm64\n");
+    assert_eq!(arm.level, heimr::doctor::Level::Problem);
+    assert!(arm.full().contains("heimr bootstrap"), "{arm:?}");
+
+    for machine in ["x86_64\n", "arm64\n"] {
+        let off = found("[manage]\npackages = false\n", machine);
+        assert_eq!(off.level, heimr::doctor::Level::Note);
+        assert!(off.commands.is_empty(), "{off:?}");
+    }
 }
 
 #[test]
@@ -2873,4 +2951,46 @@ fn the_prune_preview_names_what_homebrew_leaves_alone() {
     assert!(out.contains("left alone: npm cowsay;"), "{out}");
     assert!(out.contains("heimr prune <name>"), "{out}");
     assert!(out.contains("uv tools  black"), "{out}");
+}
+
+const LOCKED: &str = "Error: The following directories are not writable by your user:
+  /usr/local/share/man/man8
+  /usr/local/var/my log
+
+You should change the ownership of these directories to your user,
+and make sure that you have write permission.
+  sudo chown -R me /usr/local/share/man/man8
+  chmod u+w /usr/local/share/man/man8
+";
+
+#[test]
+fn doctor_names_folders_homebrew_cannot_write_to() {
+    let found = |config: &str, code: i32, said: &str| {
+        let sys = setup(config);
+        sys.set_output("brew --version", 0, "Homebrew 7.0.2\n");
+        sys.set_output_full("brew doctor check_access_directories", code, "", said);
+        let (ctx, _) = load(&sys);
+        heimr::doctor::checks(&ctx)
+            .unwrap()
+            .into_iter()
+            .find(|f| f.text.starts_with("Homebrew cannot write"))
+    };
+    let locked = found(ONLY_PACKAGES, 1, LOCKED).unwrap();
+    assert_eq!(locked.level, heimr::doctor::Level::Problem);
+    assert_eq!(
+        locked.list,
+        ["/usr/local/share/man/man8", "/usr/local/var/my log"]
+    );
+    let commands: Vec<&str> = locked.commands.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(
+        commands,
+        [
+            "sudo chown -R \"$(id -un)\" /usr/local/share/man/man8 '/usr/local/var/my log'",
+            "chmod u+w /usr/local/share/man/man8 '/usr/local/var/my log'",
+        ]
+    );
+    assert!(found(ONLY_PACKAGES, 0, "Your system is ready to brew.\n").is_none());
+    let unknown = "Error: No check available by the name: check_access_directories\n";
+    assert!(found(ONLY_PACKAGES, 1, unknown).is_none());
+    assert!(found("[manage]\npackages = false\n", 1, LOCKED).is_none());
 }

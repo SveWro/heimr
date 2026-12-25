@@ -42,8 +42,8 @@ are stricter than in most Rust projects:
 - External programs run through the `System` trait, with the arguments as a
   list. Never put data into a shell command string.
 - All output goes through `src/ui.rs` and follows
-  [docs/output.md](docs/output.md). Output from Homebrew, `mas`, cargo or Git
-  goes to the log, and heimr prints its own lines about it.
+  [docs/output-design.md](docs/output-design.md). Output from Homebrew, `mas`,
+  cargo or Git goes to the log, and heimr prints its own lines about it.
 - An error the user will see is a `ui::Failure`. It says what went wrong and
   why, and names the command that helps if there is one.
 - `unsafe` is only for `libc` calls that have no safe wrapper, in a block as

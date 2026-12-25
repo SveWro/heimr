@@ -555,7 +555,7 @@ impl FilesCapture<'_> {
     }
 }
 
-fn quoted_home(label: &str) -> String {
+pub fn quoted_home(label: &str) -> String {
     let rest = label.strip_prefix("~/").unwrap_or(label);
     let quoted = crate::output::shell_quote(rest);
     if quoted == rest {

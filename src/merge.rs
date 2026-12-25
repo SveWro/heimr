@@ -1231,11 +1231,16 @@ impl Merger {
             }
             return;
         }
+        let rel = layer_relative(at.path, at.key);
+        let t = at.their_item();
+        let one_lacks_it = is_table(b) && (t.is_none() || ours.get(at.key).is_none());
+        if preference(&rel) && one_lacks_it {
+            self.value(ours, at);
+            return;
+        }
         if self.sub_table(ours, at) {
             return;
         }
-        let rel = layer_relative(at.path, at.key);
-        let t = at.their_item();
         let scalar = preference(&rel) && {
             let (cb, co, ct) = (
                 b.map(canon_item),

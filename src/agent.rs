@@ -459,6 +459,22 @@ fn git_within(ctx: &Ctx, policy: &Policy, args: &[&str], secs: Option<u64>) -> R
     }
 }
 
+pub fn keep_git_plain() {
+    let set = |name: &str, value: &str| std::env::set_var(name, value);
+    let given = std::env::var("GIT_CONFIG_COUNT").ok();
+    let given = given.and_then(|n| n.parse().ok());
+    let given: usize = given.unwrap_or(0);
+    let plain = [
+        ("core.hooksPath", "/dev/null"),
+        ("merge.autoStash", "false"),
+    ];
+    for (at, (key, value)) in plain.iter().enumerate() {
+        set(&format!("GIT_CONFIG_KEY_{}", given + at), key);
+        set(&format!("GIT_CONFIG_VALUE_{}", given + at), value);
+    }
+    set("GIT_CONFIG_COUNT", &(given + plain.len()).to_string());
+}
+
 fn fetch(ctx: &Ctx, policy: &Policy) -> Output {
     git_within(ctx, policy, &["fetch", "--quiet"], Some(60)).unwrap_or_else(|e| Output {
         code: 124,
@@ -722,8 +738,9 @@ impl Update<'_> {
             }
         }
         if let Some(e) = self.load_problem(target)? {
+            let e = crate::config::without_source(&e);
             report.notes.push(format!(
-                "{CONFIG_FILE} on {upstream} does not load ({e:#}); not merged, nothing applied"
+                "{CONFIG_FILE} on {upstream} does not load ({e}); not merged, nothing applied"
             ));
             return Ok(false);
         }
@@ -744,6 +761,9 @@ impl Update<'_> {
 
     fn load_problem(&self, target: &str) -> Result<Option<anyhow::Error>> {
         let ctx = self.ctx;
+        if let Err(e) = crate::repo::plain_config(&|args| self.git(args), target) {
+            return Ok(Some(e));
+        }
         let spec = format!("{target}:{CONFIG_FILE}");
         let shown = self.git(&["show", &spec])?;
         let loads = shown
@@ -757,10 +777,8 @@ impl Update<'_> {
                     || ctx.config.root.machine.contains_key(&ctx.machine);
                 if listed_here && !names.is_empty() && !names.contains(&ctx.machine) {
                     anyhow::bail!(
-                        "it has no [machine.{}] section any more (known: {}); reinstall the agent with the new name, or put the section back",
-                        ctx.machine,
-                        names.join(", ")
-                    );
+                        "it has no {section} section any more (known: {}); reinstall the agent with the new name, or put the section back",
+                        names.join(", "), section = crate::tomlutil::machine_header(&ctx.machine));
                 }
                 c.desired_for(&ctx.machine)
             });
@@ -973,7 +991,8 @@ pub fn run(ctx: &Ctx, state: &mut State, do_apply: bool) -> Result<i32> {
     let mut ctx2 = match fresh_ctx(ctx) {
         Ok(c) => c,
         Err(e) => {
-            let why = format!("{CONFIG_FILE} does not load for this Mac ({e:#})");
+            let e = crate::config::without_source(&e);
+            let why = format!("{CONFIG_FILE} does not load for this Mac ({e})");
             run.report.notes.push(format!("{why}; nothing applied"));
             return run.give_up(&policy, ctx, state, &why);
         }
@@ -1271,7 +1290,10 @@ fn finish(ctx: &Ctx, policy: &Policy, mut report: Report, far: &mut remote::Run)
     )?;
     trim_stream(ctx, "agent.out")?;
     trim_stream(ctx, "agent.err")?;
-    ui::text(&line);
+    let at_terminal = ui::out().tty;
+    if !at_terminal {
+        ui::text(&line);
+    }
     for n in &report.notes {
         ui::note(n);
     }
@@ -1279,7 +1301,47 @@ fn finish(ctx: &Ctx, policy: &Policy, mut report: Report, far: &mut remote::Run)
         notify(ctx, policy, &report, headers.as_deref(), far.fresh.as_ref());
     }
     far.finish(ctx, &report);
+    if at_terminal {
+        show_run(&report);
+    }
     Ok(if report.ok { 0 } else { 1 })
+}
+
+fn show_run(report: &Report) {
+    for key in &report.applied {
+        ui::note(&format!("applied {key}"));
+    }
+    if !report.waiting.is_empty() {
+        ui::hint("heimr status", "shows what waits for you");
+    }
+    let mark = if report.ok {
+        ui::Mark::Ok
+    } else {
+        ui::Mark::Fail
+    };
+    ui::done(mark, &run_summary(report));
+}
+
+pub fn run_summary(report: &Report) -> String {
+    let open: Vec<(usize, &str)> = [
+        (report.to_apply, "to apply"),
+        (report.to_capture, "to capture"),
+        (report.conflicts, "in conflict"),
+        (report.new, "new"),
+        (report.unmanaged, "unmanaged"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .collect();
+    let total = report.in_sync + open.iter().map(|(count, _)| count).sum::<usize>();
+    let entries = crate::output::n(total, "entry", "entries");
+    let mut text = format!("{} of {entries} in sync", report.in_sync);
+    if !open.is_empty() {
+        let parts: Vec<String> = open.iter().map(|(c, what)| format!("{c} {what}")).collect();
+        text.push_str(&format!("; {}", parts.join(", ")));
+    }
+    text.push('.');
+    text
 }
 
 pub fn plist_path(ctx: &Ctx) -> PathBuf {
@@ -1373,6 +1435,72 @@ pub fn install(ctx: &Ctx, interval: Option<u64>, binary: &str, policy: Policy) -
         ),
     );
     Ok(0)
+}
+
+fn job_option(ctx: &Ctx, plist: &Path, name: &str) -> Option<String> {
+    let bytes = ctx.sys.read(plist).ok().flatten()?;
+    let value: plist::Value = plist::from_bytes(&bytes).ok()?;
+    let words = value.as_dictionary()?.get("ProgramArguments")?.as_array()?;
+    let at = words.iter().position(|w| w.as_string() == Some(name))?;
+    words.get(at + 1)?.as_string().map(String::from)
+}
+
+fn state_file(ctx: &Ctx, path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => ctx.sys.resolve(folder).join(name),
+        _ => path.to_path_buf(),
+    }
+}
+
+pub fn under_other_states<'a>(ctx: &Ctx<'a>) -> Vec<Ctx<'a>> {
+    let mut found: Vec<Ctx<'a>> = Vec::new();
+    for plist in [
+        plist_path(ctx),
+        remote::poll_plist(ctx),
+        crate::background::plist_path(),
+    ] {
+        let option = |name: &str| job_option(ctx, &plist, name);
+        let (Some(repo), Some(state)) = (option("--repo"), option("--state")) else {
+            continue;
+        };
+        let state = PathBuf::from(state);
+        let known = std::iter::once(&ctx.state_path)
+            .chain(found.iter().map(|other| &other.state_path))
+            .any(|path| state_file(ctx, path) == state_file(ctx, &state));
+        if known || ctx.sys.resolve(Path::new(&repo)) != ctx.sys.resolve(&ctx.repo) {
+            continue;
+        }
+        let machine = option("--machine").unwrap_or_else(|| ctx.machine.clone());
+        found.extend(
+            Ctx::without_config(ctx.sys, Some(ctx.repo.clone()), Some(machine), Some(state)).ok(),
+        );
+    }
+    found
+}
+
+pub fn elsewhere<'a>(ctx: &Ctx<'a>) -> Option<Ctx<'a>> {
+    let plists = [
+        plist_path(ctx),
+        remote::poll_plist(ctx),
+        crate::background::plist_path(),
+    ];
+    let other = |plist: &PathBuf| {
+        let repo = PathBuf::from(job_option(ctx, plist, "--repo")?);
+        let state = PathBuf::from(job_option(ctx, plist, "--state")?);
+        if ctx.sys.resolve(&repo) == ctx.sys.resolve(&ctx.repo) {
+            return None;
+        }
+        let machine = Some(ctx.machine.clone());
+        Ctx::without_config(ctx.sys, Some(repo), machine, Some(state)).ok()
+    };
+    plists.iter().find_map(other)
+}
+
+pub fn other_state_note(ctx: &Ctx, state: &Path) -> String {
+    format!(
+        "the agent works with {}, because it was set up before the folder of the repository was moved or renamed, or with another --state",
+        ui::tilde(&ctx.home, state)
+    )
 }
 
 pub fn installed_interval(ctx: &Ctx) -> Option<u64> {
@@ -1596,6 +1724,7 @@ fn print_policy(ctx: &Ctx, policy: &Policy) {
 }
 
 pub fn uninstall(ctx: &Ctx) -> Result<i32> {
+    let others = under_other_states(ctx);
     let daemon_gone = crate::background::uninstall(ctx)?;
     let uid = uid(ctx)?;
     let _ = ctx
@@ -1607,6 +1736,7 @@ pub fn uninstall(ctx: &Ctx) -> Result<i32> {
     }
     remote::remove_poll(ctx);
     remote::take_back(ctx);
+    others.iter().for_each(remote::take_back);
     if !daemon_gone {
         ui::done(
             ui::Mark::Fail,
@@ -1634,6 +1764,10 @@ pub fn uninstall(ctx: &Ctx) -> Result<i32> {
 
 pub fn status(ctx: &Ctx) -> Result<i32> {
     print_policy(ctx, &load_policy(ctx)?);
+    if let Some(other) = under_other_states(ctx).first() {
+        ui::note(&other_state_note(ctx, &other.state_path));
+        ui::hint("heimr agent install", "sets it up again for this folder");
+    }
     let path = log_dir(ctx).join("report.json");
     let Some(b) = ctx.sys.read(&path)? else {
         ui::blank();

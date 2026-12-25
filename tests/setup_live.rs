@@ -597,3 +597,82 @@ fn apply_sets_the_entries_it_leaves_out_apart_from_its_question() {
     assert!(after.contains("~/.two\n\n~ Apply 1 change?"), "{after}");
     assert!(!said.contains("--all"), "{said}");
 }
+
+fn key_file(world: &World, name: &str) -> String {
+    let key = world.dir.join(name);
+    let made = Command::new("/usr/bin/ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", name, "-f"])
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    key.to_string_lossy().into_owned()
+}
+
+fn signed_commit(world: &World, key: &str, text: &str) -> String {
+    let seed = world.dir.join("seed");
+    let signing = format!("user.signingkey={key}");
+    world.git(&seed, &["add", "-A"]);
+    let sign = ["-c", "gpg.format=ssh", "-c", &signing];
+    world.git(&seed, &[&sign[..], &["commit", "-S", "-qm", text]].concat());
+    world.git(&seed, &["push", "--quiet"]);
+    world.git(&seed, &["rev-parse", "HEAD"])
+}
+
+fn manage_mini(world: &World, key: &str, ends: &str) -> (i32, String) {
+    let public = format!("{key}.pub");
+    let args = [
+        "remote", "setup", "--key", &public, "--mode", "manage", "--poll", "0",
+    ];
+    let mut mac = Terminal::start("remote setup", world.heimr("mini", "Mini", &args));
+    mac.expect("Let this key send requests in mode manage?");
+    mac.send("y\r");
+    let said = mac.expect(ends);
+    (mac.finish(), said)
+}
+
+fn mini_on_a_signed_commit(world: &World, key: &str) {
+    let (origin, mini) = (world.dir.join("origin.git"), world.repo("mini"));
+    let origin = origin.to_string_lossy();
+    world.git(&mini, &["remote", "set-url", "origin", &origin]);
+    std::fs::write(world.dir.join("seed/notes.txt"), "one\n").unwrap();
+    signed_commit(world, key, "signed");
+    world.git(&mini, &["pull", "--quiet"]);
+}
+
+#[test]
+fn remote_setup_leaves_open_edits_alone_and_runs_no_hook_of_the_repository() {
+    let dir = std::env::temp_dir().join(format!("heimr-plain-setup-{}", std::process::id()));
+    let world = world(&dir);
+    let key = key_file(&world, "own");
+    let (config, ran) = (dir.join("seed/heimr.toml"), dir.join("hook-ran"));
+    let hooks = dir.join("seed/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    let hook = format!("#!/bin/bash\ntouch '{}'\n", ran.display());
+    for name in ["post-merge", "reference-transaction"] {
+        tool(&hooks, name, &hook);
+    }
+    mini_on_a_signed_commit(&world, &key);
+    let mini = world.repo("mini");
+    world.git(&mini, &["config", "merge.autoStash", "true"]);
+    world.git(&mini, &["config", "core.hooksPath", "hooks"]);
+    std::fs::write(&config, format!("# there\n{CONFIG}")).unwrap();
+    let incoming = signed_commit(&world, &key, "there");
+    let edited = format!("# here\n{CONFIG}");
+    std::fs::write(mini.join("heimr.toml"), &edited).unwrap();
+    let on = "Remote control is on in mode manage.";
+    let (code, said) = manage_mini(&world, &key, on);
+    assert_eq!(code, 0, "{said}");
+    assert!(said.contains("could not catch up"), "{said}");
+    let now = std::fs::read_to_string(mini.join("heimr.toml")).unwrap();
+    assert_eq!(now, edited, "{said}");
+    let plain = ["-c", "core.hooksPath=/dev/null"];
+    let git = |args: &[&str]| world.git(&mini, &[&plain[..], args].concat());
+    assert_eq!(git(&["stash", "list"]), "");
+    git(&["checkout", "--quiet", "heimr.toml"]);
+    let (code, said) = manage_mini(&world, &key, on);
+    assert_eq!(code, 0, "{said}");
+    assert_eq!(git(&["rev-parse", "HEAD"]), incoming, "{said}");
+    assert!(!ran.exists(), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

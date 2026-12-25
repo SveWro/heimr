@@ -736,7 +736,10 @@ impl System for FakeSystem {
         Ok(self.scripted(&k).unwrap_or(Output {
             code: 1,
             stdout: Vec::new(),
-            stderr: format!("fake: no output scripted for `{k}`"),
+            stderr: match (cmd, args.first()) {
+                ("brew", Some(&"trust")) => "Error: Unknown command: brew trust".into(),
+                _ => format!("fake: no output scripted for `{k}`"),
+            },
         }))
     }
 

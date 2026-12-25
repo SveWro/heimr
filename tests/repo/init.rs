@@ -38,8 +38,12 @@ impl Place {
     }
 
     fn heimr(&self, args: &[&str]) -> Output {
+        self.heimr_as("Test", args)
+    }
+
+    fn heimr_as(&self, machine: &str, args: &[&str]) -> Output {
         let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
-        c.arg("--machine").arg("Test").args(args);
+        c.arg("--machine").arg(machine).args(args);
         self.env(&mut c);
         c.output().unwrap()
     }
@@ -112,6 +116,18 @@ fn init_new_starts_a_repository_with_this_mac() {
     let text = said(&o);
     assert!(!o.status.success(), "{text}");
     assert!(text.contains("already holds a heimr.toml"), "{text}");
+}
+
+#[test]
+fn init_quotes_a_name_with_spaces_as_the_file_does() {
+    let p = Place::new("spaces");
+    let o = p.heimr_as("Pro of Ann", &["init", "--new"]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    let header = "[machine.\"Pro of Ann\"]";
+    assert_eq!(p.config().as_deref(), Some(format!("{header}\n").as_str()));
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(header), "{text}");
 }
 
 #[test]
@@ -305,6 +321,47 @@ fn an_agent_run_waits_for_a_lock_that_is_released_soon() {
 }
 
 #[test]
+fn a_command_waits_for_the_agent_and_reads_what_it_brought() {
+    use std::os::unix::io::AsRawFd;
+    let p = Place::new("behind-agent");
+    assert!(p.heimr(&["init", "--new"]).status.success());
+    let state = p.dir.join("state.json").to_string_lossy().into_owned();
+    let lock = p.dir.join("state.lock");
+    std::fs::write(&lock, "4242 heimr --state /x/state.json agent run\n").unwrap();
+    let held = std::fs::OpenOptions::new().write(true).open(&lock).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
+    c.args(["--state", &state, "docs"]);
+    p.env(&mut c);
+    let child = c
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let config = p.repo().join("heimr.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        &config,
+        format!("{text}\n[packages]\nformulae = [\"late-arrival\"]\n"),
+    )
+    .unwrap();
+    drop(held);
+    let o = child.wait_with_output().unwrap();
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(
+        said(&o).contains("waiting for the agent to finish its run"),
+        "{}",
+        said(&o)
+    );
+    let catalog = std::fs::read_to_string(p.repo().join("docs/catalog.md")).unwrap();
+    assert!(catalog.contains("late-arrival"), "{catalog}");
+}
+
+#[test]
 fn the_first_push_goes_to_an_empty_origin_without_git_commands() {
     let p = Place::new("first-push");
     let o = p.heimr(&["init", "--new"]);
@@ -339,4 +396,47 @@ fn the_first_push_leaves_an_origin_with_other_commits_alone() {
     assert!(text.contains("origin already has commits"), "{text}");
     let there = p.git(&p.dir, &["-C", &origin, "show", "main:heimr.toml"]);
     assert_eq!(there, "[machine.Other]\n");
+}
+
+#[test]
+fn doctor_looks_at_a_mac_without_a_repository() {
+    let p = Place::new("doctor");
+    let doctor = || {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
+        c.arg("doctor");
+        p.env(&mut c);
+        c.env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin");
+        said(&c.output().unwrap())
+    };
+    let text = doctor();
+    assert!(
+        text.contains("There is no config repository on this Mac yet"),
+        "{text}"
+    );
+    assert!(text.contains("heimr init --new"), "{text}");
+    assert!(text.contains("Command Line Tools are"), "{text}");
+    assert!(!text.contains("no repository found"), "{text}");
+    std::fs::create_dir_all(p.repo()).unwrap();
+    std::fs::write(p.repo().join("heimr.toml"), "[machine\n").unwrap();
+    let text = doctor();
+    assert!(!text.contains("There is no config repository"), "{text}");
+    assert!(text.contains("heimr.toml"), "{text}");
+    assert!(!text.contains("Command Line Tools are"), "{text}");
+}
+
+#[test]
+fn init_writes_nothing_through_a_heimr_toml_that_leads_elsewhere() {
+    let p = Place::new("linked");
+    let origin = p.origin(Some("[machine.Other]\n"));
+    let outside = p.dir.join("outside.toml");
+    std::fs::write(&outside, "[machine.Other]\n").unwrap();
+    let seed = p.dir.join("seed");
+    std::fs::remove_file(seed.join("heimr.toml")).unwrap();
+    std::os::unix::fs::symlink(&outside, seed.join("heimr.toml")).unwrap();
+    p.git(&seed, &["commit", "--quiet", "-am", "link"]);
+    p.git(&seed, &["push", "--quiet", "origin", "HEAD"]);
+    let text = said(&p.heimr(&["init", &origin]));
+    assert!(text.contains("leads out of the repository"), "{text}");
+    let there = std::fs::read_to_string(&outside).unwrap();
+    assert_eq!(there, "[machine.Other]\n", "{text}");
 }

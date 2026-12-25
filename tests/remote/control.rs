@@ -3394,3 +3394,25 @@ fn a_sync_by_hand_may_fetch_with_the_key_of_the_agent() {
         "{env:?}"
     );
 }
+
+#[test]
+fn a_write_that_fails_makes_the_answer_a_failure() {
+    let sys = apply_mac(BASE);
+    let write = "defaults write dev.test a -int 1";
+    sys.set_output_full(write, 1, "", "Could not write domain dev.test\n");
+    let (ctx, mut state) = load(&sys);
+    state.set("defaults/dev.test/a", "i:5".into());
+    let policy = Policy {
+        domains: vec!["dev.*".into()],
+        ..Default::default()
+    };
+    let a = remote::answer(
+        &ctx,
+        &mut state,
+        accepted("apply", Some(AT), false, &[]),
+        remote::Terms::new(Mode::Settings, &grant("settings"), &ground(&policy, true)),
+    );
+    assert_eq!(a.outcome, "failed", "{a:?}");
+    assert_eq!(a.reason.as_deref(), Some("1 entry could not be applied"));
+    assert!(a.lines.concat().contains("Could not write"), "{a:?}");
+}

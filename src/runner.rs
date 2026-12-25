@@ -1,6 +1,7 @@
 use crate::ctx::Ctx;
 use crate::ui::{self, Mark};
 use anyhow::Result;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -51,6 +52,15 @@ impl Tool {
             Tool::AppStore => "App Store",
             Tool::Cargo => "cargo",
             Tool::Rustup => "rustup",
+        }
+    }
+
+    fn events(self, line: &str, items: &[Item]) -> Vec<Event> {
+        match self {
+            Tool::Brew => brew_events(line, items),
+            Tool::AppStore => mas_events(line, items),
+            Tool::Cargo => cargo_events(line, items),
+            Tool::Rustup => rustup_events(line, items),
         }
     }
 }
@@ -702,6 +712,7 @@ fn run_showing(ctx: &Ctx, job: &Job, show_errors: bool) -> Result<Outcome> {
     let progress = ui::Progress::start(title, items.len());
     let mut track = Tracker::new(items.len());
     let mut refreshed = Instant::now();
+    let (mut looked, mut asked): (Option<Instant>, bool) = (None, false);
     let mut env: Vec<(&str, &str)> = env.to_vec();
     if keep_root && tool == Tool::Brew {
         env.push(("HOMEBREW_SUDO_CHECKED", "1"));
@@ -712,20 +723,16 @@ fn run_showing(ctx: &Ctx, job: &Job, show_errors: bool) -> Result<Outcome> {
             refreshed = Instant::now();
         }
         let Some(line) = line else {
+            if tool == Tool::Brew && !asked && permission_wanted(ctx, &mut looked) {
+                asked = true;
+                write_log(ctx, log.as_deref(), PERMISSION);
+                ui::warn(PERMISSION);
+            }
             return;
         };
-        if let Some(p) = &log {
-            let _ = ctx
-                .sys
-                .append(p, format!("{}\n", ui::sanitize(line)).as_bytes());
-        }
+        write_log(ctx, log.as_deref(), &ui::sanitize(line));
         progress.trace(line);
-        let events = match tool {
-            Tool::Brew => brew_events(line, items),
-            Tool::AppStore => mas_events(line, items),
-            Tool::Cargo => cargo_events(line, items),
-            Tool::Rustup => rustup_events(line, items),
-        };
+        let events = tool.events(line, items);
         let mut detail_now: Option<String> = None;
         track.lists_taps &= events.iter().any(Event::names_taps);
         for ev in events {
@@ -759,6 +766,57 @@ fn open_log(ctx: &Ctx, tag: &str, cmd: &str, args: &[&str]) -> Option<PathBuf> {
         ctx.sys.append(&path, format!("\n{header}").as_bytes())
     };
     written.ok().map(|_| path)
+}
+
+fn write_log(ctx: &Ctx, log: Option<&std::path::Path>, line: &str) {
+    if let Some(p) = log {
+        let _ = ctx.sys.append(p, format!("{line}\n").as_bytes());
+    }
+}
+
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+const ASKING_SECS: u64 = 15;
+const PERMISSION: &str = "macOS may be asking on the screen of this Mac whether another app may be controlled; without an answer Homebrew goes on after 2 minutes";
+
+fn permission_wanted(ctx: &Ctx, looked: &mut Option<Instant>) -> bool {
+    if looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {
+        return false;
+    }
+    *looked = Some(Instant::now());
+    ctx.sys
+        .run("/bin/ps", &["-axo", "pid=,ppid=,etime=,ucomm="])
+        .is_ok_and(|table| script_waits(&table.stdout_str(), std::process::id()))
+}
+
+pub fn script_waits(table: &str, root: u32) -> bool {
+    let mut parents: HashMap<u32, u32> = HashMap::new();
+    let mut waiting: Vec<u32> = Vec::new();
+    for line in table.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [pid, parent, age, name, ..] = words[..] else {
+            continue;
+        };
+        let (Ok(pid), Ok(parent)) = (pid.parse(), parent.parse()) else {
+            continue;
+        };
+        parents.insert(pid, parent);
+        if name == "osascript" && seconds(age).is_some_and(|s| s >= ASKING_SECS) {
+            waiting.push(pid);
+        }
+    }
+    waiting.iter().any(|pid| {
+        std::iter::successors(Some(*pid), |p| parents.get(p).copied())
+            .take(parents.len() + 1)
+            .any(|p| p == root)
+    })
+}
+
+fn seconds(age: &str) -> Option<u64> {
+    let (days, clock) = age.split_once('-').unwrap_or(("0", age));
+    clock
+        .split(':')
+        .try_fold(0, |sum, part| Some(sum * 60 + part.parse::<u64>().ok()?))
+        .and_then(|s| Some(days.parse::<u64>().ok()? * 86_400 + s))
 }
 
 fn push_new(list: &mut Vec<String>, text: String) {

@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://heimr.sh/docs/
+    about: Getting started, every command and key, and what common messages mean
+  - name: Security
+    url: https://github.com/SveWro/heimr/security/advisories/new
+    about: Report a vulnerability in private

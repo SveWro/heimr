@@ -115,6 +115,10 @@ pub fn layer_table_ref<'a>(doc: &'a DocumentMut, layer: &Layer) -> Option<&'a dy
     nested_ref(doc.as_table(), &refs)
 }
 
+pub fn machine_header(machine: &str) -> String {
+    format!("[machine.{}]", toml_edit::Key::new(machine))
+}
+
 pub fn sets_default(t: &dyn TableLike, section: &str, domain: &str, key: &str) -> bool {
     let valued = nested_ref(t, &[section, domain])
         .map(|d| d.contains_key(key))

@@ -1,4 +1,4 @@
-use crate::support::{child, load, printed, setup_as};
+use crate::support::{child, committed, load, printed, setup_as};
 use heimr::areas::files::{sha256, Files};
 use heimr::areas::Area;
 use heimr::commands;
@@ -359,6 +359,7 @@ fn add_scenario() {
     }
     let sys = linked_machine();
     sys.add_file(Path::new("/Users/test/app.toml"), b"edited\n");
+    committed(&sys, &["files/home/app.toml"]);
     let (ctx, mut state) = load(&sys);
     let code = heimr::edit::files_add(
         &ctx,
@@ -581,6 +582,7 @@ fn files_add_under_this_macs_copy_writes_that_copy_and_apply_keeps_the_edit() {
         b"machine v1\n",
     );
     sys.add_file(Path::new("/Users/test/.zshrc"), b"my new edit\n");
+    committed(&sys, &["files/machines/TestMac/.zshrc"]);
     let (ctx, mut state) = load(&sys);
     heimr::edit::files_add(&ctx, &mut state, "~/.zshrc", FileOptions::default(), None).unwrap();
     assert_eq!(
@@ -630,4 +632,39 @@ fn a_file_link_out_of_the_repository_counts_as_a_link() {
         copies::copy_in(&ctx, &Layer::Shared, ".notes").link,
         Some(PathBuf::from("/repo/files/home/.notes"))
     );
+}
+
+#[test]
+fn files_add_and_remove_touch_nothing_when_files_dir_leaves_the_repository() {
+    use heimr::edit::{files_add, files_remove};
+    for (dir, there) in [
+        ("/Users/test", "/Users/test"),
+        ("/Users/test/", "/Users/test"),
+        ("../outside", "/repo/../outside"),
+        (".git", "/repo/.git"),
+        ("sub/.GIT/x", "/repo/sub/.GIT/x"),
+        ("", "/repo"),
+    ] {
+        let sys = mac(&format!("[machine.Air]\n\n[files]\ndir = \"{dir}\"\n"));
+        let held = Path::new(there).join(".zshrc");
+        sys.add_file(&held, b"mine\n");
+        sys.add_file(Path::new("/Users/test/.zshrc"), b"mine\n");
+        sys.add_file(Path::new("/Users/test/new"), b"new\n");
+        let (ctx, mut state) = load(&sys);
+        for to in [None, Some("shared"), Some("here")] {
+            let removed = files_remove(&ctx, "~/.zshrc", to);
+            let why = format!("{:#}", removed.expect_err(dir));
+            assert!(why.contains("files.dir"), "{dir}: {why}");
+            let added = files_add(&ctx, &mut state, "~/new", FileOptions::default(), to);
+            let why = format!("{:#}", added.expect_err(dir));
+            assert!(why.contains("files.dir"), "{dir}: {why}");
+        }
+        assert!(sys.exists(&held), "{dir}");
+        assert!(sys.exists(Path::new("/Users/test/.zshrc")), "{dir}");
+        assert!(!sys.called("write "), "{dir}: {:?}", sys.calls());
+        assert!(!sys.called("remove "), "{dir}: {:?}", sys.calls());
+        let problems = commands::problems(&ctx).unwrap();
+        let named = |p: &String| p.starts_with("shared: files.dir");
+        assert!(problems.iter().any(named), "{dir}: {problems:?}");
+    }
 }

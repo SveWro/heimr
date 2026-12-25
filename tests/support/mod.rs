@@ -23,6 +23,15 @@ pub fn setup_as(me: &str, config: &str) -> FakeSystem {
     sys
 }
 
+pub fn committed(sys: &FakeSystem, paths: &[&str]) {
+    sys.set_output("git -C /repo rev-parse --is-inside-work-tree", 0, "true\n");
+    for path in paths {
+        let kept = format!("git -C /repo rev-parse --verify --quiet HEAD:./{path}");
+        sys.set_output(&kept, 0, "aa\n");
+        sys.set_output(&format!("git -C /repo hash-object -- {path}"), 0, "aa\n");
+    }
+}
+
 pub fn load(sys: &FakeSystem) -> (Ctx<'_>, State) {
     let machine = sys.computer_name().unwrap();
     let ctx = Ctx::load(

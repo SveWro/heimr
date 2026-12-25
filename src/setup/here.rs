@@ -289,7 +289,23 @@ fn catch_up(ctx: &Ctx, git_key: &GitKey, signers: &str) -> Result<bool> {
         ));
         return Ok(true);
     }
-    let merged = remote::git(ctx, &["merge", "--ff-only", "--quiet", "@{u}"])?;
+    if let Err(e) = crate::repo::plain_config(&|args| remote::git(ctx, args), "@{u}") {
+        ui::warn(&format!(
+            "{CONFIG_FILE} on the remote does not load ({e:#}), so this Mac stays at its own commit; it has to be fixed on the Mac that pushed it"
+        ));
+        return Ok(true);
+    }
+    let merged = remote::git(
+        ctx,
+        &[
+            "-c",
+            "merge.autoStash=false",
+            "merge",
+            "--ff-only",
+            "--quiet",
+            "@{u}",
+        ],
+    )?;
     if !merged.ok() {
         ui::warn(&format!(
             "this Mac could not catch up with the repository: {}; from now on the agent takes only signed commits, so heimr sync here brings it up to date first",
@@ -532,7 +548,8 @@ fn nothing_to_change(
     let installed = ctx.sys.exists(&agent::plist_path(ctx))
         && (grant.poll == 0 || ctx.sys.exists(&remote::poll_plist(ctx)));
     let keyed = policy.git_key.is_some() && (mode != Mode::Manage || policy.signers.is_some());
-    same && plain && live && installed && keyed
+    let ours = agent::under_other_states(ctx).is_empty();
+    same && plain && live && installed && ours && keyed
 }
 
 pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
@@ -572,7 +589,9 @@ pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
     let grant = grant_for(ctx, &args, old.as_ref(), keys, mode)?;
     let domains = domains_for(ctx, &args, mode)?;
     show_terms(ctx, &grant, &domains);
-    if agreed_there(&args, mode, &chosen.keys) {
+    if agreed_there(&args, mode, &chosen.keys)
+        && !gives_others_more(ctx, old.as_ref(), &grant, &chosen.keys)
+    {
         ui::mark(
             Mark::Ok,
             "Confirmed on the Mac that is setting this one up, for the same keys and mode",
@@ -668,7 +687,36 @@ pub fn agreement(mode: Mode, keys: &[String]) -> String {
 fn agreed_there(args: &SetupArgs, mode: Mode, keys: &[String]) -> bool {
     args.driven
         && !keys.is_empty()
+        && args.domains.is_empty()
         && args.agreed.as_deref() == Some(agreement(mode, keys).as_str())
+}
+
+fn gives_others_more(ctx: &Ctx, old: Option<&Grant>, new: &Grant, chosen: &[String]) -> bool {
+    let covered = old.is_some_and(|old| old.covers(new));
+    let others: Vec<String> = new
+        .keys
+        .iter()
+        .filter(|k| !same_key_in(chosen, k))
+        .filter_map(|k| remote::parse_key(k).ok())
+        .filter(|k| !covered || new.mode() == Mode::Manage && !signs_here(ctx, k))
+        .map(|k| remote::describe(&k))
+        .collect();
+    if others.is_empty() {
+        return false;
+    }
+    ui::note(&format!(
+        "the Mac that is setting this one up did not name {}, which would get more rights here too",
+        others.join(", ")
+    ));
+    true
+}
+
+fn signs_here(ctx: &Ctx, key: &remote::Key) -> bool {
+    agent::load_policy(ctx)
+        .ok()
+        .and_then(|policy| policy.signers)
+        .and_then(|file| ctx.sys.read(&ctx.expand_home(&file)).ok().flatten())
+        .is_some_and(|text| String::from_utf8_lossy(&text).contains(&key.blob))
 }
 
 fn consent_question(grant: &Grant) -> String {

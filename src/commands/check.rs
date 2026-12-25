@@ -444,11 +444,7 @@ fn layer_problems(ctx: &Ctx, layer: &str, l: &crate::config::RawLayer) -> Vec<St
     }
     problems.extend(pointer_problems(ctx, layer, l));
     if let Some(dir) = l.files.as_ref().and_then(|f| f.dir.as_ref()) {
-        if !crate::ctx::safe_rel(dir) {
-            problems.push(format!(
-                "{layer}: files.dir {dir:?} is not a folder inside the repository"
-            ));
-        }
+        problems.extend(crate::copies::dir_problem(dir).map(|why| format!("{layer}: {why}")));
     }
     if let Some(p) = &l.packages {
         problems.extend(package_text_problems(layer, p));

@@ -135,6 +135,56 @@ fn upgrade_updates_a_crate_from_crates_io_and_checks_it_again() {
     assert!(sys.called(install), "{:?}", sys.calls());
 }
 
+const HEIMR_ON_CRATES_IO: &str =
+    "curl -q -sL --max-time 5 -w %{stderr}%{http_code} https://index.crates.io/he/im/heimr";
+
+fn heimr_from_crates_io(index: &str, status: &str) -> FakeSystem {
+    let sys = cargo_mac("");
+    crates(
+        &sys,
+        &["heimr 0.3.2 (registry+https://github.com/rust-lang/crates.io-index)".into()],
+    );
+    sys.set_output_full(HEIMR_ON_CRATES_IO, 0, index, status);
+    sys.set_output_prefix(
+        "cargo install",
+        0,
+        "   Replaced package `heimr v0.3.2` with `heimr v0.4.0` (executable `heimr`)\n",
+    );
+    sys
+}
+
+#[test]
+fn a_heimr_from_crates_io_takes_exactly_the_release_that_was_shown() {
+    let sys = heimr_from_crates_io(
+        "{\"vers\":\"0.3.2\",\"yanked\":false}\n{\"vers\":\"0.4.0\",\"yanked\":false}\n{\"vers\":\"0.4.1\",\"yanked\":true}\n",
+        "200",
+    );
+    let (ctx, mut state) = load(&sys);
+    commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true)).unwrap();
+    assert!(
+        sys.called("cargo install --locked heimr@0.4.0"),
+        "{:?}",
+        sys.calls()
+    );
+    assert!(
+        !sys.calls().iter().any(|c| c.contains("--git")),
+        "{:?}",
+        sys.calls()
+    );
+}
+
+#[test]
+fn a_heimr_from_crates_io_stays_without_a_newer_release_or_an_answer() {
+    let newest = "{\"vers\":\"0.3.2\",\"yanked\":false}\n";
+    for (index, status) in [(newest, "200"), ("", "404"), ("", "503")] {
+        let sys = heimr_from_crates_io(index, status);
+        let (ctx, mut state) = load(&sys);
+        commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true)).unwrap();
+        assert!(sys.called(HEIMR_ON_CRATES_IO), "{:?}", sys.calls());
+        assert!(!sys.called("cargo install"), "{status}: {:?}", sys.calls());
+    }
+}
+
 fn crates_file(keys: &[String]) -> Vec<u8> {
     let installs: serde_json::Map<String, serde_json::Value> = keys
         .iter()
@@ -740,9 +790,9 @@ fn the_way_out_fits_how_heimr_was_installed() {
         &["heimr 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)".into()],
     );
     let (ctx, _) = load(&registry);
-    assert!(
-        commands::self_update_commands(&ctx).is_empty(),
-        "a heimr from crates.io is not told to update from there"
+    assert_eq!(
+        commands::self_update_commands(&ctx),
+        vec!["heimr upgrade heimr".to_string()]
     );
     let unknown = cargo_mac("");
     let (ctx, _) = load(&unknown);
@@ -753,7 +803,7 @@ fn the_way_out_fits_how_heimr_was_installed() {
 }
 
 #[test]
-fn doctor_says_a_heimr_from_crates_io_is_left_alone() {
+fn doctor_says_a_heimr_from_crates_io_comes_without_a_signature() {
     let sys = cargo_mac("");
     crates(
         &sys,
@@ -765,15 +815,8 @@ fn doctor_says_a_heimr_from_crates_io_is_left_alone() {
         .map(|x| (x.level, x.text))
         .collect();
     assert!(
-        found
-            .iter()
-            .any(|(level, text)| *level == Level::Note && text.contains("came from crates.io")),
-        "{found:?}"
-    );
-    assert!(
-        !found
-            .iter()
-            .any(|(_, text)| text.contains("updates itself")),
+        found.iter().any(|(level, text)| *level == Level::Ok
+            && text.contains("crates.io, which carry no signature")),
         "{found:?}"
     );
     assert!(!sys.calls().iter().any(|c| c.ends_with("/he/im/heimr")));

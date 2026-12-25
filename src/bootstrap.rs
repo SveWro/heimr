@@ -30,6 +30,16 @@ pub fn brew_prefix(sys: &dyn System) -> &'static str {
     }
 }
 
+pub fn homebrew_refuses(sys: &dyn System) -> bool {
+    let there = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
+        .iter()
+        .any(|brew| sys.exists(std::path::Path::new(brew)));
+    !there
+        && sys
+            .run("uname", &["-m"])
+            .is_ok_and(|o| o.ok() && o.stdout_str().trim() == "x86_64")
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BootstrapOptions {
     pub interactive: bool,
@@ -59,44 +69,64 @@ fn over_ssh(sys: &dyn System) -> bool {
 }
 
 pub fn run(sys: &dyn System, ssh_key: Option<&str>, options: BootstrapOptions) -> Result<i32> {
-    command_line_tools(sys, options)?;
-    let brew = homebrew(sys, options.interactive)?;
+    let refused = homebrew_refuses(sys);
+    command_line_tools(sys, options, refused)?;
+    let brew = if refused {
+        ui::mark(
+            Mark::Warn,
+            "Homebrew is missing, and its installer no longer runs on Intel Macs, so heimr installs no packages here",
+        );
+        ui::note("everything else works; manage = { packages = false } in this Mac's section of heimr.toml leaves the packages out");
+        None
+    } else {
+        Some(homebrew(sys, options.interactive)?)
+    };
     if !ok(sys, "xcode-select", &["-p"]) {
         bail!("Command Line Tools are still missing; run heimr bootstrap locally on this Mac to install them");
     }
-    let (line, loaded) = load_from_zprofile(sys, &brew, options)?;
+    let mut steps = Vec::new();
+    if let Some(brew) = &brew {
+        steps.push(load_step(load_from_zprofile(sys, brew, options)?));
+    }
     if let Some(name) = ssh_key {
         make_ssh_key(sys, name)?;
     }
+    steps.extend(repository_steps());
     ui::blank();
-    ui::next_steps(&[
-        (
-            line.clone(),
-            if loaded {
-                "loads Homebrew in this terminal; new terminals do it themselves".to_string()
-            } else {
-                "loads Homebrew in this terminal; ~/.zprofile does not do it for new ones"
-                    .to_string()
-            },
-        ),
-        (
-            "heimr init <git url>".to_string(),
-            "clones the config repository".to_string(),
-        ),
-        (
-            "heimr init --new".to_string(),
-            "starts a config repository when there is none yet".to_string(),
-        ),
-        (
-            "heimr status".to_string(),
-            "if the repository is already here".to_string(),
-        ),
-    ]);
-    ui::done(Mark::Ok, "This Mac is ready for heimr.");
+    ui::next_steps(&steps);
+    ui::done(
+        Mark::Ok,
+        if refused {
+            "This Mac is ready for heimr, except for packages."
+        } else {
+            "This Mac is ready for heimr."
+        },
+    );
     Ok(0)
 }
 
-fn command_line_tools(sys: &dyn System, options: BootstrapOptions) -> Result<()> {
+fn load_step((line, loaded): (String, bool)) -> (String, String) {
+    let what = if loaded {
+        "loads Homebrew in this terminal; new terminals do it themselves"
+    } else {
+        "loads Homebrew in this terminal; ~/.zprofile does not do it for new ones"
+    };
+    (line, what.to_string())
+}
+
+fn repository_steps() -> [(String, String); 3] {
+    [
+        ("heimr init <git url>", "clones the config repository"),
+        (
+            "heimr init --new",
+            "starts a config repository when there is none yet",
+        ),
+        ("heimr status", "if the repository is already here"),
+    ]
+    .map(|(command, what)| (command.to_string(), what.to_string()))
+}
+
+fn command_line_tools(sys: &dyn System, options: BootstrapOptions, refused: bool) -> Result<()> {
     let BootstrapOptions {
         interactive, wait, ..
     } = options;
@@ -106,6 +136,9 @@ fn command_line_tools(sys: &dyn System, options: BootstrapOptions) -> Result<()>
     }
     if !interactive {
         bail!("Command Line Tools are missing; run `heimr bootstrap` in a terminal");
+    }
+    if over_ssh(sys) && refused {
+        bail!("Command Line Tools are missing; over SSH their dialog would wait unseen on this Mac's screen, so run heimr bootstrap locally on this Mac");
     }
     if over_ssh(sys) {
         ui::note("Command Line Tools are missing; over SSH their dialog would wait unseen on this Mac's screen, so the Homebrew installer adds them");

@@ -1008,6 +1008,11 @@ fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<String> {
         return None;
     }
     let had = probe.version.clone().unwrap_or_else(|| "none".into());
+    if let Some(system) = probe.other_system() {
+        return Some(format!(
+            "the heimr copy there stays at {had}, because that machine runs {system}"
+        ));
+    }
     if !probe.fits() {
         return Some(format!(
             "the heimr copy on that Mac stays at {had}, because that Mac is {} and this heimr is built for {}",

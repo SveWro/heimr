@@ -35,7 +35,7 @@ Return accepts what the table shows, so the value goes to both Macs. With `h`
 it would apply to Studio alone.
 
 heimr watches only the keys in `heimr.toml`. For a setting that isn't in there
-yet, use [`heimr record`](getting-started.md#record-a-setting).
+yet, use `heimr record`, as [Settings](settings.md) shows.
 
 ## Undo a change made in System Settings
 
@@ -71,8 +71,7 @@ $ heimr apply
 ```
 
 `sync` itself changes nothing on the Mac. If both Macs have new commits, it
-combines them entry by entry, as [heimr.toml](config.md#syncing-several-macs)
-describes.
+combines them entry by entry, as [Syncing several Macs](sync.md) describes.
 
 An entry this Mac has never had, such as a program added on Studio, shows as
 `new`. A plain `heimr apply` leaves it out and waits for you to name it:
@@ -106,7 +105,7 @@ casks = ["stats"]
 
 It works the other way round as well. If all Macs get Rectangle except
 Studio, put `casks = ["-rectangle"]` there. For a group of Macs, such as
-those used for work, write a [profile](config.md).
+those used for work, write a [profile](config.md#layers).
 
 ## Settle a conflict
 
@@ -149,6 +148,7 @@ ripgrep removed
 Other Macs keep the program after `heimr sync` until you run `heimr prune`
 there too. Without a name, `prune` covers everything the repository doesn't
 list. Without `--yes`, it only shows what it would remove.
+[Packages](packages.md) covers programs for one Mac, taps and other sources.
 
 To keep a program that shouldn't be in the repository, add its name to
 `ignore` under `[packages]`.
@@ -176,6 +176,7 @@ repository, it shows `apply`. heimr doesn't use links, so a program that
 replaces its settings file does no harm.
 
 heimr refuses private keys, tokens and login files such as `.netrc`.
+[Dotfiles](dotfiles.md) covers permissions, a file of its own for one Mac and more.
 
 ## Let heimr run in the background
 
@@ -219,5 +220,5 @@ for you. The agent changes only values this Mac has already had in sync, and
 it never installs anything. `heimr agent uninstall` removes it.
 
 Anyone who can push to the repository can change settings on a Mac with an
-agent. [The agent](agent.md) explains the checks and how to accept signed
-commits only.
+agent. [Agent security](agent-security.md) explains the checks and how to accept
+signed commits only.

@@ -113,6 +113,16 @@ impl Grant {
     pub fn mode(&self) -> Mode {
         Mode::parse(&self.mode).unwrap_or(Mode::Off)
     }
+
+    pub(crate) fn covers(&self, new: &Grant) -> bool {
+        let areas = new.mode() == Mode::Read
+            || self.areas.is_empty()
+            || !new.areas.is_empty() && new.areas.iter().all(|a| self.areas.contains(a));
+        let time = self
+            .until
+            .is_none_or(|until| new.until.is_some_and(|wanted| wanted <= until));
+        self.mode() >= new.mode() && areas && time
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -1500,9 +1510,14 @@ fn apply_answer(
         .map(|r| r.entry.label.clone())
         .collect();
     a.lines.extend(applied.notes);
-    if !applied.failed.is_empty() {
+    let missing = sel.len().saturating_sub(a.applied.len());
+    if !applied.failed.is_empty() || missing > 0 {
         a.outcome = "failed".into();
         a.lines.extend(applied.failed);
+        a.reason = Some(format!(
+            "{} could not be applied",
+            n(missing.max(1), "entry", "entries")
+        ));
     }
     Ok(())
 }
@@ -2429,12 +2444,34 @@ fn confirm_grant(ctx: &Ctx, grant: &Grant, mode: Mode) -> Result<bool> {
 }
 
 pub fn off(ctx: &Ctx) -> Result<i32> {
-    let had = ctx.sys.remove(&grant_path(ctx))?;
-    remove_poll(ctx);
+    let mut others = agent::under_other_states(ctx);
+    let (lost, elsewhere) = match allowed_elsewhere(ctx) {
+        Some(other) if !ctx.sys.exists(&other.repo) => (Some(other), None),
+        other => (None, other),
+    };
+    if let Some(other) = &lost {
+        ui::note(&format!(
+            "this Mac also allowed requests for {}, where no repository is any more; that permission is removed",
+            ui::tilde(&other.home, &other.repo)
+        ));
+    }
+    others.extend(lost);
+    let mut had = ctx.sys.remove(&grant_path(ctx))?;
+    for other in &others {
+        had |= ctx.sys.remove(&grant_path(other))?;
+    }
+    if elsewhere.is_none() {
+        remove_poll(ctx);
+    }
     if had {
         log(ctx, "switched off");
     }
     take_back(ctx);
+    others.iter().for_each(take_back);
+    if let Some(other) = &elsewhere {
+        still_allowed(other);
+        return Ok(0);
+    }
     ui::done(
         Mark::Ok,
         if had {
@@ -2446,15 +2483,67 @@ pub fn off(ctx: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
+fn allowed_elsewhere<'a>(ctx: &Ctx<'a>) -> Option<Ctx<'a>> {
+    let here = std::env::current_dir().unwrap_or_default();
+    let around = here.ancestors().filter_map(|dir| {
+        let machine = Some(ctx.machine.clone());
+        Ctx::without_config(ctx.sys, Some(dir.to_path_buf()), machine, None).ok()
+    });
+    agent::elsewhere(ctx)
+        .into_iter()
+        .chain(around)
+        .find(|other| {
+            let allowed = grant_path(other);
+            allowed != grant_path(ctx) && ctx.sys.exists(&allowed)
+        })
+}
+
+fn still_allowed(other: &Ctx) {
+    let repo = crate::output::shell_quote(&other.repo.to_string_lossy());
+    ui::hint(
+        &format!("heimr --repo {repo} remote off"),
+        "switches it off",
+    );
+    let shown = ui::tilde(&other.home, &other.repo);
+    let run_out = matches!(load_grant(other), Ok(Some(grant)) if grant.until.is_some_and(|u| u <= agent::now()));
+    let line = if run_out {
+        format!("The permission for the repository in {shown} has run out.")
+    } else {
+        format!("Remote control is still on for the repository in {shown}.")
+    };
+    ui::done(Mark::Warn, &line);
+}
+
+pub(crate) fn still_on(ctx: &Ctx) -> Option<PathBuf> {
+    agent::under_other_states(ctx)
+        .into_iter()
+        .find(|other| ctx.sys.exists(&grant_path(other)))
+        .map(|other| other.state_path)
+}
+
 pub fn status(ctx: &Ctx) -> Result<i32> {
     let Some(grant) = load_grant(ctx)? else {
+        if let Some(state) = still_on(ctx) {
+            ui::note(&agent::other_state_note(ctx, &state));
+            ui::blank();
+            ui::hint("heimr remote off", "switches it off");
+            ui::hint("heimr remote setup", "sets it up again for this folder");
+            ui::done(
+                Mark::Warn,
+                "Remote control is still on, because the agent uses its earlier setup.",
+            );
+            return Ok(0);
+        }
         ui::facts(&[("mode".into(), format!("off: {}", Mode::Off.meaning()))]);
         ui::blank();
         ui::hint(
             "heimr remote setup",
             "takes a key, sets up the agent and switches remote control on",
         );
-        ui::done(Mark::Skip, "Remote control is off.");
+        match allowed_elsewhere(ctx) {
+            Some(other) => still_allowed(&other),
+            None => ui::done(Mark::Skip, "Remote control is off."),
+        }
         return Ok(0);
     };
     show_grant(ctx, &grant);
@@ -2510,6 +2599,12 @@ fn grant_notes(ctx: &Ctx, grant: &Grant, memo: &Memo) -> Vec<String> {
     }
     if !ctx.sys.exists(&agent::plist_path(ctx)) {
         notes.push("the agent is not installed, so nothing picks requests up; heimr agent install sets it up".into());
+    }
+    if let Some(other) = agent::under_other_states(ctx).first() {
+        notes.push(format!(
+            "{}; heimr remote setup sets it up again for this folder",
+            agent::other_state_note(ctx, &other.state_path)
+        ));
     }
     if let Some(e) = &memo.publish_error {
         notes.push(format!("the last report did not reach the repository: {e}"));

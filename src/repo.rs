@@ -1,6 +1,6 @@
 use crate::commands;
 use crate::copies;
-use crate::ctx::{Ctx, CONFIG_FILE};
+use crate::ctx::{read_config, Ctx, CONFIG_FILE};
 use crate::docs;
 use crate::merge::Prefer;
 use crate::state::State;
@@ -211,7 +211,8 @@ fn start_config(sys: &dyn System, dir: &Path, machine: &str) -> Result<()> {
     ui::mark(
         Mark::Ok,
         &format!(
-            "wrote a first {CONFIG_FILE} with an empty [machine.{machine}] section; nothing is managed yet"
+            "wrote a first {CONFIG_FILE} with an empty {section} section; nothing is managed yet",
+            section = tomlutil::machine_header(machine)
         ),
     );
     Ok(())
@@ -248,8 +249,7 @@ fn clone_into(sys: &dyn System, source: &str, dir: &Path) -> Result<()> {
 }
 
 fn add_own_section(sys: &dyn System, dir: &Path, machine: &str) -> Result<bool> {
-    let bytes = sys
-        .read(&dir.join(CONFIG_FILE))?
+    let bytes = read_config(sys, dir)?
         .with_context(|| format!("the clone has no {CONFIG_FILE} at its root"))?;
     let mut doc: DocumentMut = String::from_utf8(bytes)?
         .parse()
@@ -260,7 +260,10 @@ fn add_own_section(sys: &dyn System, dir: &Path, machine: &str) -> Result<bool> 
     sys.write(&dir.join(CONFIG_FILE), doc.to_string().as_bytes(), None)?;
     ui::mark(
         Mark::Ok,
-        &format!("added an empty [machine.{machine}] section for this Mac's profiles and settings"),
+        &format!(
+            "added an empty {section} section for this Mac's profiles and settings",
+            section = tomlutil::machine_header(machine)
+        ),
     );
     Ok(true)
 }
@@ -303,7 +306,7 @@ fn init_hints(home: &Path, dir: &Path, added: Option<&str>) -> Vec<(String, Stri
     if let Some(machine) = added {
         next.push((
             "heimr commit --push".to_string(),
-            format!("records the new [machine.{machine}] section; until it is committed, the agent applies nothing on this Mac"),
+            format!("records the new {section} section; until it is committed, the agent applies nothing on this Mac", section = tomlutil::machine_header(machine)),
         ));
     }
     next.extend(repo_hint(home, dir));
@@ -463,9 +466,20 @@ fn git_merging(ctx: &Ctx, d: &Driver, args: &[&str]) -> Result<Output> {
         "merge.heimr.name=heimr",
         "-c",
         &command,
+        "-c",
+        "merge.renames=false",
+        "-c",
+        "merge.directoryRenames=false",
     ];
     full.extend(args);
     git(ctx, &full)
+}
+
+fn pull_by_hand(ctx: &Ctx) -> String {
+    format!(
+        "git -C {} -c merge.renames=false pull --rebase -s recursive",
+        crate::output::shell_quote(&ctx.repo.to_string_lossy())
+    )
 }
 
 fn loads(text: &str, fallback: &str) -> Result<()> {
@@ -649,8 +663,8 @@ fn abort_with(ctx: &Ctx, message: String) -> anyhow::Error {
 
 fn settle_hint(ctx: &Ctx) -> String {
     format!(
-        "Keep the remote's values with `heimr sync --prefer remote`, this Mac's with `heimr sync --prefer local`, or combine by hand after `git -C {} pull --rebase`",
-        crate::output::shell_quote(&ctx.repo.to_string_lossy())
+        "Keep the remote's values with `heimr sync --prefer remote`, this Mac's with `heimr sync --prefer local`, or combine by hand after `{}`",
+        pull_by_hand(ctx)
     )
 }
 
@@ -746,7 +760,11 @@ struct Rebase<'a> {
 impl Rebase<'_> {
     fn run(&self) -> Result<()> {
         let (ctx, upstream) = (self.ctx, self.upstream);
-        let started = git_merging(ctx, &self.d, &["rebase", "--quiet", upstream])?;
+        let started = git_merging(
+            ctx,
+            &self.d,
+            &["rebase", "-s", "recursive", "--quiet", upstream],
+        )?;
         if !rebasing(ctx) {
             if started.ok() {
                 return Ok(());
@@ -793,8 +811,8 @@ impl Rebase<'_> {
                 return Err(abort_with(
                     ctx,
                     format!(
-                        "{f} was edited here and on {upstream}, so heimr left everything as it was, your commits included. Combine the two by hand with `git -C {} pull --rebase`, then run `heimr sync`",
-                        crate::output::shell_quote(&ctx.repo.to_string_lossy())
+                        "{f} was edited here and on {upstream}, so heimr left everything as it was, your commits included. Combine the two by hand with `{}`, then run `heimr sync`",
+                        pull_by_hand(ctx)
                     ),
                 ));
             }
@@ -988,9 +1006,10 @@ fn rebase_onto(ctx: &Ctx, upstream: &str, prefer: Prefer) -> Result<(bool, usize
     let decided = read_tally(ctx.sys, &rebase.d.tally);
     let _ = ctx.sys.remove(&rebase.d.tally);
     result?;
-    let text = ctx
-        .sys
-        .read(&ctx.repo.join(CONFIG_FILE))?
+    let read = read_config(ctx.sys, &ctx.repo).inspect_err(|_| {
+        let _ = git(ctx, &["reset", "--keep", &orig]);
+    })?;
+    let text = read
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     if let Err(e) = loads(&text, &ctx.machine) {
@@ -1052,11 +1071,7 @@ pub fn integrate(ctx: &Ctx, prefer: Prefer) -> Result<Integration> {
     if behind == 0 {
         return Ok(out);
     }
-    if let Some(what) = crate::agent::unsigned_incoming(ctx, &upstream)? {
-        bail!(
-            "{what} on {upstream} is not signed by an allowed key, and this Mac requires signed commits; heimr takes nothing from {upstream}"
-        );
-    }
+    refuse_incoming(ctx, &upstream)?;
     if ahead == 0 {
         fast_forward(ctx, &upstream, behind)?;
         out.pulled = behind;
@@ -1083,6 +1098,37 @@ pub fn integrate(ctx: &Ctx, prefer: Prefer) -> Result<Integration> {
     Ok(out)
 }
 
+pub(crate) fn plain_config(git: &dyn Fn(&[&str]) -> Result<Output>, rev: &str) -> Result<()> {
+    let listed = git(&["ls-tree", "-z", rev])?;
+    for entry in listed.stdout_str().split('\0') {
+        let (kind, name) = entry.split_once('\t').unwrap_or_default();
+        if name.to_uppercase() != CONFIG_FILE.to_uppercase() {
+            continue;
+        }
+        if name != CONFIG_FILE {
+            bail!("the file {name} has to be called {CONFIG_FILE}, in small letters");
+        }
+        if !kind.starts_with("100") {
+            bail!("it is a symbolic link or not a plain file");
+        }
+    }
+    Ok(())
+}
+
+fn refuse_incoming(ctx: &Ctx, upstream: &str) -> Result<()> {
+    if let Some(what) = crate::agent::unsigned_incoming(ctx, upstream)? {
+        bail!(
+            "{what} on {upstream} is not signed by an allowed key, and this Mac requires signed commits; heimr takes nothing from {upstream}"
+        );
+    }
+    if let Err(e) = plain_config(&|args| git(ctx, args), upstream) {
+        bail!(
+            "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac stays as it was; it has to be fixed on the Mac that pushed it"
+        );
+    }
+    Ok(())
+}
+
 fn fast_forward(ctx: &Ctx, upstream: &str, behind: usize) -> Result<()> {
     let shown = git(ctx, &["show", &format!("{upstream}:./{CONFIG_FILE}")])?;
     if let Some(e) = shown
@@ -1094,7 +1140,17 @@ fn fast_forward(ctx: &Ctx, upstream: &str, behind: usize) -> Result<()> {
             "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac stays as it was; it has to be fixed on the Mac that pushed it"
         );
     }
-    let m = git(ctx, &["merge", "--ff-only", "--quiet", upstream])?;
+    let m = git(
+        ctx,
+        &[
+            "-c",
+            "merge.autoStash=false",
+            "merge",
+            "--ff-only",
+            "--quiet",
+            upstream,
+        ],
+    )?;
     if !m.ok() {
         bail!(
             "cannot take {} from {upstream}: {}; commit your changes with `heimr commit` or discard them, then try again",
@@ -1555,12 +1611,41 @@ fn commit_paths(ctx: &Ctx, catalog: Option<&str>) -> Vec<String> {
                 .filter(|p| crate::ctx::safe_rel(p)),
         );
     }
-    for p in candidates {
-        if ctx.sys.exists(&ctx.repo.join(&p)) && !paths.contains(&p) {
+    let (here, gone): (Vec<String>, Vec<String>) = candidates
+        .into_iter()
+        .partition(|p| ctx.sys.exists(&ctx.repo.join(p)));
+    for p in here.into_iter().chain(still_tracked(ctx, gone)) {
+        if !paths.contains(&p) {
             paths.push(p);
         }
     }
     paths
+}
+
+fn still_tracked(ctx: &Ctx, gone: Vec<String>) -> Vec<String> {
+    let gone: Vec<String> = gone
+        .iter()
+        .filter(|p| crate::ctx::safe_rel(p))
+        .map(|p| crate::areas::norm_rel(p))
+        .collect();
+    if gone.is_empty() {
+        return gone;
+    }
+    let mut args: Vec<&str> = vec!["ls-files", "-z", "--"];
+    args.extend(gone.iter().map(String::as_str));
+    let tracked = git(ctx, &args)
+        .ok()
+        .filter(Output::ok)
+        .map(|o| o.stdout_str())
+        .unwrap_or_default();
+    gone.into_iter()
+        .filter(|p| {
+            tracked.split('\0').any(|t| {
+                t.strip_prefix(p.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        })
+        .collect()
 }
 
 fn deleted_since_head(ctx: &Ctx, repo: &str, paths: &[String]) -> Vec<String> {

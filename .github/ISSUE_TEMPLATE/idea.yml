@@ -1,0 +1,14 @@
+name: Idea
+description: A new command, a new key in heimr.toml or a change to how heimr works
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: Describe the situation on your Macs, so we can look for the best way together.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could heimr help?

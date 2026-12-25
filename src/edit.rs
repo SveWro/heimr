@@ -38,7 +38,7 @@ pub fn parse_value(text: &str, ty: Option<&str>, like: Option<&Value>) -> Result
             )))
         }
         Some(other) => bail!(
-            "the key holds {} on this Mac, which `heimr set` does not write. To manage it, add the key with a placeholder under its domain in {CONFIG_FILE} (for example `name = []`) and run `heimr capture defaults <domain>/<key>`, which records the Mac's value; dates and binary data cannot be stored",
+            "the key holds {} on this Mac, and heimr set writes only single values",
             match other.chars().next() {
                 Some('a' | 'e' | 'i' | 'o' | 'u') => format!("an {other}"),
                 _ => format!("a {other}"),
@@ -173,11 +173,9 @@ pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> 
     let explicit: Option<Layer> = to.map(|l| ctx.layer_from(l)).transpose()?;
     let for_here = explicit.as_ref().is_none_or(|l| ctx.rank(l).is_some());
     let in_repo = repo_scalar(ctx, &doc, &setting)?.filter(|_| for_here);
-    let value = parse_value(
-        setting.value,
-        setting.ty,
-        like.filter(|_| for_here).or(in_repo.as_ref()),
-    )?;
+    let held = like.filter(|_| for_here).or(in_repo.as_ref());
+    let value = parse_value(setting.value, setting.ty, held)
+        .map_err(|e| with_a_way_out(e, &setting, &read_dom, held))?;
     let tv = plistutil::plist_to_toml_edit(&ctx.contract_value(value.clone()))
         .ok_or_else(|| anyhow!("value has no TOML form"))?;
     let placed = match setting.app {
@@ -213,6 +211,33 @@ pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> 
         ),
     );
     Ok(0)
+}
+
+fn with_a_way_out(
+    e: anyhow::Error,
+    setting: &Setting,
+    domain: &str,
+    held: Option<&Value>,
+) -> anyhow::Error {
+    let empty = match held.filter(|_| setting.ty.is_none()) {
+        Some(Value::Array(_)) => "[]",
+        Some(Value::Dictionary(_)) => "{}",
+        Some(Value::Date(_) | Value::Data(_)) => {
+            return anyhow!("{e}; heimr stores no dates or binary data in {CONFIG_FILE}, but a file under [defaults_whole] can hold the whole domain");
+        }
+        _ => return e,
+    };
+    if setting.app.is_some() {
+        return anyhow!("{e}; the values of an app can't hold lists or tables");
+    }
+    let section = if setting.host {
+        "defaults_host"
+    } else {
+        "defaults"
+    };
+    let key = toml_edit::Key::new(setting.key);
+    let entry = crate::output::shell_quote(&format!("{domain}/{}", setting.key));
+    anyhow!("{e}; add the line `{key} = {empty}` under [{section}.\"{domain}\"] in {CONFIG_FILE}, then `heimr capture defaults {entry}` fills in the Mac's value")
 }
 
 pub fn unknown_domain_note(ctx: &Ctx, domain: &str) -> String {
@@ -1444,6 +1469,7 @@ pub fn files_list(ctx: &Ctx) -> Result<i32> {
 }
 
 pub fn files_remove(ctx: &Ctx, path: &str, to: Option<&str>) -> Result<i32> {
+    crate::copies::refuse_bad_dir(ctx)?;
     let (_, rel) = home_rel(ctx, path)?;
     let copy = match to {
         Some(l) => crate::copies::copy_in(ctx, &ctx.layer_from(l)?, &rel),
@@ -1504,6 +1530,15 @@ impl<'a> FileOptions<'a> {
     }
 }
 
+fn settable_mode(given: Option<&str>) -> Result<()> {
+    if let Some(m) = given.filter(|m| crate::areas::files::parse_mode(m).is_none()) {
+        return Err(crate::ui::wrong_use(format!(
+            "--mode {m} is not a mode heimr sets; use an octal mode that has no setuid, setgid or sticky bit and gives group and others no write permission, such as 600, 644 or 755"
+        )));
+    }
+    Ok(())
+}
+
 pub fn files_add(
     ctx: &Ctx,
     state: &mut State,
@@ -1511,14 +1546,8 @@ pub fn files_add(
     options: FileOptions,
     to: Option<&str>,
 ) -> Result<i32> {
-    if let Some(m) = options
-        .mode
-        .filter(|m| crate::areas::files::parse_mode(m).is_none())
-    {
-        return Err(crate::ui::wrong_use(format!(
-            "--mode {m} is not a mode heimr sets; use an octal mode that has no setuid, setgid or sticky bit and gives group and others no write permission, such as 600, 644 or 755"
-        )));
-    }
+    settable_mode(options.mode)?;
+    crate::copies::refuse_bad_dir(ctx)?;
     let (abs, rel) = home_rel(ctx, path)?;
     let kept = private_mode(ctx, &abs, &rel, options.mode);
     let options = options.mode(options.mode.or(kept.as_deref()));
@@ -1529,12 +1558,8 @@ pub fn files_add(
             .unwrap_or_else(|| crate::copies::copy_in(ctx, &Layer::Shared, &rel)),
     };
     let data = file_to_add(ctx, &abs, &target)?;
-    if ctx.sys.read(&target.path)?.is_some_and(|held| held != data) {
-        ui::note(&format!(
-            "~/{rel} was already managed; the copy in {} differed and now holds this Mac's version. `git diff` in the repo shows what changed",
-            target.layer.label()
-        ));
-    }
+    note_kept_mode(&rel, kept.as_deref());
+    replaces_copy(ctx, state, &target, &rel, &data)?;
     let layer = target.layer;
     let target_dir = crate::copies::layer_rel(ctx, &layer);
     let copy = target.path;
@@ -1573,6 +1598,45 @@ pub fn files_add(
     Ok(0)
 }
 
+fn replaces_copy(
+    ctx: &Ctx,
+    state: &State,
+    target: &crate::copies::Copy,
+    rel: &str,
+    data: &[u8],
+) -> Result<()> {
+    if ctx.sys.read(&target.path)?.is_none_or(|held| held == data) {
+        return Ok(());
+    }
+    if crate::only_copy::only_there(ctx, state, rel, target) {
+        let copy = format!("{}/{rel}", crate::copies::layer_rel(ctx, &target.layer));
+        let decides = crate::copies::deciding(ctx, rel).is_some_and(|c| c.layer == target.layer);
+        let way = if decides {
+            let file = crate::areas::files::quoted_home(&format!("~/{rel}"));
+            format!("`heimr capture files {file}` takes the file from this Mac, `heimr apply files {file}` takes the copy")
+        } else {
+            format!(
+                "{}, then add the file again",
+                crate::only_copy::way_out(ctx)
+            )
+        };
+        bail!("{copy} in the repository differs from the file on this Mac and is not in the last commit, so nothing was changed; {way}");
+    }
+    ui::note(&format!(
+        "~/{rel} was already managed; the copy in {} differed and now holds this Mac's version",
+        target.layer.label()
+    ));
+    Ok(())
+}
+
+fn note_kept_mode(rel: &str, kept: Option<&str>) {
+    if let Some(mode) = kept {
+        ui::note(&format!(
+            "~/{rel} is readable by you alone; heimr records mode {mode}, so other Macs create it the same way"
+        ));
+    }
+}
+
 fn private_mode(
     ctx: &Ctx,
     abs: &std::path::Path,
@@ -1586,11 +1650,7 @@ fn private_mode(
     if mode & 0o077 != 0 || mode & 0o400 == 0 {
         return None;
     }
-    let kept = format!("{:o}", mode & 0o700);
-    ui::note(&format!(
-        "~/{rel} is readable by you alone; heimr records mode {kept}, so other Macs create it the same way"
-    ));
-    Some(kept)
+    Some(format!("{:o}", mode & 0o700))
 }
 
 fn file_to_add(ctx: &Ctx, abs: &std::path::Path, target: &crate::copies::Copy) -> Result<Vec<u8>> {

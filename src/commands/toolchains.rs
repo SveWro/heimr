@@ -279,8 +279,11 @@ impl Upgrades<'_> {
         args.extend(source.args);
         args.push("--locked".into());
         args.extend(install.map(|i| i.options.clone()).unwrap_or_default());
-        args.push("heimr".into());
         item.key = "heimr".into();
+        args.push(match install.map(|i| &i.source) {
+            Some(packages::CargoSource::Registry) => exact_crate(&item),
+            _ => "heimr".into(),
+        });
         item.names = vec!["heimr".into()];
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let env: Vec<(&str, &str)> = source
@@ -316,9 +319,7 @@ impl Upgrades<'_> {
             rev,
         } = &install.source
         else {
-            return self.refuse(
-                "the installed copy came from crates.io, which has no signed heimr releases".into(),
-            );
+            return Some(SelfSource::default());
         };
         if let Some((_, branch)) = reference.as_ref().filter(|(kind, _)| kind == "branch") {
             let wanted = release::Wanted::Branch {
@@ -1206,7 +1207,26 @@ fn own_versions(ctx: &Ctx, me: &packages::CargoInstall) -> SelfCheck {
             reference,
             rev,
         } => release_or_head(ctx, me, url, reference.as_ref(), rev),
+        packages::CargoSource::Registry => newest_on_crates_io(ctx, me),
         _ => SelfCheck::Current,
+    }
+}
+
+fn newest_on_crates_io(ctx: &Ctx, me: &packages::CargoInstall) -> SelfCheck {
+    let spinner = ui::Spinner::start("asking crates.io for a newer heimr");
+    let (found, needs) = packages::cargo_latest_needs(ctx.sys, &me.name);
+    spinner.stop();
+    match found {
+        packages::Lookup::Found(latest) => {
+            let versions = registry_versions(me, latest, needs);
+            if versions.outdated {
+                SelfCheck::Newer(versions)
+            } else {
+                SelfCheck::Current
+            }
+        }
+        packages::Lookup::Missing => SelfCheck::Current,
+        packages::Lookup::Offline => unanswered("crates.io"),
     }
 }
 
@@ -1309,8 +1329,9 @@ pub fn self_update_commands(ctx: &Ctx) -> Vec<String> {
         {
             Vec::new()
         }
-        packages::CargoSource::Git { .. } => vec!["heimr upgrade heimr".into()],
-        packages::CargoSource::Registry => Vec::new(),
+        packages::CargoSource::Git { .. } | packages::CargoSource::Registry => {
+            vec!["heimr upgrade heimr".into()]
+        }
         packages::CargoSource::Path(dir) => vec![
             format!("git -C {} pull", crate::output::shell_quote(&dir)),
             format!(

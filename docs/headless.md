@@ -1,11 +1,23 @@
 # Macs without a display
 
-A Mac in a rack has no display, keyboard or mouse, and it should come back by
-itself after a power failure. `[headless]` describes that like any other area,
-in any layer:
+A Mac in a rack has no display and no keyboard. It has to stay awake so that you
+can reach it over the network, and it should start again by itself after a power
+failure.
+
+## Switch it on
+
+At the Mac or in an SSH session, run:
+
+```bash
+heimr headless on
+```
+
+heimr writes these settings into the section of this Mac, saves the previous
+values and asks for your password once, because macOS lets only administrators
+change them:
 
 ```toml
-[profile.build.headless]
+[machine.Mini.headless]
 sleep = 0
 disk_sleep = 0
 wake_on_network = true
@@ -16,72 +28,85 @@ bluetooth_assistant = false
 updates = "download"
 ```
 
-`heimr headless on` writes exactly these settings into this Mac's section,
-or with `--to` into another layer, saves the Mac's previous values next to the
-state file and applies the new settings. `heimr headless off` restores the
-saved values and takes the settings out of the layer again. A second `on`
-keeps the values from the first.
+`heimr headless off` brings the previous values back and removes the section.
+With `--to profile:build`, the settings go to every Mac with that profile. You
+can also write the section yourself and run `heimr apply headless`.
+[heimr.toml](config.md#macs-without-a-display) lists all keys.
 
-heimr reads all of it without administrator rights: `pmset -g custom` (the
-power adapter's settings), `launchctl print-disabled system` for Remote Login
-and Screen Sharing, and the files in `/Library/Preferences` for the Bluetooth
-assistant, Software Update and the login window. Writing needs root, so
-`heimr apply headless` runs in a terminal and asks once, and the agent and
-requests from other Macs never apply this area. A setting this Mac does not
-have, such as `restart_after_power_loss` on a MacBook, shows as unreadable
-and is left out. `remote_login = false` is never applied over SSH, because
-it would end the connection it runs in.
+A setting the Mac doesn't have, such as `restart_after_power_loss` on a MacBook,
+shows as `unreadable` and is left out. The agent and requests from other Macs
+never change this area.
 
-`auto_login` logs an account in automatically at startup, so LaunchAgents such
-as heimr's own agent run without anyone at the Mac. macOS allows this only
-while FileVault is off, and heimr leaves the setting out whenever `fdesetup`
-reports FileVault as on or gives no answer. Applying it runs `sysadminctl`,
-which asks for the account's password in a terminal.
+## Remote Login and Screen Sharing
 
-When FileVault and Remote Login are on, a Mac with Apple silicon running
-macOS 26 can be unlocked over SSH after a restart.
-`heimr fleet unlock --machines node-03` does that. It first checks whether the
-Mac answers at all and opens an unlock session only when it does not. That
-session logs in only with a password, which `ssh` itself asks for, so heimr
-never sees it. The host key you accept there goes into
-`~/.ssh/known_hosts.heimr-unlock`, separate from your usual `known_hosts`,
-and under the name of the machine rather than its address. When the `ssh`
-address in `heimr.toml` changes to a host with another key, `ssh` refuses the
-connection instead of asking for the password. heimr shows the address before
-`ssh` asks.
-Afterwards heimr waits for the Mac to come up and says whether anyone is
-logged in at the console.
+Switching Remote Login on needs Full Disk Access for your terminal. If it is
+missing, heimr says where to allow it. `remote_login = false` isn't applied over
+SSH, because it would cut the connection you are using.
 
-After the unlock the Mac sits at the login window, where no LaunchAgent runs.
-`heimr agent install --background` adds a LaunchDaemon that runs as this
-account, checks once a minute and, while nobody is logged in at the console,
-starts the agent when the interval has passed or a signed request is waiting.
-Without a login, heimr reads and applies only what needs no session:
-packages, files and requests for them, plan, doctor and upgrade. Preferences,
-apps, appearance, the menu bar, Terminal, the Dock and the wallpaper wait for
-the next login, and the report says so. As soon as someone logs in, the
-LaunchAgent takes over and the background agent stays idle. Installing it
-needs administrator rights once; `heimr agent uninstall` removes it again.
-`heimr fleet add --background` and `heimr remote setup --background` set it up
-together with remote control. Over SSH, without a console login, launchd loads
-the LaunchAgent only at the next login, and heimr notes this instead of
-failing.
+## Log in without a password
 
-`heimr fleet restart --machines node-03 --yes` restarts Macs one after the
-other over `ssh -t`. If FileVault is on and the Mac supports it, heimr uses
-`fdesetup authrestart`, which asks for the password once and lets the Mac come
-back without waiting for an unlock. Otherwise it uses `shutdown -r now`. heimr
-waits until the Mac has gone offline and is reachable again, and suggests
-`heimr fleet unlock` when it does not return in time.
+`auto_login = "admin"` logs that account in when the Mac starts, so the agent
+runs without anyone there. macOS allows this only while FileVault is off, and
+heimr leaves the setting out as long as FileVault is on. `heimr apply headless`
+asks for the password of the account in a terminal.
 
-`heimr fleet apply --ssh --sudo each --yes` goes through the Macs one by one
-in a terminal session, so each Mac's sudo asks for its password.
-`--sudo once --yes` asks once on this Mac instead, without showing what you
-type, and hands the password to every Mac on stdin; heimr on each Mac passes
-it to `sudo -S -v` and does not store it. That only helps when the account has
-the same password on all of them.
+## Unlock FileVault over SSH
 
-Turning Remote Login on through `systemsetup` needs Full Disk Access for the
-terminal, and when that is missing, heimr says where in System Settings to
-grant it. Screen Sharing is switched through `launchctl`, since macOS 12.1 no
-longer lets `kickstart` do it.
+With FileVault on, a restarted Mac waits for a password before it starts up. On
+a Mac with Apple silicon and macOS 26 or later, you can give it over SSH when
+Remote Login is on:
+
+```bash
+heimr fleet unlock --machines node-03
+```
+
+heimr first checks whether the Mac is running already. If it isn't, `ssh` asks
+for the password, and heimr never sees it. Then heimr waits until the Mac is up
+and says whether someone is logged in.
+
+The first time, `ssh` asks whether you trust the host. heimr shows the address
+before that and keeps the key in `~/.ssh/known_hosts.heimr-unlock`, separate
+from your other hosts. If the address later leads to a different Mac, `ssh`
+refuses the connection.
+
+## The agent without a login
+
+After unlocking, the Mac shows the login window, and the usual agent doesn't run
+there. A second one does:
+
+```bash
+heimr agent install --background
+```
+
+It needs administrator rights once. While nobody is logged in, it looks for
+requests every minute and runs at the usual interval. It can handle packages,
+dotfiles, `plan`, `doctor` and `upgrade`. Settings, the Dock, the appearance and
+everything else that belongs to a login wait until someone logs in, and the
+report says so. From then on the usual agent takes over.
+
+`heimr fleet add --background` sets this up together with [remote
+control](fleet.md), and `heimr agent uninstall` removes both agents.
+
+## Restart
+
+```bash
+heimr fleet restart --machines node-03 --yes
+```
+
+The Macs restart one after the other. With FileVault on, heimr asks for the
+password before the restart, so that the Mac comes back without waiting for it,
+as long as the Mac supports that. heimr waits until it can be reached again. If
+that takes too long, try `heimr fleet unlock`.
+
+## Change several Macs at once
+
+Settings in `[headless]` need the administrator password on every Mac:
+
+```bash
+heimr fleet apply --ssh --sudo each --yes
+```
+
+`each` asks for the password of each Mac in turn. `--sudo once` asks here and
+uses the same one everywhere, which works only if the account has the same
+password on all of them. heimr sends it through the SSH connection and doesn't
+store it.

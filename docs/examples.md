@@ -87,8 +87,8 @@ heimr waits for your answers. Accent color, highlight color and scroll bars
 appear in an app when it is opened the next time, and everywhere after you log
 in again.
 
-Stats keeps its settings in memory, so they are under `[apps.Stats]` and not
-under `[defaults]`. heimr quits the app, writes the values and opens it again.
+Stats keeps its settings in memory, so they are under `[apps.Stats]`. heimr
+writes the values and restarts the app right away.
 
 ## server
 
@@ -127,5 +127,5 @@ repository on your Git host as a deploy key with write access. `fleet add`
 prints it and waits.
 
 With `require_signed`, the nodes take only commits signed with a key they
-know. `fleet add` sets Git up to sign on Control. [Remote control](remote.md)
+know. `fleet add` sets Git up to sign on Control. [Remote control](fleet.md)
 explains the modes and the keys.

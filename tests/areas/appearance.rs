@@ -59,6 +59,28 @@ fn automatic_dark_mode_switched_off_matches_false() {
 }
 
 #[test]
+fn automatic_dark_mode_written_as_a_number_counts_as_a_switch() {
+    let config = "[machine.Air]\n\n[appearance]\nauto_switch = true\n";
+    let status_with = |value: Value| {
+        let sys = setup_as("Air", config);
+        let key = "AppleInterfaceStyleSwitchesAutomatically";
+        sys.set_plist("defaults export NSGlobalDomain -", &dict(&[(key, value)]));
+        let (ctx, mut state) = load(&sys);
+        let rows = commands::collect(&ctx, &state, Some("appearance"), None).unwrap();
+        let status = row_status(&rows, "appearance/auto_switch");
+        commands::capture(&ctx, &mut state, Some("appearance"), None, true).unwrap();
+        (status, text(&sys))
+    };
+    let (status, after) = status_with(Value::Integer(1.into()));
+    assert_eq!((status, after.as_str()), (Status::InSync, config));
+    let (status, after) = status_with(Value::Integer(0.into()));
+    assert_eq!(status, Status::New);
+    assert!(after.contains("auto_switch = false"), "{after}");
+    let (_, after) = status_with(s("sometimes"));
+    assert_eq!(after, config);
+}
+
+#[test]
 fn appearance_friendly_keys() {
     use heimr::areas::appearance::{to_friendly, to_plist};
     use heimr::model::Val;

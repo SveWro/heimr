@@ -10,6 +10,7 @@ use std::sync::Mutex;
 type FileMap = BTreeMap<PathBuf, (PathBuf, Vec<u8>, Option<u32>)>;
 type DirLinks = BTreeMap<PathBuf, (PathBuf, PathBuf)>;
 type FileChanges = HashMap<String, Vec<(PathBuf, Vec<u8>)>>;
+type Program = Box<dyn Fn(&[&str]) -> Output + Send>;
 type Environments = Vec<(String, Vec<(String, String)>)>;
 
 pub struct FakeSystem {
@@ -30,16 +31,21 @@ pub struct FakeSystem {
     removed_log: Mutex<Vec<(PathBuf, Vec<u8>)>>,
     symlinks: Mutex<HashSet<PathBuf>>,
     dir_links: Mutex<DirLinks>,
+    odd: Mutex<HashSet<PathBuf>>,
     links: Mutex<HashMap<PathBuf, PathBuf>>,
     attributes: Mutex<HashMap<PathBuf, (u32, u32)>>,
     hanging: Mutex<HashSet<String>>,
+    slow: Mutex<HashMap<String, u64>>,
     failing: Mutex<HashSet<String>>,
     missing: Mutex<HashSet<String>>,
+    missing_after: Mutex<HashMap<String, String>>,
     held_locks: Mutex<HashSet<PathBuf>>,
     answers: Mutex<VecDeque<String>>,
     questions: Mutex<Vec<String>>,
+    piped: Mutex<Option<Vec<u8>>>,
     rows: Mutex<Vec<String>>,
     variables: Mutex<HashMap<String, String>>,
+    programs: Mutex<HashMap<String, Program>>,
     pub home_dir: PathBuf,
     pub name: String,
 }
@@ -57,7 +63,8 @@ fn fold(path: &Path) -> PathBuf {
     path.components()
         .map(|c| match c {
             Component::Normal(n) => {
-                OsString::from(n.to_string_lossy().to_uppercase().to_lowercase())
+                let folded = n.to_string_lossy().to_uppercase().to_lowercase();
+                OsString::from(crate::unicode::composed(&folded))
             }
             other => other.as_os_str().to_os_string(),
         })
@@ -84,16 +91,21 @@ impl FakeSystem {
             removed_log: Mutex::new(Vec::new()),
             symlinks: Mutex::new(HashSet::new()),
             dir_links: Mutex::new(BTreeMap::new()),
+            odd: Mutex::new(HashSet::new()),
             links: Mutex::new(HashMap::new()),
             attributes: Mutex::new(HashMap::new()),
             hanging: Mutex::new(HashSet::new()),
+            slow: Mutex::new(HashMap::new()),
             failing: Mutex::new(HashSet::new()),
             missing: Mutex::new(HashSet::new()),
+            missing_after: Mutex::new(HashMap::new()),
             held_locks: Mutex::new(HashSet::new()),
             answers: Mutex::new(VecDeque::new()),
             questions: Mutex::new(Vec::new()),
+            piped: Mutex::new(None),
             rows: Mutex::new(Vec::new()),
             variables: Mutex::new(HashMap::new()),
+            programs: Mutex::new(HashMap::new()),
             home_dir: PathBuf::from("/Users/test"),
             name: name.to_string(),
         };
@@ -102,11 +114,16 @@ impl FakeSystem {
             Vec::new(),
             Some(0o755),
         );
+        fake.set_output("brew list --formula", 0, "");
         fake
     }
 
     pub fn set_answers(&self, answers: &[&str]) {
         *self.answers.lock().unwrap() = answers.iter().map(|a| a.to_string()).collect();
+    }
+
+    pub fn set_input(&self, data: &[u8]) {
+        *self.piped.lock().unwrap() = Some(data.to_vec());
     }
 
     pub fn questions(&self) -> Vec<String> {
@@ -122,6 +139,11 @@ impl FakeSystem {
             .lock()
             .unwrap()
             .insert(name.to_string(), value.to_string());
+    }
+
+    pub fn set_program(&self, cmd: &str, act: impl Fn(&[&str]) -> Output + Send + 'static) {
+        let mut programs = self.programs.lock().unwrap();
+        programs.insert(cmd.to_string(), Box::new(act));
     }
 
     fn next_answer(&self, question: String) -> Option<String> {
@@ -205,6 +227,9 @@ impl FakeSystem {
     }
 
     fn fire(&self, k: &str) {
+        if let Some(cmd) = self.missing_after.lock().unwrap().remove(k) {
+            self.without_tool(&cmd);
+        }
         let after = self.files_after.lock().unwrap().remove(k);
         for (path, data) in after.unwrap_or_default() {
             self.put(&self.spot(&path), data, None);
@@ -238,17 +263,17 @@ impl FakeSystem {
     }
 
     pub fn set_outputs_in_order(&self, cmdline: &str, outputs: &[(i32, Vec<u8>)]) {
-        self.sequences.lock().unwrap().insert(
-            cmdline.to_string(),
-            outputs
-                .iter()
-                .map(|(code, stdout)| Output {
-                    code: *code,
-                    stdout: stdout.clone(),
-                    stderr: String::new(),
-                })
-                .collect(),
-        );
+        let outputs = outputs.iter().map(|(code, stdout)| Output {
+            code: *code,
+            stdout: stdout.clone(),
+            stderr: String::new(),
+        });
+        self.set_full_outputs_in_order(cmdline, outputs.collect());
+    }
+
+    pub fn set_full_outputs_in_order(&self, cmdline: &str, outputs: Vec<Output>) {
+        let mut all = self.sequences.lock().unwrap();
+        all.insert(cmdline.to_string(), outputs.into());
     }
 
     pub fn set_output_sequence(&self, cmdline: &str, codes: &[i32]) {
@@ -291,6 +316,12 @@ impl FakeSystem {
         let at = self.spot(path);
         self.put(&at, data.to_vec(), None);
         self.symlinks.lock().unwrap().insert(fold(&at));
+    }
+
+    pub fn add_socket(&self, path: &Path) {
+        let at = self.spot(path);
+        self.put(&at, Vec::new(), None);
+        self.odd.lock().unwrap().insert(fold(&at));
     }
 
     pub fn add_dir_link(&self, path: &Path, target: &Path) {
@@ -379,6 +410,16 @@ impl FakeSystem {
         files.insert(fold(at), (name, data, mode));
     }
 
+    fn change_mode(&self, mode: &str, path: &Path) -> bool {
+        let at = fold(&self.real(path));
+        let mut files = self.files.lock().unwrap();
+        let (Ok(mode), Some(file)) = (u32::from_str_radix(mode, 8), files.get_mut(&at)) else {
+            return false;
+        };
+        file.2 = Some(mode);
+        true
+    }
+
     fn holds(&self, key: &Path) -> bool {
         let files = self.files.lock().unwrap();
         let dirs = self.dirs.lock().unwrap();
@@ -397,6 +438,13 @@ impl FakeSystem {
         self.hanging.lock().unwrap().insert(cmdline.to_string());
     }
 
+    pub fn set_slow(&self, cmdline: &str, millis: u64) {
+        self.slow
+            .lock()
+            .unwrap()
+            .insert(cmdline.to_string(), millis);
+    }
+
     pub fn fail_once(&self, cmdline: &str) {
         self.failing.lock().unwrap().insert(cmdline.to_string());
     }
@@ -405,12 +453,33 @@ impl FakeSystem {
         self.missing.lock().unwrap().insert(cmd.to_string());
     }
 
+    pub fn without_tool_after(&self, trigger: &str, cmd: &str) {
+        let mut later = self.missing_after.lock().unwrap();
+        later.insert(trigger.to_string(), cmd.to_string());
+    }
+
     pub fn add_tool(&self, cmd: &str) {
         self.missing.lock().unwrap().remove(cmd);
     }
 
+    fn never_mentioned(&self, cmd: &str) -> bool {
+        let start = format!("{cmd} ");
+        let names = |k: &String| k.starts_with(&start);
+        !self.outputs.lock().unwrap().keys().any(names)
+            && !self.hanging.lock().unwrap().iter().any(names)
+            && !self.failing.lock().unwrap().iter().any(names)
+            && !self.programs.lock().unwrap().contains_key(cmd)
+            && !self
+                .prefixes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(p, _)| p.starts_with(cmd))
+    }
+
     fn absent(&self, cmd: &str) -> Result<()> {
-        if self.missing.lock().unwrap().contains(cmd) {
+        let unknown_tool = OPTIONAL_TOOLS.contains(&cmd) && self.never_mentioned(cmd);
+        if unknown_tool || self.missing.lock().unwrap().contains(cmd) {
             return Err(
                 anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::NotFound))
                     .context(format!("cannot run {cmd}")),
@@ -589,13 +658,14 @@ impl FakeSystem {
         let Some(data) = self.file(Path::new(file)) else {
             return false;
         };
+        let mut imported = plistutil::parse_dict(&data);
         if domain == "com.apple.dock" {
-            let mut d = plistutil::parse_dict(&data);
-            label_file_tiles(&mut d);
-            self.set_plist(export_key, &Value::Dictionary(d));
-        } else {
-            self.set_output(export_key, 0, data);
+            label_file_tiles(&mut imported);
+            decompose_urls(&mut imported);
         }
+        let mut all = self.export_dict(export_key);
+        all.extend(imported);
+        self.set_plist(export_key, &Value::Dictionary(all));
         true
     }
 
@@ -629,6 +699,34 @@ impl FakeSystem {
         self.dir_links.lock().unwrap().retain(|p, _| kept(p));
         self.symlinks.lock().unwrap().retain(kept);
         quiet_ok()
+    }
+}
+
+const OPTIONAL_TOOLS: [&str; 7] = [
+    "npm",
+    "uv",
+    "go",
+    "code",
+    "codium",
+    "cursor",
+    "code-insiders",
+];
+
+fn unscripted(k: &str) -> Output {
+    if k == "brew services list --json" {
+        return Output {
+            stdout: b"[]".to_vec(),
+            ..quiet_ok()
+        };
+    }
+    Output {
+        code: 1,
+        stdout: Vec::new(),
+        stderr: if k == "brew trust" || k.starts_with("brew trust ") {
+            "Error: Unknown command: brew trust".into()
+        } else {
+            format!("fake: no output scripted for `{k}`")
+        },
     }
 }
 
@@ -669,6 +767,27 @@ fn written_value(rest: &[&str]) -> Option<Value> {
     }
 }
 
+fn decompose_urls(d: &mut plist::Dictionary) {
+    use crate::areas::dock::{percent_decode, percent_encode};
+    for k in ["persistent-apps", "persistent-others"] {
+        let tiles = d.get_mut(k).and_then(Value::as_array_mut);
+        for url in tiles.into_iter().flatten().filter_map(|t| {
+            t.as_dictionary_mut()?
+                .get_mut("tile-data")?
+                .as_dictionary_mut()?
+                .get_mut("file-data")?
+                .as_dictionary_mut()?
+                .get_mut("_CFURLString")
+        }) {
+            let text = percent_decode(url.as_string().unwrap_or_default());
+            if let Some(path) = text.strip_prefix("file://").filter(|p| !p.is_ascii()) {
+                let path = crate::unicode::decomposed(path);
+                *url = Value::String(format!("file://{}", percent_encode(&path)));
+            }
+        }
+    }
+}
+
 fn label_file_tiles(d: &mut plist::Dictionary) {
     for k in ["persistent-apps", "persistent-others"] {
         let Some(Value::Array(tiles)) = d.get_mut(k) else {
@@ -698,8 +817,15 @@ impl System for FakeSystem {
         self.calls.lock().unwrap().push(k.clone());
         self.fire(&k);
         self.absent(cmd)?;
+        let slow = self.slow.lock().unwrap().get(&k).copied();
+        if let Some(millis) = slow {
+            std::thread::sleep(std::time::Duration::from_millis(millis));
+        }
         if self.failing.lock().unwrap().remove(&k) {
             anyhow::bail!("{k} could not be started");
+        }
+        if let Some(act) = self.programs.lock().unwrap().get(cmd) {
+            return Ok(act(args));
         }
         let scripted_failure = self
             .outputs
@@ -715,6 +841,11 @@ impl System for FakeSystem {
                 return Ok(o);
             }
         }
+        if let ("chmod", [mode, path]) = (cmd, args) {
+            if self.change_mode(mode, Path::new(path)) {
+                return Ok(quiet_ok());
+            }
+        }
         if cmd == "/usr/bin/trash" {
             return Ok(self.fake_trash(&k, args));
         }
@@ -723,7 +854,7 @@ impl System for FakeSystem {
                 self.outputs
                     .lock()
                     .unwrap()
-                    .remove(&format!("pgrep -x {p}"));
+                    .remove(&format!("pgrep -x {}", crate::commands::process_pattern(p)));
             }
             return Ok(quiet_ok());
         }
@@ -733,14 +864,14 @@ impl System for FakeSystem {
             }
             return Ok(quiet_ok());
         }
-        Ok(self.scripted(&k).unwrap_or(Output {
-            code: 1,
-            stdout: Vec::new(),
-            stderr: match (cmd, args.first()) {
-                ("brew", Some(&"trust")) => "Error: Unknown command: brew trust".into(),
-                _ => format!("fake: no output scripted for `{k}`"),
-            },
-        }))
+        if let Some(o) = self.scripted(&k) {
+            return Ok(o);
+        }
+        if let (crate::runner::SUDO, ["-n", "/bin/rm", path]) = (cmd, args) {
+            self.remove(Path::new(path))?;
+            return Ok(quiet_ok());
+        }
+        Ok(unscripted(&k))
     }
 
     fn run_timeout(&self, cmd: &str, args: &[&str], secs: u64) -> Result<Output> {
@@ -799,6 +930,18 @@ impl System for FakeSystem {
         self.run(cmd, args)
     }
 
+    fn run_input_timeout(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        input: &[u8],
+        secs: u64,
+    ) -> Result<Output> {
+        let out = self.run_input(cmd, args, input)?;
+        self.hung(cmd, args, secs)?;
+        Ok(out)
+    }
+
     fn run_input_env(
         &self,
         cmd: &str,
@@ -814,6 +957,10 @@ impl System for FakeSystem {
         self.variables.lock().unwrap().get(name).cloned()
     }
 
+    fn set_env(&self, name: &str, value: &str) {
+        self.set_variable(name, value);
+    }
+
     fn person(&self, _interactive: bool) -> bool {
         !self.answers.lock().unwrap().is_empty()
     }
@@ -822,7 +969,15 @@ impl System for FakeSystem {
         Ok(self.next_answer(question.to_string()))
     }
 
+    fn input(&self, most: usize) -> Result<Vec<u8>> {
+        let piped = self.piped.lock().unwrap().clone();
+        let mut bytes = piped.ok_or_else(|| crate::ui::wrong_use("nothing is piped into heimr"))?;
+        bytes.truncate(most);
+        Ok(bytes)
+    }
+
     fn ask(&self, question: &str, default: &str) -> Result<Option<String>> {
+        self.fire(question);
         Ok(self.next_answer(question.to_string()).map(|a| {
             if a.is_empty() {
                 default.to_string()
@@ -858,20 +1013,22 @@ impl System for FakeSystem {
     }
 
     fn run_inherit(&self, cmd: &str, args: &[&str]) -> Result<i32> {
+        Ok(self.run_heard(cmd, args, &[])?.0)
+    }
+
+    fn run_heard(&self, cmd: &str, args: &[&str], words: &[&str]) -> Result<(i32, Option<usize>)> {
         let k = key(cmd, args);
         self.calls.lock().unwrap().push(k.clone());
         self.fire(&k);
         self.absent(cmd)?;
-        if let Some(o) = self.next_in_sequence(&k) {
-            return Ok(o.code);
-        }
-        Ok(self
-            .outputs
-            .lock()
-            .unwrap()
-            .get(&k)
-            .map(|o| o.code)
-            .unwrap_or(1))
+        let set = || self.outputs.lock().unwrap().get(&k).cloned();
+        let out = self.next_in_sequence(&k).or_else(set);
+        let Some(out) = out else {
+            return Ok((1, None));
+        };
+        let said = [out.stdout_str(), out.stderr.clone()];
+        let hears = |word: &&str| said.iter().any(|s| s.contains(*word));
+        Ok((out.code, words.iter().position(hears)))
     }
 
     fn read(&self, path: &Path) -> Result<Option<Vec<u8>>> {
@@ -899,6 +1056,10 @@ impl System for FakeSystem {
             .lock()
             .unwrap()
             .push(format!("write {}", path.display()));
+        let failing = format!("write {}", path.display());
+        if self.failing.lock().unwrap().remove(&failing) {
+            anyhow::bail!("cannot write {}", path.display());
+        }
         let at = self.spot(path);
         if self.linked(&fold(&at)) {
             anyhow::bail!(
@@ -928,6 +1089,10 @@ impl System for FakeSystem {
             .lock()
             .unwrap()
             .push(format!("remove {}", path.display()));
+        let failing = format!("remove {}", path.display());
+        if self.failing.lock().unwrap().remove(&failing) {
+            anyhow::bail!("cannot remove {}", path.display());
+        }
         let key = fold(&self.spot(path));
         if self.dir_links.lock().unwrap().remove(&key).is_some() {
             return Ok(true);
@@ -1016,11 +1181,19 @@ impl System for FakeSystem {
         self.attributes.lock().unwrap().get(&key).map(|a| a.1)
     }
 
+    fn size_of(&self, path: &Path) -> Option<u64> {
+        self.file(path).map(|data| data.len() as u64)
+    }
+
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("rename {} {}", from.display(), to.display()));
+        let failing = format!("rename {} {}", from.display(), to.display());
+        if self.failing.lock().unwrap().remove(&failing) {
+            anyhow::bail!("cannot rename {}", from.display());
+        }
         let from = self.spot(from);
         let to = self.named(to);
         let key = fold(&from);
@@ -1075,6 +1248,39 @@ impl System for FakeSystem {
 
     fn is_symlink(&self, path: &Path) -> bool {
         self.linked(&fold(&self.spot(path)))
+    }
+
+    fn is_odd(&self, path: &Path) -> bool {
+        self.odd.lock().unwrap().contains(&fold(&self.real(path)))
+    }
+
+    fn read_link(&self, path: &Path) -> Option<PathBuf> {
+        let key = fold(&self.spot(path));
+        let links = self.dir_links.lock().unwrap();
+        links.get(&key).map(|(_, to)| to.clone())
+    }
+
+    fn over_link(&self, path: &Path, data: &[u8], mode: Option<u32>) -> Result<()> {
+        let call = format!("over {}", path.display());
+        self.calls.lock().unwrap().push(call.clone());
+        let at = self.spot(path);
+        let key = fold(&at);
+        if self.failing.lock().unwrap().remove(&call) || !self.linked(&key) {
+            anyhow::bail!("cannot put a file in place of the link {}", path.display());
+        }
+        self.dir_links.lock().unwrap().remove(&key);
+        self.symlinks.lock().unwrap().remove(&key);
+        self.put(&at, data.to_vec(), mode);
+        Ok(())
+    }
+
+    fn link(&self, path: &Path, leads: &Path) -> Result<()> {
+        let call = format!("link {} {}", path.display(), leads.display());
+        self.calls.lock().unwrap().push(call);
+        let at = self.spot(path);
+        self.files.lock().unwrap().remove(&fold(&at));
+        self.add_dir_link(path, leads);
+        Ok(())
     }
 
     fn is_dir(&self, path: &Path) -> bool {

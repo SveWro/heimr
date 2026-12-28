@@ -1,7 +1,14 @@
-use crate::tomlutil;
+use crate::areas::packages::PackageKind;
+use crate::base::Shared;
+use crate::clashes::{self, Clash, Place};
+use crate::config::{plain_name, same_listed};
+use crate::tomlutil::{self, Layer};
 use anyhow::{Context, Result};
-use std::collections::{HashMap, HashSet};
-use toml_edit::{Array, DocumentMut, Item, Key, Table, TableLike, Value};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use toml_edit::{Array, DocumentMut, InlineTable, Item, Key, Table, TableLike, Value};
+
+const SHOWN: usize = 60;
+const LEAD: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Prefer {
@@ -17,10 +24,46 @@ pub struct Conflict {
     pub theirs: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Merged {
     pub text: String,
     pub conflicts: Vec<Conflict>,
+    pub reasons: Vec<String>,
+    pub taken_out: Vec<String>,
+    settled: Vec<Conflict>,
+}
+
+impl Merged {
+    pub(crate) fn whole(text: &str) -> Merged {
+        Merged {
+            text: text.to_string(),
+            ..Merged::default()
+        }
+    }
+
+    fn with_what_a_choice_takes(mut self, sides: [&str; 3], shared: &Shared) -> Result<Merged> {
+        if self.conflicts.is_empty() {
+            return Ok(self);
+        }
+        for prefer in [Prefer::Ours, Prefer::Theirs] {
+            let chosen = merge3_beside(sides, prefer, shared)?;
+            add_new(&mut self.conflicts, chosen.settled);
+            for reason in chosen.reasons {
+                if !self.reasons.contains(&reason) {
+                    self.reasons.push(reason);
+                }
+            }
+        }
+        Ok(self)
+    }
+}
+
+fn add_new(conflicts: &mut Vec<Conflict>, more: Vec<Conflict>) {
+    for conflict in more {
+        if !conflicts.iter().any(|c| c.path == conflict.path) {
+            conflicts.push(conflict);
+        }
+    }
 }
 
 pub fn canon_value(v: &Value) -> String {
@@ -66,22 +109,63 @@ fn empty_list(item: Option<&Item>) -> bool {
     matches!(item, Some(Item::Value(Value::Array(a))) if a.is_empty())
 }
 
-fn show_value(v: &Value) -> String {
+fn whole_text(v: &Value) -> String {
     let mut v = v.clone();
     v.decor_mut().clear();
-    let text = v.to_string().trim().to_string();
-    if text.chars().count() > 60 {
-        format!("{}…", text.chars().take(59).collect::<String>())
+    let text = v.to_string();
+    let parsed: Option<toml::Table> = format!("v = {text}").parse().ok();
+    let shown = parsed
+        .as_ref()
+        .and_then(|t| t.get("v"))
+        .filter(|v| crate::plistutil::holds_data(v))
+        .map_or(text, crate::plistutil::shown_toml);
+    crate::agent::without_secrets(shown.trim())
+}
+
+fn cut_from(text: &str, start: usize) -> String {
+    let rest: String = text.chars().skip(start).collect();
+    let before = if start > 0 { "…" } else { "" };
+    if rest.chars().count() > SHOWN {
+        format!(
+            "{before}{}…",
+            rest.chars().take(SHOWN - 1).collect::<String>()
+        )
     } else {
-        text
+        format!("{before}{rest}")
+    }
+}
+
+fn show_value(v: &Value) -> String {
+    cut_from(&whole_text(v), 0)
+}
+
+fn show_both(ours: &Value, theirs: &Value) -> (String, String) {
+    let (o, t) = (whole_text(ours), whole_text(theirs));
+    let same = o.chars().zip(t.chars()).take_while(|(a, b)| a == b).count();
+    let start = if o != t && cut_from(&o, 0) == cut_from(&t, 0) {
+        same.saturating_sub(LEAD)
+    } else {
+        0
+    };
+    let (shown, mut other) = (cut_from(&o, start), cut_from(&t, start));
+    if let Some(n) = crate::agent::login_note(&ours.to_string(), &theirs.to_string()) {
+        other.push_str(&format!("; {n}"));
+    }
+    (shown, other)
+}
+
+fn plain_value(item: &Item) -> Option<Value> {
+    match item {
+        Item::Value(v) => Some(v.clone()),
+        Item::Table(_) if crate::values::holds_data(item) => item.clone().into_value().ok(),
+        _ => None,
     }
 }
 
 fn show(item: Option<&Item>) -> String {
     match item {
         None | Some(Item::None) => "nothing".into(),
-        Some(Item::Value(v)) => show_value(v),
-        Some(Item::Table(_)) | Some(Item::ArrayOfTables(_)) => "a table".into(),
+        Some(item) => plain_value(item).map_or_else(|| "a table".into(), |v| show_value(&v)),
     }
 }
 
@@ -363,13 +447,51 @@ fn preference(rel: &[String]) -> bool {
 fn unit(rel: &[String]) -> bool {
     match rel.first().map(String::as_str) {
         Some("apps") => rel.len() == 2,
-        Some("tap") => rel.len() == 1,
+        Some("tap") | Some("wallpaper") => rel.len() == 1,
         _ => false,
     }
 }
 
 fn dock_list(rel: &[String]) -> bool {
     rel.len() == 2 && rel[0] == "dock" && (rel[1] == "left" || rel[1] == "right")
+}
+
+fn cancels(rel: &[String]) -> bool {
+    match rel.first().map(String::as_str) {
+        Some("defaults_reset" | "defaults_host_reset" | "packages" | "services" | "menubar") => {
+            rel.len() == 2
+        }
+        Some("files") => {
+            rel.len() == 2 && ["early", "secrets", "not_secret"].contains(&rel[1].as_str())
+        }
+        _ => false,
+    }
+}
+
+fn listed_kind(rel: &[String]) -> Option<PackageKind> {
+    match rel {
+        [group, list] if group == "packages" && list == "ignore" => Some(PackageKind::Formula),
+        [group, list] if group == "services" && list == "brew" => Some(PackageKind::Formula),
+        [group, list] if group == "packages" => {
+            PackageKind::ALL.into_iter().find(|k| k.list_key() == list)
+        }
+        _ => None,
+    }
+}
+
+fn cancels_entry(kind: Option<PackageKind>, off: &Value, entry: &Value) -> bool {
+    let (off, listed) = (identity(off), identity(entry));
+    let Some(name) = off.strip_prefix('-') else {
+        return false;
+    };
+    let id = entry.as_inline_table().and_then(|t| t.get("id"));
+    let by_id = kind == Some(PackageKind::Mas)
+        && id.is_some_and(|id| canon_value(id) == format!("i{name}"));
+    by_id
+        || match kind {
+            Some(kind) => same_listed(kind, &plain_name(&listed), &plain_name(name)),
+            None => listed == name,
+        }
 }
 
 fn anchor(at: usize, matched: &HashMap<usize, usize>) -> Option<usize> {
@@ -442,8 +564,11 @@ fn ordered_like(base: &Side, keep: &Side, other: &Side, repeats: bool) -> Vec<Va
             .is_some_and(|i| base.vals.get(i) == keep.vals.get(k));
         let gone_there = untouched && !other.ids.contains(id);
         if !gone_there {
+            let changed_there = only_index(other, id)
+                .filter(|_| untouched && !(repeats && repeatable(id)))
+                .and_then(|i| other.elems.get(i));
             ids.push(id.clone());
-            values.push(elem.clone());
+            values.push(changed_there.unwrap_or(elem).clone());
         }
     }
     let count = |list: &[String], id: &String| list.iter().filter(|x| *x == id).count();
@@ -560,12 +685,31 @@ fn only_index(s: &Side, id: &str) -> Option<usize> {
     }
 }
 
+fn merge_remark(b: Option<&str>, o: Option<&str>, t: Option<&str>) -> Option<String> {
+    let kept = match (o, t) {
+        (Some(o), Some(t)) if o != t && Some(o) != b && Some(t) != b => {
+            if o.contains(t) {
+                o.to_string()
+            } else if t.contains(o) {
+                t.to_string()
+            } else {
+                format!("{o} {t}")
+            }
+        }
+        (None, Some(t)) if Some(t) != b => t.to_string(),
+        (Some(o), None) if Some(o) != b => o.to_string(),
+        _ if o != b => return o.map(String::from),
+        _ => return t.map(String::from),
+    };
+    Some(kept)
+}
+
 fn merge_element_comments(b: Option<&Value>, o: &Value, t: &Value, v: &mut Value) {
     let (b_own, b_eol) = b.map(tomlutil::element_comments).unwrap_or_default();
     let (o_own, o_eol) = tomlutil::element_comments(o);
     let (t_own, t_eol) = tomlutil::element_comments(t);
     let own = merge_lines(&b_own, &o_own, &t_own);
-    let eol = if o_eol != b_eol { o_eol } else { t_eol };
+    let eol = merge_remark(b_eol.as_deref(), o_eol.as_deref(), t_eol.as_deref());
     let (now_own, now_eol) = tomlutil::element_comments(v);
     if now_own != own || now_eol != eol {
         tomlutil::set_comments(v, &own, eol);
@@ -643,11 +787,7 @@ fn same_order(o: &Side, t: &Side) -> bool {
 }
 
 fn frame(b: &Side, o: &Side, t: &Side) -> (Option<String>, Vec<String>) {
-    let top = if o.top == b.top && t.top != b.top {
-        t.top.clone()
-    } else {
-        o.top.clone()
-    };
+    let top = merge_remark(b.top.as_deref(), o.top.as_deref(), t.top.as_deref());
     (top, merge_lines(&b.tail, &o.tail, &t.tail))
 }
 
@@ -690,6 +830,13 @@ impl<'a> ListMerge<'a> {
             again: Vec::new(),
             local: Vec::new(),
         }
+    }
+
+    fn moved(&self) -> [bool; 2] {
+        [
+            !moved_ids(&self.b, &self.o, &self.bo).is_empty(),
+            !moved_ids(&self.b, &self.t, &self.bt).is_empty(),
+        ]
     }
 
     fn reordered_against_changes(&self) -> bool {
@@ -758,7 +905,7 @@ impl<'a> ListMerge<'a> {
             Prefer::Theirs => {}
             Prefer::Neither => {
                 let (id, ours) = (self.o.ids[j].clone(), show_value(&self.o.elems[j]));
-                self.clash(&id, ours, "removed".into());
+                self.clash(&id, ours, REMOVED.into());
             }
         }
     }
@@ -776,8 +923,7 @@ impl<'a> ListMerge<'a> {
                 Prefer::Theirs => Pick::Theirs(k),
                 Prefer::Neither => {
                     let id = self.o.ids[j].clone();
-                    let (ours, theirs) =
-                        (show_value(&self.o.elems[j]), show_value(&self.t.elems[k]));
+                    let (ours, theirs) = show_both(&self.o.elems[j], &self.t.elems[k]);
                     self.clash(&id, ours, theirs);
                     Pick::Ours(j)
                 }
@@ -803,8 +949,7 @@ impl<'a> ListMerge<'a> {
                     Prefer::Theirs => pick = Pick::Theirs(k),
                     Prefer::Neither => {
                         let id = self.o.ids[j].clone();
-                        let (ours, theirs) =
-                            (show_value(&self.o.elems[j]), show_value(&self.t.elems[k]));
+                        let (ours, theirs) = show_both(&self.o.elems[j], &self.t.elems[k]);
                         self.clash(&id, ours, theirs);
                     }
                 }
@@ -834,7 +979,7 @@ impl<'a> ListMerge<'a> {
                 Prefer::Theirs => self.again.push(k),
                 Prefer::Neither => {
                     let (id, theirs) = (self.t.ids[k].clone(), show_value(&self.t.elems[k]));
-                    self.clash(&id, "removed".into(), theirs);
+                    self.clash(&id, REMOVED.into(), theirs);
                 }
             }
         }
@@ -898,6 +1043,10 @@ impl<'a> ListMerge<'a> {
 
 fn is_table(item: Option<&Item>) -> bool {
     item.map(Item::is_table_like).unwrap_or(false)
+}
+
+fn has_header(item: &Item) -> bool {
+    item.is_table() || item.is_array_of_tables()
 }
 
 fn fresh(item: &Item) -> Item {
@@ -980,6 +1129,9 @@ fn merge_key_prefix(
     k: &str,
     before: Option<String>,
 ) {
+    if ours.get(k).is_some_and(has_header) {
+        return;
+    }
     let fresh_key = base.map(|b| !b.contains_key(k)).unwrap_or(true);
     let bp = key_prefix(base, k).or_else(|| fresh_key.then(String::new));
     let op = before.or_else(|| key_prefix(Some(&*ours), k));
@@ -1006,12 +1158,36 @@ fn table_suffix(t: Option<&dyn TableLike>, k: &str) -> Option<String> {
     })
 }
 
-fn follow_format(
-    base: Option<&dyn TableLike>,
-    ours: &mut dyn TableLike,
-    theirs: &dyn TableLike,
-    k: &str,
-) {
+fn remark(t: Option<&dyn TableLike>, k: &str) -> Option<String> {
+    t.and_then(|t| t.get(k))
+        .and_then(Item::as_value)
+        .and_then(|v| v.decor().suffix())
+        .and_then(|s| s.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with('#'))
+}
+
+fn keep_both_remarks(at: KeyAt, before: Option<&str>, ours: &mut dyn TableLike) {
+    let (b, t) = (remark(at.base, at.key), remark(Some(at.theirs), at.key));
+    let Some(want) = merge_remark(b.as_deref(), before, t.as_deref()) else {
+        return;
+    };
+    if remark(Some(&*ours), at.key).as_ref() == Some(&want) {
+        return;
+    }
+    if let Some(v) = ours.get_mut(at.key).and_then(Item::as_value_mut) {
+        v.decor_mut().set_suffix(format!(" {want}"));
+    }
+}
+
+fn follow_format(ours: &mut dyn TableLike, at: KeyAt) {
+    let KeyAt {
+        base,
+        theirs,
+        key: k,
+        ..
+    } = at;
+    let remarked = remark(Some(&*ours), k);
     let fresh_key = base.map(|b| !b.contains_key(k)).unwrap_or(true);
     merge_key_prefix(base, ours, theirs, k, None);
     let bv = value_decor(base, k);
@@ -1034,6 +1210,7 @@ fn follow_format(
             *dst.decor_mut() = src;
         }
     }
+    keep_both_remarks(at, remarked.as_deref(), ours);
     let bt = table_decor(base, k).or_else(|| fresh_key.then(String::new));
     let ot = table_decor(Some(&*ours), k);
     let tt = table_decor(Some(theirs), k);
@@ -1055,15 +1232,32 @@ fn follow_format(
             *dst.decor_mut() = src;
         }
     }
+    follow_table_suffix(ours, at);
+}
+
+fn follow_table_suffix(ours: &mut dyn TableLike, at: KeyAt) {
+    let KeyAt {
+        base,
+        theirs,
+        key: k,
+        ..
+    } = at;
+    let fresh_key = base.map(|b| !b.contains_key(k)).unwrap_or(true);
     let bs = table_suffix(base, k).or_else(|| fresh_key.then(String::new));
     let os = table_suffix(Some(&*ours), k);
     let ts = table_suffix(Some(theirs), k);
     if let (Some(o), Some(t)) = (&os, &ts) {
-        let ours_plain = o != t && os != bs && ts != bs && o.trim().is_empty();
-        if (os == bs && ts != bs) || ours_plain {
-            if let Some(dst) = ours.get_mut(k).and_then(Item::as_table_mut) {
-                dst.decor_mut().set_suffix(t.clone());
-            }
+        let both = o != t && os != bs && ts != bs;
+        let want = if (os == bs && ts != bs) || (both && o.trim().is_empty()) {
+            t.clone()
+        } else if both && !t.trim().is_empty() {
+            let joined = merge_remark(None, Some(o.trim()), Some(t.trim()));
+            format!(" {}", joined.unwrap_or_default())
+        } else {
+            return;
+        };
+        if let Some(dst) = ours.get_mut(k).and_then(Item::as_table_mut) {
+            dst.decor_mut().set_suffix(want);
         }
     }
 }
@@ -1085,8 +1279,12 @@ fn replace_with(ours: &mut dyn TableLike, theirs: &dyn TableLike, k: &str, keep_
     if let (true, Some(d), Some(v)) = (keep_decor, old, item.as_value_mut()) {
         *v.decor_mut() = d;
     }
+    let header = has_header(&item) || ours.get(k).is_some_and(has_header);
     if let Some(slot) = ours.get_mut(k) {
         *slot = item;
+    }
+    if header {
+        take_key_prefix(ours, theirs, k);
     }
 }
 
@@ -1113,7 +1311,11 @@ fn follow_order(base: Option<&dyn TableLike>, ours: &mut Table, theirs: &dyn Tab
 
 struct Merger {
     prefer: Prefer,
+    shared: Shared,
     conflicts: Vec<Conflict>,
+    reasons: Vec<String>,
+    settled: Vec<Conflict>,
+    taken: Vec<Place>,
 }
 
 #[derive(Clone, Copy)]
@@ -1156,6 +1358,19 @@ impl<'a> KeyAt<'a> {
 struct ListAt<'a> {
     path: &'a str,
     repeats: bool,
+    cancels: bool,
+    kind: Option<PackageKind>,
+}
+
+impl<'a> ListAt<'a> {
+    fn new(path: &'a str, rel: &[String], repeats: bool) -> Self {
+        ListAt {
+            path,
+            repeats,
+            cancels: cancels(rel),
+            kind: listed_kind(rel),
+        }
+    }
 }
 
 fn keys_of(
@@ -1182,6 +1397,11 @@ fn insert_shell(ours: &mut dyn TableLike, at: KeyAt) {
             *s.decor_mut() = src.decor().clone();
             Item::Table(s)
         }
+        Some(Item::Value(Value::InlineTable(src))) => {
+            let mut s = InlineTable::new();
+            *s.decor_mut() = src.decor().clone();
+            Item::Value(Value::InlineTable(s))
+        }
         _ => Item::Table(Table::new()),
     };
     match at.theirs.get_key_value(at.key) {
@@ -1192,13 +1412,129 @@ fn insert_shell(ours: &mut dyn TableLike, at: KeyAt) {
     }
 }
 
+fn text_before(decor: &toml_edit::Decor) -> &str {
+    decor.prefix().and_then(|p| p.as_str()).unwrap_or("")
+}
+
+fn text_behind(decor: &toml_edit::Decor) -> &str {
+    decor.suffix().and_then(|p| p.as_str()).unwrap_or("")
+}
+
+fn remarks_inside(item: Option<&Item>) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let Some(table) = item.and_then(Item::as_table_like) else {
+        return out;
+    };
+    for (key, item) in table.iter().filter_map(|(k, _)| table.get_key_value(k)) {
+        let mut texts = vec![text_before(key.leaf_decor())];
+        texts.extend(item.as_value().map(|v| text_behind(v.decor())));
+        if let Some(t) = item.as_table() {
+            texts.extend([text_before(t.decor()), text_behind(t.decor())]);
+        }
+        let at = format!("{:?}", key.get());
+        let lines = texts.iter().flat_map(|t| t.lines()).map(str::trim);
+        out.extend(
+            lines
+                .filter(|l| l.starts_with('#'))
+                .map(|l| (at.clone(), l.to_string())),
+        );
+        let below = remarks_inside(Some(item));
+        out.extend(below.into_iter().map(|(p, l)| (format!("{at}.{p}"), l)));
+    }
+    out
+}
+
+fn needs_header(ours: Option<&Item>, at: KeyAt) -> bool {
+    let theirs = at.their_item();
+    ours.is_some_and(Item::is_inline_table)
+        && theirs.is_some_and(Item::is_table)
+        && !remarks_inside(theirs).is_subset(&remarks_inside(at.base_item()))
+}
+
+fn reshaped(side: &dyn TableLike, k: &str, header: bool) -> Option<(Key, Item)> {
+    let (key, item) = side.get_key_value(k)?;
+    let mut key = key.clone();
+    let remark = |decor: &toml_edit::Decor| match text_behind(decor).trim() {
+        "" => String::new(),
+        text => format!(" {text}"),
+    };
+    let item = match item {
+        Item::Value(Value::InlineTable(t)) if header => {
+            let above = text_before(key.leaf_decor()).trim_start_matches(['\r', '\n']);
+            let mut table = t.clone().into_table();
+            table.decor_mut().set_prefix(format!("\n{above}"));
+            table.decor_mut().set_suffix(remark(t.decor()));
+            key.leaf_decor_mut().clear();
+            Item::Table(table)
+        }
+        Item::Table(t) if !header => {
+            let above = text_before(t.decor()).trim_start_matches(['\r', '\n']);
+            let mut inline = t.clone().into_inline_table();
+            *inline.decor_mut() = toml_edit::Decor::new(" ", remark(t.decor()));
+            *key.leaf_decor_mut() = toml_edit::Decor::new(above, " ");
+            Item::Value(Value::InlineTable(inline))
+        }
+        _ => return None,
+    };
+    Some((key, item))
+}
+
+fn aligned(side: Option<&dyn TableLike>, k: &str, header: bool) -> Option<Table> {
+    let (key, item) = reshaped(side?, k, header)?;
+    let mut only = Table::new();
+    only.insert_formatted(&key, item);
+    Some(only)
+}
+
+fn give_header(ours: &mut dyn TableLike, k: &str) {
+    let Some((key, item)) = reshaped(&*ours, k, true) else {
+        return;
+    };
+    if let Some(slot) = ours.get_mut(k) {
+        *slot = item;
+    }
+    if let Some(mut own) = ours.key_mut(k) {
+        *own.leaf_decor_mut() = key.leaf_decor().clone();
+    }
+}
+
 fn take_theirs(ours: &mut dyn TableLike, at: KeyAt) {
     let keep_decor = value_decor(at.base, at.key) == value_decor(Some(at.theirs), at.key);
     let before = key_prefix(Some(&*ours), at.key);
+    let remarked = remark(Some(&*ours), at.key);
     replace_with(ours, at.theirs, at.key, keep_decor);
-    if at.their_item().is_some() {
+    if at.their_item().is_some_and(|t| !t.is_table()) {
         merge_key_prefix(at.base, ours, at.theirs, at.key, before);
+        keep_both_remarks(at, remarked.as_deref(), ours);
     }
+}
+
+fn changed_keys(base: Option<&Item>, side: Option<&Item>) -> Vec<String> {
+    let table = |item: Option<&Item>| {
+        let items = item.and_then(Item::as_table_like).into_iter();
+        let items = items.flat_map(|t| t.iter());
+        let items = items.map(|(key, item)| (key.to_string(), canon_item(item)));
+        items.collect::<BTreeMap<_, _>>()
+    };
+    let (base, side) = (table(base), table(side));
+    let keys: BTreeSet<&String> = base.keys().chain(side.keys()).collect();
+    let changed = keys.into_iter().filter(|k| base.get(*k) != side.get(*k));
+    changed.cloned().collect()
+}
+
+const SUM: &str = "sha256";
+
+fn one_has(key: &str, sides: [Option<&Item>; 2]) -> bool {
+    let has = |side: &Option<&Item>| side.and_then(|item| item.get(key)).is_some();
+    sides.iter().filter(|side| has(side)).count() == 1
+}
+
+fn without(at: KeyAt, key: &str) -> Option<Table> {
+    let (name, item) = at.base?.get_key_value(at.key)?;
+    let mut only = Table::new();
+    only.insert_formatted(name, item.clone());
+    only.get_mut(at.key)?.as_table_like_mut()?.remove(key);
+    Some(only)
 }
 
 impl Merger {
@@ -1221,7 +1557,7 @@ impl Merger {
     }
 
     fn key(&mut self, ours: &mut dyn TableLike, at: KeyAt) {
-        if self.layer_gone(ours, at) {
+        if self.layer_gone(ours, at) || self.never_mixed(ours, at) {
             return;
         }
         let b = at.base_item();
@@ -1233,8 +1569,12 @@ impl Merger {
         }
         let rel = layer_relative(at.path, at.key);
         let t = at.their_item();
+        let data = [b, ours.get(at.key), t]
+            .into_iter()
+            .flatten()
+            .any(crate::values::holds_data);
         let one_lacks_it = is_table(b) && (t.is_none() || ours.get(at.key).is_none());
-        if preference(&rel) && one_lacks_it {
+        if preference(&rel) && (data || one_lacks_it) {
             self.value(ours, at);
             return;
         }
@@ -1256,14 +1596,34 @@ impl Merger {
     }
 
     fn settle(&mut self, ours: &mut dyn TableLike, at: KeyAt) {
+        let rel = layer_relative(at.path, at.key);
+        let one = preference(&rel) || unit(&rel);
+        let value = |item: &Item| match item {
+            Item::Table(_) if one => item.clone().into_value().ok(),
+            item => plain_value(item),
+        };
+        let shown = |item: Option<&Item>| match item {
+            None if at.base_item().is_some() => REMOVED.to_string(),
+            item => item
+                .and_then(value)
+                .map_or_else(|| show(item), |v| show_value(&v)),
+        };
         match self.prefer {
             Prefer::Ours => {}
             Prefer::Theirs => replace_with(ours, at.theirs, at.key, false),
-            Prefer::Neither => self.conflicts.push(Conflict {
-                path: at.dotted(),
-                ours: show(ours.get(at.key)),
-                theirs: show(at.their_item()),
-            }),
+            Prefer::Neither => {
+                let (o, t) = (ours.get(at.key), at.their_item());
+                let values = o.and_then(value).zip(t.and_then(value));
+                let (ours, theirs) = match values {
+                    Some((o, t)) => show_both(&o, &t),
+                    None => (shown(o), shown(t)),
+                };
+                self.conflicts.push(Conflict {
+                    path: at.dotted(),
+                    ours,
+                    theirs,
+                });
+            }
         }
     }
 
@@ -1285,6 +1645,27 @@ impl Merger {
         both_gone
     }
 
+    fn never_mixed(&mut self, ours: &mut dyn TableLike, at: KeyAt) -> bool {
+        let rel = layer_relative(at.path, at.key);
+        let sides = [at.base_item(), ours.get(at.key), at.their_item()];
+        let [b, o, t] = sides.map(|item| item.map(canon_item));
+        let differ = o.is_some() && t.is_some() && o != t && o != b && t != b;
+        if (rel != ["wallpaper"] && rel != ["tap"]) || !differ {
+            return false;
+        }
+        let [here, there] = [sides[1], sides[2]].map(|side| changed_keys(sides[0], side));
+        if here.len() == 1 && here == there {
+            return false;
+        }
+        if changed_keys(sides[1], sides[2]) == [SUM] && one_has(SUM, [sides[1], sides[2]]) {
+            let base = without(at, SUM);
+            let base: Option<&dyn TableLike> = base.as_ref().map(|t| t as _);
+            return self.sub_table(ours, KeyAt { base, ..at });
+        }
+        self.settle(ours, at);
+        true
+    }
+
     fn sub_table(&mut self, ours: &mut dyn TableLike, at: KeyAt) -> bool {
         let (b, t) = (at.base_item(), at.their_item());
         let base_table = b.and_then(Item::as_table_like);
@@ -1297,14 +1678,40 @@ impl Merger {
         if !tables {
             return false;
         }
-        let created = o.is_none();
+        if needs_header(o, at) {
+            give_header(ours, at.key);
+        }
+        let header = ours.get(at.key).or(t).is_some_and(Item::is_table);
+        let base = aligned(at.base, at.key, header);
+        let theirs = aligned(Some(at.theirs), at.key, header);
+        self.same_shape(
+            ours,
+            KeyAt {
+                base: base.as_ref().map(|t| t as &dyn TableLike).or(at.base),
+                theirs: theirs.as_ref().map_or(at.theirs, |t| t),
+                ..at
+            },
+        );
+        true
+    }
+
+    fn same_shape(&mut self, ours: &mut dyn TableLike, at: KeyAt) {
+        let (b, t) = (at.base_item(), at.their_item());
+        let base_table = b.and_then(Item::as_table_like);
+        let created = ours.get(at.key).is_none();
         if created {
             insert_shell(ours, at);
         }
         let empty = Table::new();
         let tt: &dyn TableLike = t.and_then(Item::as_table_like).unwrap_or(&empty);
-        if let Some(o) = ours.get_mut(at.key).and_then(Item::as_table_like_mut) {
-            self.table(base_table, o, tt, &at.below());
+        if let Some(item) = ours.get_mut(at.key) {
+            if let Some(o) = item.as_table_like_mut() {
+                let before = order(&*o);
+                self.table(base_table, o, tt, &at.below());
+                if order(&*o) != before {
+                    tomlutil::tidy_inline(item);
+                }
+            }
         }
         if let (Some(o), Some(tt)) = (
             ours.get_mut(at.key).and_then(Item::as_table_mut),
@@ -1321,9 +1728,8 @@ impl Merger {
         if vanished && now_empty {
             ours.remove(at.key);
         } else if t.is_some() {
-            follow_format(at.base, ours, at.theirs, at.key);
+            follow_format(ours, at);
         }
-        true
     }
 
     fn lists(&mut self, ours: &mut dyn TableLike, at: KeyAt, repeats: bool) -> bool {
@@ -1337,18 +1743,11 @@ impl Merger {
             return false;
         }
         if let (Some(o), Some(tt)) = (ours.get_mut(at.key).and_then(Item::as_array_mut), t_arr) {
-            let path = at.dotted();
-            self.array(
-                b_arr,
-                o,
-                tt,
-                ListAt {
-                    path: &path,
-                    repeats,
-                },
-            );
+            let (path, rel) = (at.dotted(), layer_relative(at.path, at.key));
+            let list = ListAt::new(&path, &rel, repeats);
+            self.array(b_arr, o, tt, list);
         }
-        follow_format(at.base, ours, at.theirs, at.key);
+        follow_format(ours, at);
         true
     }
 
@@ -1370,24 +1769,15 @@ impl Merger {
             return true;
         }
         let b_arr = b.and_then(Item::as_array);
+        let empty = b_arr.map(tomlutil::emptied).unwrap_or_default();
         if gone_here {
-            let mut shell = b_arr.cloned().unwrap_or_default();
-            shell.retain(|_| false);
-            ours.insert(at.key, Item::Value(Value::Array(shell)));
+            ours.insert(at.key, Item::Value(Value::Array(empty.clone())));
         }
-        let empty = Array::new();
         let tt = t.and_then(Item::as_array).unwrap_or(&empty);
         if let Some(o) = ours.get_mut(at.key).and_then(Item::as_array_mut) {
-            let path = at.dotted();
-            self.array(
-                b_arr,
-                o,
-                tt,
-                ListAt {
-                    path: &path,
-                    repeats,
-                },
-            );
+            let (path, rel) = (at.dotted(), layer_relative(at.path, at.key));
+            let list = ListAt::new(&path, &rel, repeats);
+            self.array(b_arr, o, tt, list);
         }
         if empty_list(ours.get(at.key)) {
             ours.remove(at.key);
@@ -1401,20 +1791,174 @@ impl Merger {
         let (b, t) = (at.base_item(), at.their_item());
         let (cb, ct) = (b.map(canon_item), t.map(canon_item));
         let co = ours.get(at.key).map(canon_item);
-        let emptied = (ours.get(at.key).is_none() && empty_list(t))
-            || (t.is_none() && empty_list(ours.get(at.key)));
+        let emptied = !preference(&layer_relative(at.path, at.key))
+            && ((ours.get(at.key).is_none() && empty_list(t))
+                || (t.is_none() && empty_list(ours.get(at.key))));
         if ct == cb {
             if t.is_some() {
-                follow_format(at.base, ours, at.theirs, at.key);
+                follow_format(ours, at);
             }
         } else if co == cb {
             take_theirs(ours, at);
         } else if co == ct {
-            follow_format(at.base, ours, at.theirs, at.key);
+            follow_format(ours, at);
         } else if emptied {
             ours.remove(at.key);
         } else {
             self.settle(ours, at);
+        }
+    }
+
+    fn set_against_reset(
+        &mut self,
+        merged: &mut DocumentMut,
+        ours: &DocumentMut,
+        theirs: &DocumentMut,
+    ) {
+        let (here, there) = (set_and_reset(ours), set_and_reset(theirs));
+        for found in set_and_reset(merged) {
+            let (layer, section, domain, key) = &found;
+            let path = layer.dotted(&[section, domain, key]);
+            let resets = tomlutil::reset_section(section).unwrap_or_default();
+            let known = here.contains(&found) || there.contains(&found);
+            if known || self.conflicts.iter().any(|c| c.path == path) {
+                continue;
+            }
+            let resets_here = tomlutil::layer_table_ref(ours, layer)
+                .is_some_and(|t| tomlutil::array_has(t, &[resets], domain, key));
+            let value = tomlutil::layer_table_ref(merged, layer)
+                .and_then(|t| tomlutil::nested_ref(t, &[section, domain]))
+                .map(|t| show(t.get(key)))
+                .unwrap_or_default();
+            let keep_reset = match self.prefer {
+                Prefer::Ours => resets_here,
+                Prefer::Theirs => !resets_here,
+                Prefer::Neither => {
+                    let (reset, value) = (RESET.to_string(), value);
+                    let (ours, theirs) = if resets_here {
+                        (reset, value)
+                    } else {
+                        (value, reset)
+                    };
+                    self.conflicts.push(Conflict { path, ours, theirs });
+                    continue;
+                }
+            };
+            if keep_reset {
+                tomlutil::remove_default(merged, layer, section, domain, key);
+            } else {
+                let at = tomlutil::DefaultsKey {
+                    section,
+                    domain,
+                    key,
+                };
+                tomlutil::remove_reset_of(merged, layer, at);
+            }
+        }
+    }
+
+    fn reset_or_value(
+        &mut self,
+        merged: &mut DocumentMut,
+        sides: [&DocumentMut; 2],
+        base: &DocumentMut,
+    ) -> Result<()> {
+        let before = sides.map(|side| (side, clashes::in_doc(side, &self.shared)));
+        for clash in clashes::in_doc(base, &self.shared) {
+            if apart(&clash, sides, merged) {
+                self.one_side(merged, sides, &clash)?;
+            }
+        }
+        let mut seen: Vec<Clash> = Vec::new();
+        loop {
+            let new = |c: &Clash| {
+                let known = seen.iter().any(|s| s.is(c));
+                !known && !before.iter().any(|(side, had)| was_there(c, side, had))
+            };
+            let mut now = clashes::in_doc(merged, &self.shared).into_iter();
+            let Some(clash) = now.find(new) else {
+                return Ok(());
+            };
+            self.one_side(merged, sides, &clash)?;
+            seen.push(clash);
+        }
+    }
+
+    fn one_side(
+        &mut self,
+        merged: &mut DocumentMut,
+        sides: [&DocumentMut; 2],
+        clash: &Clash,
+    ) -> Result<()> {
+        let direct = head_on(clash, sides, merged);
+        if direct.is_none() {
+            self.reasons.push(clash.combined());
+        }
+        let kept = match self.prefer {
+            Prefer::Ours => sides[0],
+            Prefer::Theirs => sides[1],
+            Prefer::Neither => {
+                let found =
+                    direct.map_or_else(|| between(clash, sides, merged, &self.shared), |c| vec![c]);
+                add_new(&mut self.conflicts, found);
+                return Ok(());
+            }
+        };
+        let before = merged.clone();
+        let mut taken = settle(merged, kept, clash, &self.shared)?;
+        taken.retain(|p| !alike(p, [&before, merged]) && !alike(p, sides));
+        let named = |p: &&Place| direct.is_none() || **p != clash.first;
+        let places: Vec<Conflict> = taken
+            .iter()
+            .filter(named)
+            .map(|p| differs(p, sides))
+            .collect();
+        add_new(&mut self.settled, direct.into_iter().collect());
+        add_new(&mut self.settled, places);
+        self.taken.extend(taken);
+        Ok(())
+    }
+
+    fn taken_out(&self, merged: &DocumentMut) -> Vec<String> {
+        let gone = self.taken.iter().filter(|p| !holds(p, merged));
+        let names: BTreeSet<String> = gone.map(Place::dotted).collect();
+        names.into_iter().collect()
+    }
+
+    fn hidden_against_shown(
+        &mut self,
+        merged: &mut DocumentMut,
+        ours: &DocumentMut,
+        theirs: &DocumentMut,
+    ) {
+        let (here, there) = (hidden_and_shown(ours), hidden_and_shown(theirs));
+        for found in hidden_and_shown(merged) {
+            if here.contains(&found) || there.contains(&found) {
+                continue;
+            }
+            let (layer, name) = &found;
+            let shown_here = tomlutil::layer_table_ref(ours, layer)
+                .is_some_and(|t| tomlutil::array_has(t, &["menubar"], SHOW_LIST, name));
+            let (ours, theirs) = if shown_here {
+                (SHOW_LIST, HIDE_LIST)
+            } else {
+                (HIDE_LIST, SHOW_LIST)
+            };
+            let loser = match self.prefer {
+                Prefer::Ours => theirs,
+                Prefer::Theirs => ours,
+                Prefer::Neither => {
+                    self.conflicts.push(Conflict {
+                        path: layer.dotted(&["menubar", name]),
+                        ours: format!("it in {ours}"),
+                        theirs: format!("it in {theirs}"),
+                    });
+                    continue;
+                }
+            };
+            if let Some(t) = tomlutil::layer_table_mut(merged, layer, false) {
+                tomlutil::remove_from_array(t, &["menubar"], loser, name);
+            }
         }
     }
 
@@ -1425,14 +1969,49 @@ impl Merger {
             Prefer::Neither => {
                 self.conflicts.push(Conflict {
                     path: list.path.to_string(),
-                    ours: "changes to entries that share a name".into(),
-                    theirs: "other changes to the same list".into(),
+                    ours: "changes to a list with entries of the same name".into(),
+                    theirs: "changes to a list with entries of the same name".into(),
                 });
                 return;
             }
         };
         let (top, tail) = frame(b, o, t);
         tomlutil::set_elements(ours, values, top, tail);
+    }
+
+    fn against_cancel(&mut self, merge: &ListMerge, values: &mut Vec<Value>) {
+        if !merge.list.cancels {
+            return;
+        }
+        let cancels = |off: &Value, entry: &Value| cancels_entry(merge.list.kind, off, entry);
+        let all = values.clone();
+        let pairs = all
+            .iter()
+            .flat_map(|off| all.iter().map(move |entry| (off, entry)))
+            .filter(|(off, entry)| cancels(off, entry));
+        for (off, entry) in pairs {
+            let lists = |side: &Side| side.elems.iter().any(|v| cancels(off, v));
+            let excludes = |side: &Side| side.elems.iter().any(|v| cancels(v, entry));
+            let (o, t) = (&merge.o, &merge.t);
+            let (ours, theirs) = match (lists(o), excludes(o), lists(t), excludes(t)) {
+                (true, false, false, true) => (entry, off),
+                (false, true, true, false) => (off, entry),
+                _ => continue,
+            };
+            let loser = match self.prefer {
+                Prefer::Ours => theirs,
+                Prefer::Theirs => ours,
+                Prefer::Neither => {
+                    self.conflicts.push(Conflict {
+                        path: format!("{}[{}]", merge.list.path, identity(entry)),
+                        ours: show_value(ours),
+                        theirs: show_value(theirs),
+                    });
+                    continue;
+                }
+            };
+            values.retain(|v| canon_value(v) != canon_value(loser));
+        }
     }
 
     fn array(&mut self, base: Option<&Array>, ours: &mut Array, theirs: &Array, list: ListAt) {
@@ -1457,18 +2036,24 @@ impl Merger {
         }
         let mut merge = ListMerge::new(b, o, t, self.prefer, list);
         if merge.reordered_against_changes() {
-            let values = match self.prefer {
+            let mut values = match self.prefer {
                 Prefer::Ours => ordered_like(&merge.b, &merge.o, &merge.t, list.repeats),
                 Prefer::Theirs => ordered_like(&merge.b, &merge.t, &merge.o, list.repeats),
                 Prefer::Neither => {
+                    let [ours, theirs] = merge.moved().map(|moved| match moved {
+                        true => "the list in another order".to_string(),
+                        false => "other changes to the same list".to_string(),
+                    });
                     self.conflicts.push(Conflict {
                         path: list.path.to_string(),
-                        ours: "the list in another order".into(),
-                        theirs: "other changes to the same list".into(),
+                        ours,
+                        theirs,
                     });
                     return;
                 }
             };
+            merge_comments(&merge.b, &merge.o, &merge.t, &mut values, list.repeats);
+            self.against_cancel(&merge, &mut values);
             let (top, tail) = frame(&merge.b, &merge.o, &merge.t);
             tomlutil::set_elements(ours, values, top, tail);
             return;
@@ -1480,10 +2065,184 @@ impl Merger {
             self.conflicts.append(&mut merge.local);
             return;
         }
-        let values = merge.values();
+        let mut values = merge.values();
+        self.against_cancel(&merge, &mut values);
         let (top, tail) = frame(&merge.b, &merge.o, &merge.t);
         tomlutil::set_elements(ours, values, top, tail);
     }
+}
+
+fn holds(place: &Place, side: &DocumentMut) -> bool {
+    place.resets(side) || place.item(side).is_some()
+}
+
+fn apart(clash: &Clash, [ours, theirs]: [&DocumentMut; 2], merged: &DocumentMut) -> bool {
+    let places = [&clash.first, &clash.second];
+    let [here, there] = [ours, theirs].map(|side| places.map(|place| holds(place, side)));
+    let kept = places.iter().any(|place| holds(place, merged));
+    !kept && here != there && here.contains(&true) && there.contains(&true)
+}
+
+fn was_there(clash: &Clash, side: &DocumentMut, had: &[Clash]) -> bool {
+    let joined = tomlutil::layer_table_ref(side, &Layer::Machine(clash.machine.clone())).is_none();
+    had.iter()
+        .any(|c| c.is(clash) || (joined && c.at_the_places_of(clash)))
+}
+
+fn alike(place: &Place, [one, other]: [&DocumentMut; 2]) -> bool {
+    place.resets(one) == place.resets(other)
+        && place.item(one).map(canon_item) == place.item(other).map(canon_item)
+}
+
+fn settle(
+    merged: &mut DocumentMut,
+    kept: &DocumentMut,
+    clash: &Clash,
+    shared: &Shared,
+) -> Result<Vec<Place>> {
+    let mut taken = vec![clash.first.clone()];
+    clash.first.take(merged, kept)?;
+    if holds(&clash.first, kept) || holds(&clash.second, kept) {
+        clash.second.take(merged, kept)?;
+        taken.push(clash.second.clone());
+    }
+    let mut tried: Vec<Place> = Vec::new();
+    let left = |merged: &DocumentMut| {
+        let mut now = clashes::in_doc(merged, shared).into_iter();
+        now.find(|c| c.is(clash))
+    };
+    while let Some(left) = left(merged) {
+        let other = |p: &Place| !tried.contains(p) && !alike(p, [merged, kept]);
+        let Some(place) = left.decided_by().into_iter().find(other) else {
+            break;
+        };
+        place.take(merged, kept)?;
+        tried.push(place);
+    }
+    taken.extend(tried);
+    Ok(taken)
+}
+
+fn differs(place: &Place, sides: [&DocumentMut; 2]) -> Conflict {
+    let [ours, theirs] = sides.map(|side| said(place, side));
+    let path = place.dotted();
+    Conflict { path, ours, theirs }
+}
+
+fn head_on(clash: &Clash, sides: [&DocumentMut; 2], merged: &DocumentMut) -> Option<Conflict> {
+    let [here, there] = sides.map(|side| stands(clash, side));
+    let both = |side: &DocumentMut| {
+        let places = [&clash.first, &clash.second];
+        places
+            .iter()
+            .all(|p| holds(p, side) && alike(p, [side, merged]))
+    };
+    let apart = here != there && !sides.into_iter().any(both);
+    apart.then(|| Conflict {
+        path: clash.second.dotted(),
+        ours: here,
+        theirs: there,
+    })
+}
+
+fn between(
+    clash: &Clash,
+    sides: [&DocumentMut; 2],
+    merged: &DocumentMut,
+    shared: &Shared,
+) -> Vec<Conflict> {
+    let ends = |place: &Place| {
+        sides.iter().any(|side| {
+            let mut trial = merged.clone();
+            let taken = place.take(&mut trial, side).is_ok();
+            taken && !clashes::in_doc(&trial, shared).iter().any(|c| c.is(clash))
+        })
+    };
+    let mut places = clash.decided_by();
+    places.retain(|place| !alike(place, sides) && ends(place));
+    if places.contains(&clash.profiles()) {
+        places.truncate(1);
+    }
+    places.iter().map(|place| differs(place, sides)).collect()
+}
+
+fn said(place: &Place, side: &DocumentMut) -> String {
+    match place {
+        Place::Reset { key, .. } if place.resets(side) => match key.strip_prefix('-') {
+            Some(_) => format!("{key:?}"),
+            None => RESET.to_string(),
+        },
+        place => show(place.item(side)),
+    }
+}
+
+fn stands(clash: &Clash, side: &DocumentMut) -> String {
+    match (clash.second.item(side), &clash.first) {
+        (Some(item), _) => show(Some(item)),
+        (None, first) if first.resets(side) => RESET.to_string(),
+        (None, first) => match first.item(side) {
+            Some(item) => format!("{} under {}", show(Some(item)), first.dotted()),
+            None => show(None),
+        },
+    }
+}
+
+pub const RESET: &str = "reset";
+pub const REMOVED: &str = "removed";
+
+const SHOW_LIST: &str = "show_extras";
+const HIDE_LIST: &str = "hide_extras";
+
+fn layers_of(doc: &DocumentMut) -> Vec<Layer> {
+    let names = |section: &str| -> Vec<String> {
+        tomlutil::nested_ref(doc.as_table(), &[section])
+            .map(order)
+            .unwrap_or_default()
+    };
+    let mut layers = vec![Layer::Shared];
+    layers.extend(names("profile").into_iter().map(Layer::Profile));
+    layers.extend(names("machine").into_iter().map(Layer::Machine));
+    layers
+}
+
+fn hidden_and_shown(doc: &DocumentMut) -> Vec<(Layer, String)> {
+    let mut out = Vec::new();
+    for layer in layers_of(doc) {
+        let Some(table) = tomlutil::layer_table_ref(doc, &layer) else {
+            continue;
+        };
+        let hidden = tomlutil::nested_ref(table, &["menubar"])
+            .and_then(|t| t.get(HIDE_LIST))
+            .and_then(Item::as_array);
+        let names = hidden.into_iter().flatten().filter_map(Value::as_str);
+        let both = names.filter(|n| tomlutil::array_has(table, &["menubar"], SHOW_LIST, n));
+        out.extend(both.map(|n| (layer.clone(), n.to_string())));
+    }
+    out
+}
+
+fn set_and_reset(doc: &DocumentMut) -> Vec<(Layer, &'static str, String, String)> {
+    let mut out = Vec::new();
+    for layer in layers_of(doc) {
+        let Some(table) = tomlutil::layer_table_ref(doc, &layer) else {
+            continue;
+        };
+        for section in ["defaults", "defaults_host"] {
+            let resets = tomlutil::reset_section(section).unwrap_or_default();
+            let Some(domains) = tomlutil::nested_ref(table, &[section]) else {
+                continue;
+            };
+            for (domain, item) in domains.iter() {
+                let keys = item.as_table_like().map(order).unwrap_or_default();
+                for key in keys {
+                    if tomlutil::array_has(table, &[resets], domain, &key) {
+                        out.push((layer.clone(), section, domain.to_string(), key));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<Merged> {
@@ -1491,24 +2250,27 @@ pub fn merge3(base: &str, ours: &str, theirs: &str) -> Result<Merged> {
 }
 
 pub fn merge3_with(base: &str, ours: &str, theirs: &str, prefer: Prefer) -> Result<Merged> {
+    merge3_beside([base, ours, theirs], prefer, &None)
+}
+
+pub fn merge3_beside(sides: [&str; 3], prefer: Prefer, shared: &Shared) -> Result<Merged> {
+    let [base, ours, theirs] = sides;
     if ours == theirs || base == theirs {
-        return Ok(Merged {
-            text: ours.to_string(),
-            conflicts: Vec::new(),
-        });
+        return Ok(Merged::whole(ours));
     }
     if base == ours {
-        return Ok(Merged {
-            text: theirs.to_string(),
-            conflicts: Vec::new(),
-        });
+        return Ok(Merged::whole(theirs));
     }
     let base_doc: DocumentMut = base.parse().context("the common ancestor does not parse")?;
     let mut ours_doc: DocumentMut = ours.parse().context("one side does not parse")?;
     let theirs_doc: DocumentMut = theirs.parse().context("the other side does not parse")?;
     let mut merger = Merger {
         prefer,
+        shared: shared.clone(),
         conflicts: Vec::new(),
+        reasons: Vec::new(),
+        settled: Vec::new(),
+        taken: Vec::new(),
     };
     merger.table(
         Some(base_doc.as_table()),
@@ -1516,7 +2278,11 @@ pub fn merge3_with(base: &str, ours: &str, theirs: &str, prefer: Prefer) -> Resu
         theirs_doc.as_table(),
         &[],
     );
-    let conflicts = merger.conflicts;
+    let before: DocumentMut = ours.parse()?;
+    merger.set_against_reset(&mut ours_doc, &before, &theirs_doc);
+    merger.reset_or_value(&mut ours_doc, [&before, &theirs_doc], &base_doc)?;
+    merger.hidden_against_shown(&mut ours_doc, &before, &theirs_doc);
+    let taken_out = merger.taken_out(&ours_doc);
     follow_order(
         Some(base_doc.as_table()),
         ours_doc.as_table_mut(),
@@ -1532,8 +2298,12 @@ pub fn merge3_with(base: &str, ours: &str, theirs: &str, prefer: Prefer) -> Resu
         ours_doc.set_trailing(trailing);
     }
     tomlutil::keep_layer_headers(&mut ours_doc);
-    Ok(Merged {
-        text: ours_doc.to_string(),
-        conflicts,
-    })
+    let merged = Merged {
+        text: tomlutil::laid_out(ours, &ours_doc),
+        conflicts: merger.conflicts,
+        reasons: merger.reasons,
+        taken_out,
+        settled: merger.settled,
+    };
+    merged.with_what_a_choice_takes(sides, shared)
 }

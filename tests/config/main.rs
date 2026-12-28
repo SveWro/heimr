@@ -3,9 +3,13 @@ mod support;
 
 mod catalog;
 mod check;
+mod control;
 mod formatting;
+mod machines;
 mod merge;
 mod merge_props;
+mod profiles;
+mod who;
 
 struct Rng(u64);
 

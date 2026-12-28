@@ -1200,6 +1200,72 @@ fn fuzz_disjoint_empty_tables() {
     assert_clean(&rep);
 }
 
+fn entry_forms(keys: &[(&str, i64)], who: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (above, behind) in [(false, false), (true, false), (false, true)] {
+        let above = |on: bool| (on && above).then(|| format!("# above {who}\n"));
+        let behind = |on: bool| (on && behind).then(|| format!(" # behind {who}"));
+        let part = |text: Option<String>| text.unwrap_or_default();
+        let fields: Vec<String> = keys.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+        out.push(format!(
+            "[defaults]\n{}\"com.x\" = {{ {} }}{}\n",
+            part(above(true)),
+            fields.join(", "),
+            part(behind(true))
+        ));
+        for header in ["", "[defaults]\n"] {
+            let (head, lead) = match header {
+                "" => (format!("{}[defaults.\"com.x\"]\n", part(above(true))), ""),
+                h => (h.to_string(), "\"com.x\"."),
+            };
+            let lines = fields.iter().enumerate().map(|(i, f)| {
+                format!("{}{lead}{f}{}\n", part(above(i == 0)), part(behind(i == 0)))
+            });
+            out.push(format!("{head}{}", lines.collect::<String>()));
+        }
+    }
+    out
+}
+
+fn sides(who: &str) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for keys in [&[("k", 1)][..], &[("k", 2)], &[("k", 1), ("z", 2)]] {
+        out.extend(entry_forms(keys, who));
+    }
+    out
+}
+
+#[test]
+fn every_mix_of_inline_and_section_loads_and_prefer_settles() {
+    let mut bases = entry_forms(&[("k", 1)], "base");
+    bases.push(String::new());
+    for base in &bases {
+        for ours in sides("ours").iter().chain(&sides("base")) {
+            for theirs in sides("theirs").iter().chain(&sides("base")) {
+                let told = |text: &str| format!("{base}---\n{ours}---\n{theirs}---\n{text}");
+                let read = |prefer| {
+                    let m = merge3_with(base, ours, theirs, prefer).unwrap();
+                    let table: Result<toml::Table, _> = toml::from_str(&m.text);
+                    (
+                        table.unwrap_or_else(|e| panic!("{e}\n{}", told(&m.text))),
+                        m,
+                    )
+                };
+                let (plain, m) = read(Prefer::Neither);
+                for prefer in [Prefer::Ours, Prefer::Theirs] {
+                    let (table, settled) = read(prefer);
+                    assert!(settled.conflicts.is_empty(), "{}", told(&settled.text));
+                    assert!(
+                        !m.conflicts.is_empty() || table == plain,
+                        "{}",
+                        told(&m.text)
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn fuzz_disjoint_moves() {
     let rep = run(0xabcdef, cases(5000), |g| {

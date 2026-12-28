@@ -1,7 +1,8 @@
-use crate::support::{child, load, printed, setup_as, ONLY_PACKAGES};
+use crate::support::{child, copy_base, load, printed, setup_as, ONLY_PACKAGES};
 use heimr::areas::packages::PackageKind;
-use heimr::commands::StatusOptions;
+use heimr::commands::{ApplyOptions, StatusOptions};
 use heimr::fake::FakeSystem;
+use heimr::model::Val;
 use heimr::prune::PruneOptions;
 use heimr::{commands, prune};
 use std::path::{Path, PathBuf};
@@ -72,6 +73,12 @@ fn setup(packages: &str) -> FakeSystem {
     );
     sys.set_output("brew --version", 0, "Homebrew 7.0.7\n");
     sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output("mas list", 0, "");
+    sys.set_output("code --list-extensions", 0, "");
+    sys.set_output("npm ls -g --json --depth=0", 0, r#"{"dependencies":{}}"#);
+    sys.set_output("go env GOBIN", 0, "\n");
+    sys.set_output("go env GOPATH", 0, "/Users/test/go\n");
+    sys.set_output("uv tool list", 0, "");
     sys
 }
 
@@ -191,6 +198,375 @@ fn zap_moves_the_leftovers_in_the_home_folder_and_nothing_else() {
         !calls[1].starts_with("/usr/bin/trash -s"),
         "one leftover that cannot move must not hold back the others: {calls:?}"
     );
+}
+
+const EDITOR_DATA: [&str; 3] = [
+    "/Users/test/.config/zed/settings.json",
+    "/Users/test/Library/Application Support/Zed/db",
+    "/Users/test/Library/Caches/dev.zed.Zed/cache",
+];
+
+fn zap_of_editor(cache: &str) -> [String; 3] {
+    [
+        "~/.config/zed".to_string(),
+        "~/Library/Application Support/Zed".to_string(),
+        format!("~/Library/Caches/{cache}"),
+    ]
+}
+
+fn editors_mac(config: &str, installed: &[&str]) -> FakeSystem {
+    let sys = setup_as("TestMac", config);
+    let cask = |app: &str, cache: &str| {
+        serde_json::json!({"names": [app], "version": "1.0", "raw_artifacts": [
+            [":app", [format!("{app}.app")]],
+            [":zap", {":trash": zap_of_editor(cache)}]
+        ]})
+    };
+    let payload = serde_json::json!({
+        "metadata": {"generated_at": 1},
+        "formulae": {},
+        "casks": {
+            "zed": cask("Zed", "dev.zed.Zed"),
+            "zed@preview": cask("Zed Preview", "dev.zed.Zed-Preview")
+        }
+    });
+    let index = serde_json::json!({"payload": payload.to_string(), "signatures": []});
+    sys.add_file(Path::new(INDEX), index.to_string().as_bytes());
+    let casks: Vec<_> = installed
+        .iter()
+        .map(|token| {
+            serde_json::json!({"token": token, "full_token": token, "artifacts": [
+                {"zap": [{"trash": zap_of_editor("elsewhere")}]}
+            ]})
+        })
+        .collect();
+    let info = serde_json::json!({"formulae": [], "casks": casks});
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    sys.set_output("ps -A -o comm=", 0, "/sbin/launchd\n");
+    sys.set_output("test -w /Applications/Zed.app", 0, "");
+    if !installed.contains(&"zed") {
+        sys.add_dir(Path::new("/Applications/Zed.app"));
+    }
+    let artifacts = serde_json::json!({"casks": [{"artifacts": [
+        {"app": ["Zed.app"]},
+        {"zap": [{"trash": zap_of_editor("dev.zed.Zed")}]}
+    ]}]});
+    sys.set_output("brew info --cask --json=v2 zed", 0, artifacts.to_string());
+    for file in EDITOR_DATA {
+        sys.add_file(Path::new(file), b"local edit");
+    }
+    sys
+}
+
+fn left_after_zap(sys: &FakeSystem) -> [bool; 3] {
+    let zap = PruneOptions::default().zap(true).yes(true);
+    assert_eq!(run(sys, &["zed"], zap), 0);
+    assert!(sys.called("/usr/bin/trash -s /Applications/Zed.app"));
+    EDITOR_DATA.map(|file| exists(sys, file))
+}
+
+fn with_managed_settings(files: bool) -> FakeSystem {
+    let config = ONLY_PACKAGES.replace("files = false", &format!("files = {files}"));
+    let sys = editors_mac(&config, &[]);
+    sys.add_file(
+        Path::new("/repo/files/home/.config/Zed/settings.json"),
+        b"from the repo",
+    );
+    sys
+}
+
+#[test]
+fn zap_leaves_files_that_heimr_manages() {
+    assert_eq!(
+        left_after_zap(&with_managed_settings(true)),
+        [true, false, false]
+    );
+    assert_eq!(
+        left_after_zap(&with_managed_settings(false)),
+        [false, false, false],
+        "files are not managed on this Mac"
+    );
+}
+
+#[test]
+fn nothing_goes_with_zap_while_the_managed_files_cannot_be_told() {
+    let config = ONLY_PACKAGES.replace("files = false\n", "");
+    let sys = editors_mac(&format!("{config}[files]\ndir = \"../dots\"\n"), &[]);
+    let (ctx, _) = load(&sys);
+    let zap = PruneOptions::default().zap(true).yes(true);
+    assert!(prune::named(&ctx, &names(&["zed"]), zap).is_err());
+    assert!(trashed(&sys).is_empty(), "{:?}", sys.calls());
+}
+
+#[test]
+fn zap_leaves_what_another_cask_uses_too() {
+    let listed = format!("{ONLY_PACKAGES}[packages]\ncasks = [\"zed@preview\"]\n");
+    let elsewhere = format!("{ONLY_PACKAGES}[machine.Other.packages]\ncasks = [\"zed@preview\"]\n");
+    let by_hand = editors_mac(ONLY_PACKAGES, &[]);
+    by_hand.add_dir(Path::new("/Users/test/Applications/Zed Preview.app"));
+    for (why, sys) in [
+        ("listed", editors_mac(&listed, &[])),
+        ("installed", editors_mac(ONLY_PACKAGES, &["zed@preview"])),
+        ("by hand", by_hand),
+    ] {
+        assert_eq!(left_after_zap(&sys), [true, true, false], "{why}");
+    }
+    for (why, sys) in [
+        ("nobody", editors_mac(ONLY_PACKAGES, &[])),
+        ("another Mac", editors_mac(&elsewhere, &[])),
+    ] {
+        assert_eq!(left_after_zap(&sys), [false, false, false], "{why}");
+    }
+}
+
+#[test]
+fn zap_leaves_managed_files_and_shared_folders_in_either_unicode_form() {
+    let forms = ["\u{dc}bersicht", "U\u{308}bersicht"];
+    let folder = "/Users/test/Library/Application Support";
+    for (named, on_disk) in [(forms[0], forms[1]), (forms[1], forms[0])] {
+        let managed = setup("");
+        managed.add_file(
+            Path::new("/repo/heimr.toml"),
+            ONLY_PACKAGES
+                .replace("files = false", "files = true")
+                .as_bytes(),
+        );
+        let copy = format!("/repo/files/home/Library/Application Support/{on_disk}/a.json");
+        managed.add_file(Path::new(&copy), b"from the repo");
+        let shared = setup("casks = [\"other\"]\n");
+        for (why, sys) in [("managed", managed), ("shared", shared)] {
+            let zap = |name: &str| format!("~/Library/Application Support/{name}");
+            let payload = serde_json::json!({
+                "metadata": {"generated_at": 1},
+                "formulae": {},
+                "casks": {
+                    "ubersicht": {"names": [], "version": "1", "raw_artifacts": [[":app", ["U.app"]]]},
+                    "other": {"names": [], "version": "1", "raw_artifacts": [[":zap", {":trash": zap(on_disk)}]]}
+                }
+            });
+            let index = serde_json::json!({"payload": payload.to_string(), "signatures": []});
+            sys.add_file(Path::new(INDEX), index.to_string().as_bytes());
+            sys.add_dir(Path::new("/Applications/U.app"));
+            sys.set_output("test -w /Applications/U.app", 0, "");
+            sys.set_output("ps -A -o comm=", 0, "/sbin/launchd\n");
+            let artifacts = serde_json::json!({"casks": [{"artifacts": [
+                {"app": ["U.app"]}, {"zap": [{"trash": zap(named)}]}
+            ]}]});
+            sys.set_output(
+                "brew info --cask --json=v2 ubersicht",
+                0,
+                artifacts.to_string(),
+            );
+            let kept = format!("{folder}/{on_disk}/a.json");
+            sys.add_file(Path::new(&kept), b"local edit");
+            let zap = PruneOptions::default().zap(true).yes(true);
+            assert_eq!(run(&sys, &["ubersicht"], zap), 0, "{why} {named:?}");
+            assert_eq!(trashed(&sys), ["/usr/bin/trash -s /Applications/U.app"]);
+            assert!(exists(&sys, &kept), "{why} {named:?}");
+        }
+    }
+}
+
+#[test]
+fn a_zap_pattern_finds_a_decomposed_name() {
+    let sys = leftover_mac(
+        "~/Library/Caches/\u{dc}bersicht*",
+        &["/Users/test/Library/Caches/U\u{308}bersicht.old/data".to_string()],
+    );
+    let zap = PruneOptions::default().zap(true).yes(true);
+    assert_eq!(run(&sys, &["lm-studio"], zap), 0);
+    assert!(!exists(
+        &sys,
+        "/Users/test/Library/Caches/U\u{308}bersicht.old/data"
+    ));
+}
+
+#[test]
+fn zap_takes_shared_leftovers_when_both_apps_go() {
+    let sys = editors_mac(ONLY_PACKAGES, &["zed@preview"]);
+    sys.set_output("brew uninstall --cask --force --zap zed@preview", 0, "");
+    sys.set_output_after(
+        "brew uninstall --cask --force --zap zed@preview",
+        INFO_CALL,
+        0,
+        EMPTY_INFO,
+    );
+    let zap = PruneOptions::default().zap(true).yes(true);
+    assert_eq!(run(&sys, &["zed", "zed@preview"], zap), 0);
+    assert_eq!(
+        EDITOR_DATA.map(|file| exists(&sys, file)),
+        [false, false, false]
+    );
+}
+
+#[test]
+fn spared_leftovers_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = with_managed_settings(true);
+    sys.add_dir(Path::new("/Applications/Zed Preview.app"));
+    run(&sys, &["zed"], PruneOptions::default().zap(true));
+    println!("== removal");
+    run(&sys, &["zed"], PruneOptions::default().zap(true).yes(true));
+    println!("== from Homebrew");
+    let config = ONLY_PACKAGES.replace("files = false", "files = true");
+    let sys = editors_mac(&config, &["zed", "zed@preview"]);
+    sys.add_file(
+        Path::new("/repo/files/home/.config/zed/settings.json"),
+        b"from the repo",
+    );
+    run(&sys, &["zed"], PruneOptions::default().zap(true));
+}
+
+#[test]
+fn zap_says_why_a_leftover_stays_and_warns_when_homebrew_takes_it() {
+    let out = printed!("spared_leftovers_scenario");
+    let (hand, brewed) = out.split_once("== from Homebrew").expect(&out);
+    let (preview, removal) = hand.split_once("== removal").expect(&out);
+    for part in [preview, removal] {
+        assert!(
+            part.contains("left in place, because heimr manages files there: ~/.config/zed\n"),
+            "{out}"
+        );
+        assert!(
+            part.contains("left in place, because zed@preview uses it too: ~/Library/Application Support/Zed\n"),
+            "{out}"
+        );
+    }
+    assert!(
+        preview.contains(
+            "--zap moves these leftovers to the Trash as well: ~/Library/Caches/dev.zed.Zed\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        brewed
+            .contains("heimr manages files in ~/.config/zed, and Homebrew deletes them with --zap"),
+        "{out}"
+    );
+    assert!(
+        brewed.contains("zed@preview uses ~/Library/Application Support/Zed too, and Homebrew deletes it with --zap"),
+        "{out}"
+    );
+}
+
+const CLEANUP: &str = "brew bundle cleanup --no-cargo --file /tmp/heimr-Brewfile";
+
+fn zap_all(listed: &str, going: &str, yes: bool) {
+    let config = ONLY_PACKAGES.replace("files = false", "files = true");
+    let sys = editors_mac(
+        &format!("{config}[packages]\nformulae = [\"gh\"]\n{listed}"),
+        &["zed", "zed@preview"],
+    );
+    sys.add_file(
+        Path::new("/repo/files/home/.config/zed/settings.json"),
+        b"from the repo",
+    );
+    sys.set_output(
+        CLEANUP,
+        1,
+        format!("Would uninstall casks:\n{going}\nRun `brew bundle cleanup --force` to make these changes.\n"),
+    );
+    let (ctx, _) = load(&sys);
+    commands::prune(&ctx, PruneOptions::default().zap(true).yes(yes)).unwrap();
+}
+
+#[test]
+fn zap_of_everything_unlisted_scenario() {
+    if !child() {
+        return;
+    }
+    let listed = "casks = [\"zed@preview\"]\n";
+    zap_all(listed, "zed", false);
+    eprintln!("== removal");
+    zap_all(listed, "zed", true);
+    eprintln!("== both");
+    zap_all("", "zed zed@preview", false);
+}
+
+#[test]
+fn zap_without_a_name_warns_about_managed_and_shared_files() {
+    let out = printed!("zap_of_everything_unlisted_scenario");
+    let (one, both) = out.split_once("== both").expect(&out);
+    let (preview, removal) = one.split_once("== removal").expect(&out);
+    let managed = "heimr manages files in ~/.config/zed, and Homebrew deletes them with --zap";
+    let shared = "zed@preview uses ~/Library/Application Support/Zed too, and Homebrew deletes it with --zap";
+    for part in [preview, removal] {
+        assert!(part.contains(managed), "{out}");
+        assert!(part.contains(shared), "{out}");
+    }
+    assert_eq!(both.matches(managed).count(), 1, "{out}");
+    assert!(!both.contains(" too, and Homebrew deletes"), "{out}");
+}
+
+#[test]
+fn unknown_leftovers_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = editors_mac(
+        &format!("{ONLY_PACKAGES}[packages]\ncasks = [\"me/mac/tool\"]\n"),
+        &[],
+    );
+    run(&sys, &["zed"], PruneOptions::default().zap(true));
+    println!("== removal");
+    run(&sys, &["zed"], PruneOptions::default().zap(true).yes(true));
+    println!("== from Homebrew");
+    let sys = editors_mac(
+        &format!("{ONLY_PACKAGES}[packages]\ncasks = [\"me/mac/tool\"]\n"),
+        &["zed"],
+    );
+    run(&sys, &["zed"], PruneOptions::default().zap(true));
+}
+
+#[test]
+fn zap_names_a_listed_cask_whose_leftovers_it_does_not_know() {
+    let out = printed!("unknown_leftovers_scenario");
+    let (hand, brewed) = out.split_once("== from Homebrew").expect(&out);
+    let (preview, removal) = hand.split_once("== removal").expect(&out);
+    let unknown = "heimr does not know which leftovers me/mac/tool may have, so";
+    for (part, then) in [
+        (preview, "check that nothing above belongs to it"),
+        (removal, "look in the Trash if something of it is missing"),
+        (
+            brewed,
+            "it cannot tell whether Homebrew deletes any of them",
+        ),
+    ] {
+        assert!(part.contains(&format!("{unknown} {then}")), "{out}");
+    }
+}
+
+#[test]
+fn stuck_leftovers_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = editors_mac(ONLY_PACKAGES, &[]);
+    sys.set_output_full(
+        "/usr/bin/trash /Users/test/.config/zed /Users/test/Library/Application Support/Zed /Users/test/Library/Caches/dev.zed.Zed",
+        1,
+        "",
+        "trash: Zed could not be moved because you don't have permission to access it\n",
+    );
+    let zap = PruneOptions::default().zap(true).yes(true);
+    println!("exit {}", run(&sys, &["zed"], zap));
+}
+
+#[test]
+fn a_leftover_that_could_not_move_is_a_failure_with_its_reason() {
+    let out = printed!("stuck_leftovers_scenario");
+    assert!(out.contains("Zed is in the Trash"), "{out}");
+    assert!(
+        out.contains("dev.zed.Zed (trash: Zed could not be moved because you don't have permission to access it)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Removed 1 package; 3 leftovers could not be moved."),
+        "{out}"
+    );
+    assert!(out.contains("exit 1"), "{out}");
 }
 
 #[test]
@@ -335,15 +711,744 @@ fn a_dependency_is_left_to_homebrew() {
     assert!(removals(&sys).is_empty(), "{:?}", sys.calls());
 }
 
+const PYTHON: &str = r#"{"name":"python@3.15","full_name":"python@3.15","aliases":["python","python3"],"installed":[{"version":"3.15.1","installed_on_request":REQUESTED}],"versions":{"stable":"3.15.1"},"revision":0,"outdated":false,"pinned":false}"#;
+
+const DOCKER: &str = r#"{"token":"docker-desktop","full_token":"docker-desktop","old_tokens":["docker"],"installed":"4.50","version":"4.50","outdated":false,"pinned":false}"#;
+
+fn renamed_mac(packages: &str, requested: bool) -> FakeSystem {
+    let sys = setup(packages);
+    let python = PYTHON.replace("REQUESTED", &requested.to_string());
+    sys.set_output(
+        INFO_CALL,
+        0,
+        format!(r#"{{"formulae":[{python}],"casks":[{DOCKER}]}}"#),
+    );
+    for call in [
+        "brew uninstall --formula --force python@3.15",
+        "brew uninstall --cask --force docker-desktop",
+    ] {
+        sys.set_output(call, 0, "");
+    }
+    sys
+}
+
 #[test]
-fn a_cargo_crate_is_left_to_cargo() {
+fn another_name_of_a_package_names_it_too() {
+    for (typed, real) in [
+        ("python", "python@3.15"),
+        ("formula/python3", "python@3.15"),
+        ("docker", "docker-desktop"),
+        ("cask/docker", "docker-desktop"),
+    ] {
+        let sys = renamed_mac("", true);
+        run(&sys, &[typed], PruneOptions::default().yes(true));
+        let calls = removals(&sys);
+        assert_eq!(calls.len(), 1, "{typed}: {calls:?}");
+        assert!(
+            calls[0].ends_with(&format!(" {real}")),
+            "{typed}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn other_names_scenario() {
+    if !child() {
+        return;
+    }
+    for (packages, requested, typed) in [
+        ("formulae = [\"python@3.15\"]\n", true, "python"),
+        ("formulae = [\"python\"]\n", true, "python@3.15"),
+        ("casks = [\"docker\"]\n", true, "docker-desktop"),
+        ("ignore = [\"python@3.15\"]\n", true, "python3"),
+        ("", false, "python"),
+    ] {
+        let sys = renamed_mac(packages, requested);
+        let code = run(&sys, &[typed], PruneOptions::default().yes(true));
+        println!("{typed} exit {code}, {} removals", removals(&sys).len());
+    }
+}
+
+#[test]
+fn names_of_a_base_scenario() {
+    if !child() {
+        return;
+    }
+    for (packages, typed) in [
+        ("formulae = [\"python@3.15\"]\n", "python"),
+        ("ignore = [\"python@3.15\"]\n", "python3"),
+    ] {
+        let sys = renamed_mac("", true);
+        copy_base(&sys, &format!("[packages]\n{packages}"));
+        let code = run(&sys, &[typed], PruneOptions::default().yes(true));
+        println!("{typed} exit {code}, {} removals", removals(&sys).len());
+    }
+}
+
+#[test]
+fn prune_names_the_base_and_the_way_that_works_there() {
+    let out = printed!("names_of_a_base_scenario");
+    for said in [
+        "formula/python@3.15 is in the repo",
+        "it comes from base.toml",
+        "heimr remove python@3.15 --type formula",
+        "python3 is listed under [packages] ignore",
+        "the entry comes from base.toml",
+        "a - in front, under [packages] ignore in heimr.toml",
+    ] {
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    assert!(!out.contains("take it out of heimr.toml"), "{out}");
+    assert_eq!(out.matches("exit 2, 0 removals").count(), 2, "{out}");
+}
+
+#[test]
+fn only_what_came_along_is_called_a_dependency() {
+    let out = printed!("other_names_scenario");
+    for said in [
+        "formula/python@3.15 is in the repo",
+        "formula/python is in the repo",
+        "cask/docker is in the repo",
+        "python3 is listed under [packages] ignore",
+        "python@3.15 was installed as a dependency",
+    ] {
+        assert!(out.contains(said), "{said}: {out}");
+    }
+    assert_eq!(out.matches("as a dependency").count(), 1, "{out}");
+    assert_eq!(out.matches("exit 2, 0 removals").count(), 5, "{out}");
+}
+
+#[test]
+fn unread_scenario() {
+    if !child() {
+        return;
+    }
     let sys = setup("");
+    sys.set_output("mas list", 1, "");
+    for name in ["409203825", "npm/typescript"] {
+        println!(
+            "{name} exit {}",
+            run(&sys, &[name], PruneOptions::default())
+        );
+    }
+}
+
+#[test]
+fn a_source_that_cannot_be_read_is_named_instead_of_calling_the_package_unknown() {
+    let out = printed!("unread_scenario");
+    assert!(
+        out.contains("heimr could not read what is installed from the App Store"),
+        "{out}"
+    );
+    assert!(out.contains("    mas list"), "{out}");
+    assert!(out.contains("409203825 exit 1"), "{out}");
+    assert!(
+        out.contains("No unmanaged package is named \"npm/typescript\""),
+        "{out}"
+    );
+    assert!(out.contains("npm/typescript exit 4"), "{out}");
+}
+
+#[test]
+fn tool_spelling_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("uv = [\"ruff\"]\nignore = [\"my-pkg\"]\n");
+    sys.set_output(
+        "uv tool list",
+        0,
+        "black v1\n- black\nruff v1\n- ruff\nmy-pkg v1\n- my-pkg\n",
+    );
+    sys.set_output("code --list-extensions", 0, "ms.python\n");
     sys.add_file(
         Path::new("/Users/test/.cargo/.crates2.json"),
-        br#"{"installs":{"trunk 0.21.0 (registry+https://github.com/rust-lang/crates.io-index)":{}}}"#,
+        br#"{"installs":{"cargo-edit 0.12.0 (registry+https://github.com/rust-lang/crates.io-index)":{"bins":["cargo-add"]}}}"#,
     );
-    assert_eq!(run(&sys, &["trunk"], PruneOptions::default().yes(true)), 2);
+    for name in [
+        "Black",
+        "uv/BLACK",
+        "Ruff",
+        "My_Pkg",
+        "Cargo_Edit",
+        "cargo/cargo_edit",
+        "vscode/Ms.Python",
+    ] {
+        println!("{name}: {}", run(&sys, &[name], PruneOptions::default()));
+    }
+}
+
+#[test]
+fn a_tool_is_found_in_any_spelling() {
+    let out = printed!("tool_spelling_scenario");
+    for name in [
+        "Black",
+        "uv/BLACK",
+        "vscode/Ms.Python",
+        "Cargo_Edit",
+        "cargo/cargo_edit",
+    ] {
+        assert!(out.contains(&format!("{name}: 2")), "{name}: {out}");
+    }
+    for (said, times) in [
+        ("uv/ruff is in the repo", 1),
+        ("My_Pkg is listed under [packages] ignore", 1),
+        ("cargo-edit", 2),
+        ("No unmanaged package", 0),
+    ] {
+        assert_eq!(out.matches(said).count(), times, "{said}: {out}");
+    }
+}
+
+#[test]
+fn a_formula_and_a_tool_of_one_name_are_told_apart_in_any_spelling() {
+    let sys = setup("");
+    sys.set_output("uv tool list", 0, "jq v1\n- jq\n");
+    sys.set_output(INFO_CALL, 0, format!(r#"{{"formulae":[{JQ}],"casks":[]}}"#));
+    for name in ["jq", "JQ"] {
+        let code = run(&sys, &[name], PruneOptions::default().yes(true));
+        assert_eq!(code, 2, "{name}");
+        assert!(removals(&sys).is_empty(), "{name}: {:?}", sys.calls());
+    }
+}
+
+#[test]
+fn tap_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("taps = [\"me/a\"]\n");
+    sys.set_output("brew tap", 0, "me/a\nsomeone/tap\n");
+    println!(
+        "preview {}",
+        run(&sys, &["someone/tap"], PruneOptions::default())
+    );
+    assert!(!sys.called("brew untap"), "{:?}", sys.calls());
+    sys.set_output("brew untap someone/tap", 0, "");
+    sys.set_output_after("brew untap someone/tap", "brew tap", 0, "me/a\n");
+    for name in ["someone/tap", "tap/Someone/Tap", "me/a", "no/such"] {
+        println!("== {name}");
+        println!(
+            "exit {}",
+            run(&sys, &[name], PruneOptions::default().yes(true))
+        );
+    }
+    assert_eq!(removals(&sys), ["brew untap someone/tap"]);
+}
+
+#[test]
+fn a_tap_nothing_comes_from_goes_and_a_listed_one_stays() {
+    let out = printed!("tap_scenario");
+    assert!(out.contains("preview 2"), "{out}");
+    assert_eq!(out.matches("exit 0").count(), 1, "{out}");
+    assert!(out.contains("tap/me/a is in the repo"), "{out}");
+    assert_eq!(out.matches("exit 4").count(), 2, "{out}");
+    assert_eq!(out.matches("exit 2").count(), 1, "{out}");
+    assert!(
+        out.contains("No unmanaged package is named \"no/such\""),
+        "{out}"
+    );
+}
+
+fn from_tap(name: &str, requested: bool) -> serde_json::Value {
+    serde_json::json!({
+        "name": name.rsplit('/').next(),
+        "full_name": name,
+        "installed": [{"version": "1.0", "installed_on_request": requested}],
+        "versions": {"stable": "1.0"}
+    })
+}
+
+#[test]
+fn used_tap_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(
+        "formulae = [\"Me/Tap/wget\", \"short\"]\ncasks = [\"apps/tap/later\"]\nignore = [\"kept\"]\n",
+    );
+    let taps = [
+        "me/tap",
+        "me/tap-two",
+        "apps/tap",
+        "by/short",
+        "by/ignore",
+        "loose/tap",
+        "dep/tap",
+        "svewro/tap",
+    ];
+    sys.set_output("brew tap", 0, taps.join("\n"));
+    let info = serde_json::json!({
+        "formulae": [
+            from_tap("me/tap/wget", true),
+            from_tap("me/tap/other", true),
+            from_tap("by/short/short", true),
+            from_tap("by/ignore/kept", true),
+            from_tap("loose/tap/one", true),
+            from_tap("dep/tap/lib", false),
+            from_tap("svewro/tap/heimr", true),
+        ],
+        "casks": [{"token": "two", "full_token": "loose/tap/two", "installed": "1.0", "artifacts": []}]
+    });
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    for name in taps.iter().chain(&["tap/Me/Tap"]) {
+        eprintln!("== {name}");
+        eprintln!("exit {}", run(&sys, &[name], PruneOptions::default()));
+    }
+    eprintln!("== suggested");
+    let both = [
+        "cask/loose/tap/two",
+        "formula/loose/tap/one",
+        "tap/loose/tap",
+    ];
+    eprintln!("exit {}", run(&sys, &both, PruneOptions::default()));
     assert!(removals(&sys).is_empty(), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_tap_that_packages_come_from_stays() {
+    let out = printed!("used_tap_scenario");
+    let told = |name: &str| {
+        out.split("== ")
+            .find_map(|part| part.strip_prefix(&format!("{name}\n")))
+            .unwrap_or_else(|| panic!("{name}: {out}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    for (tap, package) in [
+        ("me/tap", "formula/Me/Tap/wget"),
+        ("tap/Me/Tap", "formula/Me/Tap/wget"),
+        ("apps/tap", "cask/apps/tap/later"),
+        ("by/short", "formula/short"),
+        ("by/ignore", "formula/by/ignore/kept"),
+        ("svewro/tap", "formula/svewro/tap/heimr"),
+        ("dep/tap", "formula/dep/tap/lib"),
+        ("loose/tap", "formula/loose/tap/one"),
+    ] {
+        let said = told(tap);
+        assert!(said.contains(package), "{tap}: {said}");
+        assert!(said.contains("is still in use"), "{tap}: {said}");
+        assert!(said.contains("exit 2"), "{tap}: {said}");
+        assert_eq!(said.contains("heimr prune "), tap == "loose/tap", "{said}");
+    }
+    let together = "heimr prune cask/loose/tap/two formula/loose/tap/one tap/loose/tap";
+    assert!(told("loose/tap").contains(together), "{out}");
+    for goes in ["me/tap-two", "suggested"] {
+        assert!(
+            told(goes).contains("removes what is listed above"),
+            "{goes}: {out}"
+        );
+        assert!(told(goes).contains("exit 2"), "{goes}: {out}");
+    }
+}
+
+fn formula_needing(name: &str, needs: &[&str]) -> serde_json::Value {
+    let needs: Vec<_> = needs
+        .iter()
+        .map(|n| serde_json::json!({"full_name": n, "version": "1.0"}))
+        .collect();
+    serde_json::json!({
+        "name": name,
+        "full_name": name,
+        "aliases": if name == "xz" { vec!["lzma"] } else { vec![] },
+        "installed": [{"version": "1.0", "installed_on_request": true, "runtime_dependencies": needs}]
+    })
+}
+
+fn needed_mac() -> FakeSystem {
+    let sys = setup("");
+    let info = serde_json::json!({
+        "formulae": [
+            formula_needing("python@3.15", &["xz"]),
+            formula_needing("xz", &[]),
+            formula_needing("zstd", &["lzma"]),
+        ],
+        "casks": [{"token": "gimp", "full_token": "gimp", "depends_on": {"formula": ["zstd"]}}]
+    });
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    sys
+}
+
+#[test]
+fn needed_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = needed_mac();
+    for options in [PruneOptions::default(), PruneOptions::default().yes(true)] {
+        println!("exit {}", run(&sys, &["xz"], options));
+    }
+    let _ = run(&sys, &["zstd"], PruneOptions::default());
+    println!("{} removals", removals(&sys).len());
+}
+
+#[test]
+fn a_formula_that_others_need_is_refused_with_their_names() {
+    let out = printed!("needed_scenario");
+    assert_eq!(
+        out.matches("xz is needed by python@3.15 and zstd").count(),
+        2,
+        "{out}"
+    );
+    assert_eq!(out.matches("exit 2").count(), 2, "{out}");
+    assert!(out.contains("zstd is needed by gimp"), "{out}");
+    assert_eq!(
+        out.matches("Name what needs it as well").count(),
+        3,
+        "{out}"
+    );
+    assert!(
+        out.contains("brew tab --no-installed-on-request --formula xz"),
+        "{out}"
+    );
+    assert!(!out.contains("removes what is listed above"), "{out}");
+    assert!(out.contains("0 removals"), "{out}");
+}
+
+fn advice_scenario_mac(packages: &str) -> FakeSystem {
+    let sys = setup(packages);
+    let mut orphan = formula_needing("orphan", &["user"]);
+    orphan["installed"][0]["installed_on_request"] = false.into();
+    let info = serde_json::json!({
+        "formulae": [
+            orphan,
+            formula_needing("user", &[]),
+            formula_needing("base", &[]),
+            formula_needing("middle", &["base"]),
+            formula_needing("top", &["middle"]),
+        ],
+        "casks": []
+    });
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    sys
+}
+
+#[test]
+fn advice_scenario() {
+    if !child() {
+        return;
+    }
+    for (listed, names) in [
+        ("", vec!["user"]),
+        ("", vec!["user", "orphan"]),
+        ("formulae = [\"middle\"]\n", vec!["base"]),
+        ("formulae = [\"top\"]\n", vec!["base"]),
+        ("ignore = [\"top\"]\n", vec!["base"]),
+    ] {
+        let sys = advice_scenario_mac(listed);
+        println!("exit {}", run(&sys, &names, PruneOptions::default()));
+    }
+}
+
+#[test]
+fn a_refusal_suggests_naming_the_users_only_when_prune_takes_them() {
+    let out = printed!("advice_scenario");
+    assert_eq!(out.matches("exit 2").count(), 5, "{out}");
+    assert!(!out.contains("Name what needs it"), "{out}");
+    assert_eq!(out.matches("others need. Mark ").count(), 5, "{out}");
+    assert!(
+        out.contains("brew tab --no-installed-on-request --formula base"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_needed_formula_goes_together_with_what_needs_it() {
+    let sys = needed_mac();
+    let call = "brew uninstall --formula --force xz python@3.15 zstd";
+    sys.set_output(call, 0, "");
+    sys.set_output("brew uninstall --cask --force gimp", 0, "");
+    sys.set_output_after(call, INFO_CALL, 0, EMPTY_INFO);
+    assert_eq!(
+        run(
+            &sys,
+            &["xz", "python@3.15", "zstd", "gimp"],
+            PruneOptions::default().yes(true)
+        ),
+        0
+    );
+    assert!(sys.called(call), "{:?}", sys.calls());
+}
+
+fn cask_needing(token: &str, needs: &[&str]) -> serde_json::Value {
+    let full = if token == "fuse-t" {
+        "me/tap/fuse-t"
+    } else {
+        token
+    };
+    serde_json::json!({
+        "token": token,
+        "full_token": full,
+        "installed": "1.0",
+        "old_tokens": if token == "macfuse" { vec!["osxfuse"] } else { vec![] },
+        "depends_on": {"cask": needs},
+        "artifacts": []
+    })
+}
+
+fn casks_mac(packages: &str) -> FakeSystem {
+    let sys = setup(packages);
+    let info = serde_json::json!({
+        "formulae": [formula_needing("other", &["macfuse"]), formula_needing("macfuse", &[])],
+        "casks": [
+            cask_needing("macfuse", &[]),
+            cask_needing("fuse-t", &[]),
+            cask_needing("mounty", &["osxfuse"]),
+            cask_needing("vera", &["homebrew/cask/macfuse"]),
+            cask_needing("sshfs", &["fuse-t"]),
+            cask_needing("other-app", &[]),
+            cask_needing("base-app", &[]),
+            cask_needing("middle-app", &["base-app"]),
+            cask_needing("top-app", &["middle-app"]),
+        ]
+    });
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    sys
+}
+
+#[test]
+fn needed_cask_scenario() {
+    if !child() {
+        return;
+    }
+    for (listed, names) in [
+        ("", vec!["cask/macfuse", "other-app"]),
+        ("", vec!["me/tap/fuse-t"]),
+        ("casks = [\"vera\"]\n", vec!["cask/macfuse", "mounty"]),
+        ("casks = [\"top-app\"]\n", vec!["base-app"]),
+    ] {
+        for options in [PruneOptions::default(), PruneOptions::default().yes(true)] {
+            let sys = casks_mac(listed);
+            println!("== {names:?} exit {}", run(&sys, &names, options));
+            println!("{} removals", removals(&sys).len());
+        }
+    }
+}
+
+#[test]
+fn a_cask_that_other_casks_need_is_refused_with_their_names() {
+    let out = printed!("needed_cask_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (said, times) in [
+        ("exit 2", 8),
+        ("0 removals", 8),
+        ("macfuse is needed by mounty and vera", 2),
+        ("me/tap/fuse-t is needed by sshfs", 2),
+        ("macfuse is needed by vera", 2),
+        ("Homebrew does not remove a cask that others need.", 8),
+        ("Name what needs it as well, or let heimr status leave", 4),
+        ("Let heimr status leave macfuse out", 2),
+        ("Let heimr status leave base-app out", 2),
+        ("heimr ignore macfuse", 4),
+        ("heimr ignore me/tap/fuse-t", 2),
+        ("brew tab", 0),
+        ("removes what is listed above", 0),
+    ] {
+        assert_eq!(flat.matches(said).count(), times, "{said}: {out}");
+    }
+}
+
+#[test]
+fn a_needed_cask_goes_together_with_what_needs_it() {
+    let sys = casks_mac("");
+    let call = "brew uninstall --cask --force macfuse mounty vera";
+    sys.set_output(call, 0, "");
+    sys.set_output_after(call, INFO_CALL, 0, EMPTY_INFO);
+    let names = ["cask/macfuse", "mounty", "vera"];
+    let code = run(&sys, &names, PruneOptions::default().yes(true));
+    assert_eq!(code, 0, "{:?}", sys.calls());
+    assert!(sys.called(call), "{:?}", sys.calls());
+}
+
+#[test]
+fn heimr_itself_scenario() {
+    if !child() {
+        return;
+    }
+    for listed in ["", "formulae = [\"svewro/tap/heimr\"]\n"] {
+        for names in [
+            vec!["svewro/tap/heimr"],
+            vec!["heimr"],
+            vec!["short", "heimr"],
+        ] {
+            let sys = setup(listed);
+            let info = serde_json::json!({
+                "formulae": [from_tap("svewro/tap/heimr", true), from_tap("me/tap/short", true)],
+                "casks": []
+            });
+            sys.set_output(INFO_CALL, 0, info.to_string());
+            for options in [PruneOptions::default(), PruneOptions::default().yes(true)] {
+                println!("exit {}", run(&sys, &names, options));
+            }
+            println!("{} removals", removals(&sys).len());
+        }
+    }
+}
+
+#[test]
+fn heimr_does_not_prune_itself() {
+    let out = printed!("heimr_itself_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (said, times) in [
+        ("exit 2", 12),
+        ("0 removals", 6),
+        ("svewro/tap/heimr is heimr itself", 12),
+        (
+            "takes that out first, and with --program the program as well heimr uninstall",
+            12,
+        ),
+        ("removes what is listed above", 0),
+    ] {
+        assert_eq!(flat.matches(said).count(), times, "{said}: {out}");
+    }
+}
+
+#[test]
+fn absent_heimr_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("formulae = [\"svewro/tap/heimr\"]\n");
+    println!("exit {}", run(&sys, &["heimr"], PruneOptions::default()));
+}
+
+#[test]
+fn a_listed_heimr_that_is_not_installed_is_only_listed() {
+    let out = printed!("absent_heimr_scenario");
+    assert!(out.contains("exit 2"), "{out}");
+    assert!(
+        out.contains("formula/svewro/tap/heimr is in the repo"),
+        "{out}"
+    );
+}
+
+#[test]
+fn still_needed_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("");
+    sys.set_output(INFO_CALL, 0, format!(r#"{{"formulae":[{JQ}],"casks":[]}}"#));
+    sys.set_output_full(
+        "brew uninstall --formula --force jq",
+        1,
+        "",
+        "Error: Refusing to uninstall /opt/homebrew/Cellar/jq/1.8.1\nbecause it is required by yq and zstd, which are currently installed.\nYou can override this and force removal with:\n  brew uninstall --ignore-dependencies jq\n",
+    );
+    let _ = run(&sys, &["jq"], PruneOptions::default().yes(true));
+}
+
+#[test]
+fn a_refusal_of_homebrew_keeps_its_reason() {
+    let out = printed!("still_needed_scenario");
+    assert!(
+        out.contains("Refusing to uninstall /opt/homebrew/Cellar/jq/1.8.1 because it is required by yq and zstd, which are currently installed"),
+        "{out}"
+    );
+}
+
+const CRATES: &str = "/Users/test/.cargo/.crates2.json";
+
+const TRUNK: &[u8] =
+    br#"{"installs":{"trunk 0.21.0 (registry+https://github.com/rust-lang/crates.io-index)":{}}}"#;
+
+fn with_trunk(packages: &str) -> FakeSystem {
+    let sys = setup(packages);
+    sys.add_file(Path::new(CRATES), TRUNK);
+    sys
+}
+
+#[test]
+fn cargo_removes_a_crate_only_after_yes() {
+    let sys = with_trunk("");
+    let removal = "cargo uninstall trunk";
+    sys.set_output(removal, 0, "");
+    sys.set_file_after(removal, Path::new(CRATES), br#"{"installs":{}}"#);
+    assert_eq!(run(&sys, &["trunk"], PruneOptions::default()), 2);
+    assert!(!sys.called(removal), "{:?}", sys.calls());
+    assert_eq!(run(&sys, &["trunk"], PruneOptions::default().yes(true)), 0);
+    assert!(sys.called(removal), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_crate_that_stays_is_reported() {
+    let sys = with_trunk("");
+    sys.set_output("cargo uninstall trunk", 0, "");
+    assert_eq!(run(&sys, &["trunk"], PruneOptions::default().yes(true)), 1);
+    let sys = with_trunk("");
+    sys.set_output("cargo uninstall trunk", 101, "");
+    assert_eq!(run(&sys, &["trunk"], PruneOptions::default().yes(true)), 1);
+}
+
+#[test]
+fn a_crate_the_repo_lists_or_ignores_stays() {
+    for list in ["cargo = [\"trunk\"]\n", "ignore = [\"trunk\"]\n"] {
+        let sys = with_trunk(list);
+        sys.set_output("cargo uninstall trunk", 0, "");
+        assert_eq!(run(&sys, &["trunk"], PruneOptions::default().yes(true)), 2);
+        assert!(!sys.called("cargo uninstall"), "{list}");
+    }
+}
+
+fn with_loose_tap() -> FakeSystem {
+    let sys = setup("");
+    sys.set_output("brew tap", 0, "loose/tap\n");
+    let info = serde_json::json!({
+        "formulae": [from_tap("loose/tap/one", true)],
+        "casks": []
+    });
+    sys.set_output(INFO_CALL, 0, info.to_string());
+    sys
+}
+
+const ONE: &str = "brew uninstall --formula --force loose/tap/one";
+
+const UNTAP: &str = "brew untap loose/tap";
+
+#[test]
+fn a_tap_goes_after_its_last_package() {
+    let sys = with_loose_tap();
+    sys.set_output(ONE, 0, "");
+    sys.set_output_after(ONE, INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output(UNTAP, 0, "");
+    sys.set_output_after(UNTAP, "brew tap", 0, "");
+    let both = ["tap/loose/tap", "loose/tap/one"];
+    assert_eq!(run(&sys, &both, PruneOptions::default().yes(true)), 0);
+    let mut calls = sys.calls();
+    calls.retain(|c| c == ONE || c == UNTAP);
+    assert_eq!(calls, [ONE, UNTAP]);
+}
+
+#[test]
+fn a_tap_stays_when_its_package_does() {
+    let sys = with_loose_tap();
+    sys.set_output(ONE, 1, "");
+    sys.set_output(UNTAP, 0, "");
+    let both = ["loose/tap", "loose/tap/one"];
+    assert_eq!(run(&sys, &both, PruneOptions::default().yes(true)), 1);
+    assert!(sys.called(ONE), "{:?}", sys.calls());
+    assert!(!sys.called(UNTAP), "{:?}", sys.calls());
+}
+
+#[test]
+fn unread_taps_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("");
+    sys.set_output("brew tap", 1, "");
+    for name in ["loose/tap", "tap/loose/tap"] {
+        println!("exit {}", run(&sys, &[name], PruneOptions::default()));
+    }
+}
+
+#[test]
+fn a_tap_homebrew_does_not_list_is_not_called_unknown() {
+    let out = printed!("unread_taps_scenario");
+    let said = "could not read what is installed from your taps";
+    assert_eq!(out.matches(said).count(), 2, "{out}");
+    assert_eq!(out.matches("exit 1").count(), 2, "{out}");
 }
 
 #[test]
@@ -521,6 +1626,23 @@ fn app_store_password_scenario() {
 }
 
 #[test]
+fn quiet_app_store_scenario() {
+    if child() {
+        crate::support::quiet();
+        app_store_password_scenario();
+    }
+}
+
+#[test]
+fn a_quiet_prune_says_that_an_app_was_left_out() {
+    let out = printed!("quiet_app_store_scenario");
+    assert!(
+        out.contains("Nothing removed; 1 App Store app was left out."),
+        "{out}"
+    );
+}
+
+#[test]
 fn an_app_store_app_that_needs_a_password_says_how_to_enter_it() {
     let out = printed!("app_store_password_scenario");
     assert!(
@@ -646,6 +1768,19 @@ fn npm_uv_vscode_and_go_tools_go_with_their_own_commands() {
 }
 
 #[test]
+fn a_go_program_whose_module_only_begins_alike_stays() {
+    let sys = tools_mac();
+    let path = "/Users/test/go/bin/goplsd";
+    sys.add_file(Path::new(path), b"binary");
+    let module = format!("{path}: go1.26.0\n\tpath\tgolang.org/x/tools/goplsd\n");
+    sys.set_output(&format!("go version -m {path}"), 0, module);
+    let name = ["golang.org/x/tools/gopls"];
+    assert_eq!(run(&sys, &name, PruneOptions::default().yes(true)), 0);
+    assert!(!exists(&sys, "/Users/test/go/bin/gopls"));
+    assert!(exists(&sys, path), "{:?}", removals(&sys));
+}
+
+#[test]
 fn a_tool_that_refuses_is_still_there() {
     let sys = tools_mac();
     sys.set_output_full(
@@ -658,6 +1793,71 @@ fn a_tool_that_refuses_is_still_there() {
         run(&sys, &["typescript"], PruneOptions::default().yes(true)),
         1
     );
+}
+
+const FROM_HOMEBREW: [(&str, &str, &str, &str, &str); 2] = [
+    (
+        "node",
+        "npm",
+        "typescript",
+        "npm uninstall -g typescript",
+        "npm ls -g --json --depth=0",
+    ),
+    (
+        "uv",
+        "uv",
+        "black",
+        "uv tool uninstall black",
+        "uv tool list",
+    ),
+];
+
+#[test]
+fn tool_from_homebrew_scenario() {
+    if !child() {
+        return;
+    }
+    for (formula, cmd, package, call, list) in FROM_HOMEBREW {
+        for refused in [false, true] {
+            let sys = tools_mac();
+            let there = JQ.replace("jq", formula);
+            let info = format!(r#"{{"formulae":[{there}],"casks":[]}}"#);
+            sys.set_output(INFO_CALL, 0, info);
+            let removal = format!("brew uninstall --formula --force {formula}");
+            sys.set_output(&removal, 0, "");
+            sys.set_output_after(&removal, INFO_CALL, 0, EMPTY_INFO);
+            sys.without_tool_after(&removal, cmd);
+            sys.set_output_full(call, i32::from(refused), "", "EACCES\n");
+            if !refused {
+                let empty = if cmd == "npm" {
+                    r#"{"dependencies":{}}"#
+                } else {
+                    ""
+                };
+                sys.set_output_after(call, list, 0, empty);
+            }
+            let names = [&format!("formula/{formula}"), package];
+            let code = run(&sys, &names, PruneOptions::default().yes(true));
+            let calls = removals(&sys);
+            println!("{package} {refused}: exit {code}, {}", calls.join(" then "));
+        }
+    }
+}
+
+#[test]
+fn a_package_goes_before_the_formula_that_brought_its_tool() {
+    let out = printed!("tool_from_homebrew_scenario");
+    for (formula, _, package, call, _) in FROM_HOMEBREW {
+        let calls = format!("{call} then brew uninstall --formula --force {formula}");
+        for told in [
+            format!("{package} removed"),
+            format!("{package} false: exit 0, {calls}"),
+            format!("still there: {package} (EACCES)"),
+            format!("{package} true: exit 1, {calls}"),
+        ] {
+            assert_eq!(out.matches(&told).count(), 1, "{told}: {out}");
+        }
+    }
 }
 
 #[test]
@@ -1403,6 +2603,109 @@ fn a_formula_named_with_the_wrong_kind_is_not_found() {
     assert!(removals(&sys).is_empty(), "{:?}", sys.calls());
 }
 
+const DECOMPOSED: &str = "/Applications/U\u{308}bersicht.app";
+
+fn umlaut_mac(packages: &str) -> FakeSystem {
+    let sys = setup(packages);
+    let app = "\u{dc}bersicht.app";
+    cask_index(&sys, "ubersicht", &["\u{dc}bersicht"], &[app]);
+    sys.add_file(&Path::new(DECOMPOSED).join("Contents/Info.plist"), PLIST);
+    sys.set_output(&format!("test -w {DECOMPOSED}"), 0, "");
+    sys.set_output("ps -A -o comm=", 0, "/sbin/launchd\n");
+    sys.set_output(
+        "brew info --cask --json=v2 ubersicht",
+        0,
+        serde_json::json!({"casks": [{"artifacts": [{"app": [app]}]}]}).to_string(),
+    );
+    sys
+}
+
+#[test]
+fn an_app_with_a_decomposed_umlaut_is_found_by_its_typed_name() {
+    for name in ["\u{dc}bersicht", "U\u{308}bersicht", "ubersicht"] {
+        let sys = umlaut_mac("");
+        assert_eq!(run(&sys, &[name], PruneOptions::default()), 2, "{name}");
+        assert!(trashed(&sys).is_empty(), "{:?}", sys.calls());
+        let yes = PruneOptions::default().yes(true);
+        assert_eq!(run(&sys, &[name], yes), 0, "{name}");
+        assert_eq!(trashed(&sys), [format!("/usr/bin/trash -s {DECOMPOSED}")]);
+    }
+}
+
+#[test]
+fn a_listed_cask_whose_app_has_a_decomposed_umlaut_is_taken_over() {
+    let sys = umlaut_mac("casks = [\"ubersicht\"]\n");
+    let (ctx, mut state) = load(&sys);
+    let bundle = "brew bundle install --no-upgrade --verbose --file /tmp/heimr-Brewfile";
+    sys.set_output(bundle, 0, "");
+    sys.set_output("test -w /Applications/\u{dc}bersicht.app", 0, "");
+    let options = ApplyOptions::default().all(true).yes(true);
+    let rows = commands::collect(&ctx, &state, Some("packages"), None).unwrap();
+    assert!(
+        matches!(rows[0].entry.mac, Some(Val::Manual(_))),
+        "{:?}",
+        rows[0].entry
+    );
+    commands::apply(&ctx, &mut state, Some("packages"), None, options).unwrap();
+    assert!(sys.called(bundle), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_cask_with_two_decomposed_apps_is_taken_over() {
+    let sys = setup("casks = [\"ubersicht\"]\n");
+    let apps = ["\u{dc}bersicht.app", "\u{dc}bersicht Helfer.app"];
+    cask_index(&sys, "ubersicht", &["\u{dc}bersicht"], &apps);
+    for app in apps {
+        let on_disk = heimr::unicode::decomposed(app);
+        sys.add_dir(&Path::new("/Applications").join(on_disk));
+        sys.set_output(&format!("test -w /Applications/{app}"), 0, "");
+    }
+    let (ctx, mut state) = load(&sys);
+    let bundle = "brew bundle install --no-upgrade --verbose --file /tmp/heimr-Brewfile";
+    sys.set_output(bundle, 0, "");
+    let options = ApplyOptions::default().all(true).yes(true);
+    commands::apply(&ctx, &mut state, Some("packages"), None, options).unwrap();
+    assert!(sys.called(bundle), "{:?}", sys.calls());
+}
+
+#[test]
+fn an_app_in_a_decomposed_folder_of_a_listed_cask_belongs_to_that_cask() {
+    let sys = setup("casks = [\"buero\"]\n");
+    let payload = serde_json::json!({
+        "metadata": {"generated_at": 1},
+        "formulae": {},
+        "casks": {"buero": {"names": ["B\u{fc}ro"], "version": "1", "raw_artifacts": [
+            [":uninstall", {":delete": "/Applications/B\u{fc}ro"}],
+            [":pkg", ["buero.pkg"]]
+        ]}}
+    });
+    let index = serde_json::json!({"payload": payload.to_string(), "signatures": []});
+    sys.add_file(Path::new(INDEX), index.to_string().as_bytes());
+    sys.add_dir(Path::new("/Applications/Bu\u{308}ro/Rechnung.app"));
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("packages"), None).unwrap();
+    assert_eq!(rows[0].entry.mac, Some(Val::Manual(None)));
+}
+
+#[test]
+fn a_running_app_with_an_umlaut_stays() {
+    let sys = umlaut_mac("");
+    sys.set_output(
+        "ps -A -o comm=",
+        0,
+        "/Applications/\u{dc}bersicht.app/Contents/MacOS/x\n",
+    );
+    let yes = PruneOptions::default().yes(true);
+    assert_eq!(run(&sys, &["ubersicht"], yes), 1);
+    assert!(trashed(&sys).is_empty(), "{:?}", sys.calls());
+    let utf8 = ("LC_ALL".to_string(), "en_US.UTF-8".to_string());
+    assert_eq!(
+        sys.environment_of("ps -A -o comm="),
+        Some(vec![utf8]),
+        "ps escapes the name without a UTF-8 locale"
+    );
+}
+
 #[test]
 fn copies_that_differ_only_in_case_are_one_app() {
     let sys = setup("");
@@ -1801,4 +3104,44 @@ fn a_cask_stays_when_ps_cannot_say_whether_its_app_runs() {
     assert_eq!(run(&sys, &["zed"], PruneOptions::default().yes(true)), 2);
     assert!(removals(&sys).is_empty(), "{:?}", sys.calls());
     assert!(sys.called("ps -A -o comm="), "{:?}", sys.calls());
+}
+
+#[test]
+fn an_app_left_out_beside_a_removed_package_is_no_full_success() {
+    let sys = setup("");
+    sys.set_output(INFO_CALL, 0, format!(r#"{{"formulae":[{JQ}],"casks":[]}}"#));
+    let call = "brew uninstall --formula --force jq";
+    sys.set_output(call, 0, "Uninstalling jq\n");
+    sys.set_output_after(call, INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output("mas list", 0, "424389933  Final Cut Pro  (10.6.1)\n");
+    sys.set_output("/usr/bin/sudo -n true", 1, "");
+    let names = ["jq", "Final Cut Pro"];
+    assert_eq!(run(&sys, &names, PruneOptions::default().yes(true)), 2);
+    assert_eq!(removals(&sys), [call]);
+}
+
+#[test]
+fn prune_unread_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup("");
+    let first = format!(r#"{{"formulae":[{JQ}],"casks":[]}}"#);
+    sys.set_outputs_in_order(INFO_CALL, &[(0, first.into_bytes()), (1, Vec::new())]);
+    sys.set_output(
+        "brew bundle cleanup --no-cargo --file /tmp/heimr-Brewfile",
+        0,
+        "",
+    );
+    let (ctx, _) = load(&sys);
+    commands::prune(&ctx, PruneOptions::default()).unwrap();
+}
+
+#[test]
+fn prune_says_so_when_it_could_not_read_what_it_leaves_alone() {
+    let out = printed!("prune_unread_scenario");
+    assert!(
+        out.contains("could not read what else is installed"),
+        "{out}"
+    );
 }

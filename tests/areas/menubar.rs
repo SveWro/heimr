@@ -146,6 +146,7 @@ fn a_menu_extra_name_with_a_path_is_skipped_and_stops_apply() {
         "defaults export com.apple.systemuiserver -",
         &dict(&[("menuExtras", Value::Array(vec![]))]),
     );
+    sys.add_dir(Path::new(&heimr::areas::menubar::extra_path("Bluetooth")));
     let (ctx, mut state) = load(&sys);
     let rows = commands::collect(&ctx, &state, Some("menubar"), None).unwrap();
     let ids: Vec<String> = rows.iter().map(|r| r.entry.id.to_string()).collect();
@@ -281,6 +282,35 @@ fn menubar_hide_extra() {
 }
 
 #[test]
+fn a_shown_extra_can_still_be_captured_after_another_one() {
+    use heimr::areas::menubar::extra_path;
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let shown = Value::Array(vec![
+        s(&extra_path("TimeMachine")),
+        s(&extra_path("VPN")),
+        s(&extra_path("Volume")),
+    ]);
+    sys.set_plist(
+        "defaults export com.apple.systemuiserver -",
+        &dict(&[("menuExtras", shown)]),
+    );
+    for name in ["TimeMachine", "VPN"] {
+        let (ctx, mut state) = load(&sys);
+        let options = CaptureOptions::default().yes(true);
+        let area = Some("menubar");
+        commands::capture_to(&ctx, &mut state, area, Some(name), options).unwrap();
+    }
+    let (_, shown) = extras_of(&sys, "Air");
+    assert_eq!(shown, ["TimeMachine", "VPN"]);
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("menubar"), None).unwrap();
+    assert!(rows.iter().all(|r| r.status == Status::InSync));
+    let offered = commands::undeclared(&ctx, &rows, Some("menubar"), None);
+    assert_eq!(offered.len(), 1);
+    assert_eq!(offered[0].entry.key(), "menubar/extra/Volume");
+}
+
+#[test]
 fn menubar_apply_refuses_a_domain_whose_export_does_not_parse() {
     let sys = setup_as(
         "TestMac",
@@ -350,7 +380,7 @@ fn capture_keeps_the_menubar_table_where_it_is() {
 }
 
 #[test]
-fn a_menu_extra_without_its_bundle_is_left_out_and_not_called_applied() {
+fn a_menu_extra_this_mac_does_not_have_is_skipped() {
     let sys = setup_as(
         "Air",
         "[machine.Air]\n\n[menubar]\nshow_extras = [\"Bluetooth\"]\n",
@@ -373,5 +403,7 @@ fn a_menu_extra_without_its_bundle_is_left_out_and_not_called_applied() {
         "{:?}",
         sys.calls()
     );
-    assert_ne!(code, 0);
+    assert_eq!(code, 0);
+    assert!(!sys.called("killall SystemUIServer"), "{:?}", sys.calls());
+    assert!(!sys.called("defaults write"), "{:?}", sys.calls());
 }

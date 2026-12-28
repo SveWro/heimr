@@ -1,4 +1,4 @@
-use crate::support::{dict, int, load, s, setup_as, text, xml};
+use crate::support::{dict, int, load, row_status, s, setup_as, text, xml};
 use heimr::areas::menubar::extra_path;
 use heimr::commands;
 use heimr::commands::{ApplyOptions, CaptureOptions, StatusOptions};
@@ -6,7 +6,7 @@ use heimr::ctx::Ctx;
 use heimr::edit::Setting;
 use heimr::fake::FakeSystem;
 use heimr::model::Status;
-use heimr::state::State;
+use heimr::state::{Claim, Named, Reader, State};
 use heimr::system::System;
 use plist::Value;
 use std::collections::BTreeMap;
@@ -447,6 +447,61 @@ fn old_last_synced_hashes_migrate_to_the_mode_aware_form() {
     );
 }
 
+#[test]
+fn a_mode_dropped_or_added_together_with_new_content_is_applied() {
+    use heimr::areas::files::sha256;
+    let status_of_file = |config: &str, repo: (&[u8], u32), mac: (&[u8], u32), last: &str| {
+        let sys = setup_as("Air", config);
+        sys.write(Path::new("/repo/files/home/.a"), repo.0, Some(repo.1))
+            .unwrap();
+        sys.write(Path::new("/Users/test/.a"), mac.0, Some(mac.1))
+            .unwrap();
+        let (ctx, mut state) = load(&sys);
+        let last = format!("sha256:{}{last}", sha256(b"one\n"));
+        state.set("files/.a", last);
+        let rows = commands::collect(&ctx, &state, Some("files"), None).unwrap();
+        rows[0].status
+    };
+    let plain = "[machine.Air]\n";
+    let with_mode = "[machine.Air]\n\n[files.mode]\n\".a\" = \"700\"\n";
+    let (one, two): (&[u8], &[u8]) = (b"one\n", b"two\n");
+    for (config, repo, mac, last, expected) in [
+        (plain, (two, 0o644), (one, 0o600), " 600", Status::Apply),
+        (plain, (two, 0o755), (one, 0o755), " 755", Status::Apply),
+        (plain, (one, 0o644), (two, 0o600), " 600", Status::Capture),
+        (plain, (one, 0o644), (one, 0o755), " 600", Status::Capture),
+        (plain, (two, 0o644), (two, 0o755), " 600", Status::Conflict),
+        (with_mode, (two, 0o644), (one, 0o755), " +x", Status::Apply),
+        (
+            with_mode,
+            (two, 0o644),
+            (one, 0o644),
+            " +x",
+            Status::Conflict,
+        ),
+        (
+            with_mode,
+            (two, 0o644),
+            (one, 0o600),
+            " 700",
+            Status::Conflict,
+        ),
+        (
+            with_mode,
+            (one, 0o644),
+            (one, 0o600),
+            " 700",
+            Status::Capture,
+        ),
+    ] {
+        assert_eq!(
+            status_of_file(config, repo, mac, last),
+            expected,
+            "last{last}, repo {repo:?}, mac {mac:?}, {config}"
+        );
+    }
+}
+
 fn status(rows: &[commands::Row], id: &str) -> Status {
     rows.iter()
         .find(|r| r.entry.id == id)
@@ -500,6 +555,68 @@ fn capture_leaves_the_last_synced_value_to_the_next_status() {
         Status::Capture,
         "a thrown-away capture keeps the Mac's change pending"
     );
+}
+
+fn capture_what_changed(sys: &FakeSystem, value: i64) {
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(value))]));
+    let (ctx, mut state) = load(sys);
+    let code = commands::capture_to(
+        &ctx,
+        &mut state,
+        Some("defaults"),
+        None,
+        CaptureOptions::default().yes(true),
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn a_second_capture_takes_the_next_change_as_well() {
+    let config = "[machine.Air]\n\n[defaults.\"dev.t\"]\nk = 1\n";
+    let sys = setup_as("Air", config);
+    let (_, mut state) = load(&sys);
+    state.set("defaults/dev.t/k", "i:1".into());
+    state.save(&sys).unwrap();
+    capture_what_changed(&sys, 2);
+    capture_what_changed(&sys, 3);
+    assert!(text(&sys).contains("k = 3"), "{}", text(&sys));
+    sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+    assert_eq!(
+        status_of(&sys, "defaults", "defaults/dev.t/k").0,
+        Status::Capture
+    );
+}
+
+#[test]
+fn a_change_after_a_first_capture_is_no_first_contact() {
+    let sys = setup_as("Air", "[machine.Air]\n\n[defaults.\"dev.t\"]\nk = 1\n");
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(2))]));
+    let (ctx, mut state) = load(&sys);
+    commands::capture(&ctx, &mut state, Some("defaults"), None, true).unwrap();
+    assert!(text(&sys).contains("k = 2"), "{}", text(&sys));
+    capture_what_changed(&sys, 3);
+    assert!(text(&sys).contains("k = 3"), "{}", text(&sys));
+}
+
+#[test]
+fn a_status_after_a_capture_forgets_the_value_before_it() {
+    let sys = setup_as("Air", "[machine.Air]\n\n[defaults.\"dev.t\"]\nk = 1\n");
+    let (_, mut state) = load(&sys);
+    state.set("defaults/dev.t/k", "i:1".into());
+    state.save(&sys).unwrap();
+    capture_what_changed(&sys, 2);
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(1))]));
+    let (ctx, mut state) = load(&sys);
+    let options = StatusOptions::default();
+    commands::status(&ctx, &mut state, Some("defaults"), None, options).unwrap();
+    assert_eq!(state.get("defaults/dev.t/k"), Some("i:2"));
+    assert_eq!(
+        status_of(&sys, "defaults", "defaults/dev.t/k").0,
+        Status::Capture
+    );
+    let saved = sys.file_text(Path::new("/state.json")).unwrap();
+    assert!(!saved.contains("captured"), "{saved}");
 }
 
 #[test]
@@ -648,10 +765,15 @@ fn remembered(sys: &FakeSystem) -> Option<String> {
 
 fn written_as(sys: &FakeSystem, machine: &str, only_reads: bool, named_other: bool) -> bool {
     let mut state = State::load(sys, Path::new("/state.json")).unwrap();
-    state.read_as(heimr::state::Reader {
+    state.read_as(Reader {
         machine: machine.to_string(),
+        earlier: None,
+        set_up: None,
         only_reads,
-        named_other,
+        claim: match named_other {
+            true => Claim::WhenFree,
+            false => Claim::Always,
+        },
     });
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let value = format!(
@@ -675,8 +797,12 @@ fn the_remembered_state_belongs_to_one_mac() {
     assert!(!written_as(&sys, "Mini", true, false));
     assert!(written_as(&sys, "Air", true, false));
     assert!(
-        written_as(&sys, "Mini", false, true),
-        "a command that writes takes it over"
+        !written_as(&sys, "Mini", false, true),
+        "a command that writes under another name leaves it alone"
+    );
+    assert!(
+        written_as(&sys, "Mini", false, false),
+        "a Mac that got a new name goes on with it"
     );
     assert!(!written_as(&sys, "Air", true, false));
     let state = State::load(&sys, Path::new("/state.json")).unwrap();
@@ -732,6 +858,137 @@ fn a_whole_status_forgets_what_the_repo_no_longer_lists() {
     assert!(saved.contains("defaults/dev.test/a"), "{saved}");
 }
 
+fn whole_status(sys: &FakeSystem, config: &str) -> State {
+    sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+    let (ctx, mut state) = load(sys);
+    commands::status(&ctx, &mut state, None, None, StatusOptions::default()).unwrap();
+    state
+}
+
+#[test]
+fn a_look_a_menu_extra_and_a_dock_the_repo_dropped_are_forgotten_as_well() {
+    let own = "[machine.Air]\n";
+    let sys = setup_as("Air", own);
+    let shown = Value::Array(vec![s(&extra_path("Clock"))]);
+    sys.set_plist(
+        "defaults export com.apple.systemuiserver -",
+        &dict(&[("menuExtras", shown)]),
+    );
+    sys.set_plist("defaults export com.apple.dock -", &dict(&[]));
+    let looks = dict(&[("AppleShowScrollBars", s("Always"))]);
+    sys.set_plist("defaults export NSGlobalDomain -", &looks);
+    let listed = format!(
+        "{own}\n[appearance]\nscrollbars = \"Always\"\n\n[menubar]\nshow_extras = [\"Clock\"]\n\n[dock]\nleft = []\n"
+    );
+    let keys = ["appearance/scrollbars", "menubar/extra/Clock", "dock/left"];
+    let state = whole_status(&sys, &listed);
+    for key in keys {
+        assert!(state.get(key).is_some(), "{key}");
+    }
+    let state = whole_status(&sys, &format!("{own}\n[manage]\nappearance = false\n"));
+    assert!(state.get(keys[0]).is_some());
+    let state = whole_status(&sys, own);
+    for key in keys {
+        assert!(!state.knows(key), "{key}");
+    }
+    whole_status(&sys, own);
+    let other = format!("{own}\n[appearance]\nscrollbars = \"Automatic\"\n");
+    sys.add_file(Path::new("/repo/heimr.toml"), other.as_bytes());
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("appearance"), None).unwrap();
+    assert_eq!(row_status(&rows, keys[0]), Status::New);
+}
+
+#[test]
+fn a_whole_domain_with_a_damaged_file_in_the_repo_is_not_forgotten() {
+    let config = "[machine.Air]\n\n[defaults_whole]\n\"dev.w\" = \"files/w.plist\"\n";
+    let sys = setup_as("Air", config);
+    let kept = dict(&[("a", int(1))]);
+    sys.set_plist("defaults export dev.w -", &kept);
+    let file = Path::new("/repo/files/w.plist");
+    sys.add_file(file, &xml(&kept));
+    let key = "defaults/whole:dev.w";
+    assert!(whole_status(&sys, config).get(key).is_some());
+    sys.add_file(file, b"no plist");
+    assert!(whole_status(&sys, config).get(key).is_some());
+}
+
+#[test]
+fn a_whole_status_spares_only_the_area_it_cannot_read() {
+    let sys = remembering_mac();
+    sys.set_output("brew info --json=v2 --installed", 1, "");
+    let (ctx, mut state) = load(&sys);
+    state.set("packages/formula/jq", "present".into());
+    commands::status(&ctx, &mut state, None, None, StatusOptions::default()).unwrap();
+    assert_eq!(state.get("defaults/dev.test/gone"), None);
+    assert_eq!(state.get("packages/formula/jq"), Some("present"));
+}
+
+#[test]
+fn a_slow_read_leaves_what_another_command_remembered_meanwhile() {
+    let path = Path::new("/state.json");
+    let sys = remembering_mac();
+    let mut slow = State::load_unlocked(&sys, path).unwrap();
+    let mut quick = State::load(&sys, path).unwrap();
+    quick.set("defaults/dev.test/gone", "i:6".into());
+    quick.set("defaults/dev.test/a", "i:7".into());
+    quick.mark_captured("defaults/dev.test/b", "i:8".into());
+    quick.forget("defaults/dev.test/c");
+    quick.save(&sys).unwrap();
+    slow.forget("defaults/dev.test/gone");
+    slow.set("defaults/dev.test/a", "i:1".into());
+    slow.set("defaults/dev.test/b", "i:2".into());
+    slow.set("defaults/dev.test/d", "i:3".into());
+    slow.save(&sys).unwrap();
+    let kept = State::load(&sys, path).unwrap();
+    assert_eq!(kept.get("defaults/dev.test/gone"), Some("i:6"));
+    assert_eq!(kept.get("defaults/dev.test/a"), Some("i:7"));
+    assert_eq!(kept.captured("defaults/dev.test/b"), Some("i:8"));
+    assert_eq!(kept.get("defaults/dev.test/b"), None);
+    assert_eq!(kept.get("defaults/dev.test/d"), Some("i:3"));
+    slow.set("defaults/dev.test/a", "i:9".into());
+    slow.save(&sys).unwrap();
+    let kept = State::load(&sys, path).unwrap();
+    assert_eq!(kept.get("defaults/dev.test/a"), Some("i:9"));
+}
+
+#[test]
+fn a_slow_read_leaves_a_state_that_another_mac_took_over() {
+    let path = Path::new("/state.json");
+    let sys = remembering_mac();
+    let reader = |machine: &str, only_reads| Reader {
+        machine: machine.into(),
+        earlier: None,
+        set_up: None,
+        only_reads,
+        claim: Claim::Always,
+    };
+    let mut slow = State::load_unlocked(&sys, path).unwrap();
+    slow.read_as(reader("Air", true));
+    let mut mini = State::load(&sys, path).unwrap();
+    mini.read_as(reader("Mini", false));
+    mini.set("defaults/dev.test/m", "i:2".into());
+    mini.save(&sys).unwrap();
+    slow.set("defaults/dev.test/n", "i:1".into());
+    slow.save(&sys).unwrap();
+    let kept = State::load(&sys, path).unwrap();
+    assert_eq!(kept.owner(), Some("Mini"));
+    assert_eq!(kept.get("defaults/dev.test/n"), None);
+}
+
+#[test]
+fn a_mac_without_a_section_can_read_its_config_again() {
+    let sys = setup_as("Unlisted", "[machine.Air]\n");
+    let ctx = Ctx::load(&sys, Some(PathBuf::from("/repo")), None, None).unwrap();
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        b"[machine.Air]\n\n[settings]\ncatalog = \"list.md\"\n",
+    );
+    let again = ctx.reread().unwrap();
+    assert_eq!(heimr::docs::catalog_rel(&again), "list.md");
+    assert!(!again.machine_explicit);
+}
+
 #[test]
 fn an_unreadable_state_file_says_that_it_can_go() {
     let sys = setup_as("Air", ONE_KEY);
@@ -760,6 +1017,20 @@ fn the_context_for_switching_off_needs_no_config_that_loads() {
 }
 
 #[test]
+fn a_command_that_only_reads_goes_on_when_the_state_file_cannot_be_written() {
+    let sys = remembering_mac();
+    let (_, mut state) = load(&sys);
+    sys.add_symlink(Path::new("/state.json.tmp"), b"elsewhere");
+    state.set("defaults/dev.test/a", "i:2".into());
+    assert!(state.save(&sys).is_err(), "a command that writes says so");
+    let mut reading = State::load_unlocked(&sys, Path::new("/state.json")).unwrap();
+    reading.set("defaults/dev.test/a", "i:2".into());
+    reading.save(&sys).unwrap();
+    let kept = sys.file_text(Path::new("/state.json")).unwrap();
+    assert!(kept.contains("i:1") && !kept.contains("i:2"), "{kept}");
+}
+
+#[test]
 fn a_state_file_that_broke_after_loading_is_not_overwritten() {
     let sys = remembering_mac();
     let (_, mut state) = load(&sys);
@@ -771,4 +1042,78 @@ fn a_state_file_that_broke_after_loading_is_not_overwritten() {
         "{err:#}"
     );
     assert_eq!(sys.file_text(Path::new("/state.json")).unwrap(), "{ broken");
+}
+
+#[test]
+fn a_rename_noted_without_files_and_what_a_running_command_remembers_both_stay() {
+    let path = Path::new("/state.json");
+    let sys = remembering_mac();
+    let note = |id: &str| {
+        let ids = std::collections::BTreeSet::from([id.to_string()]);
+        State::note_without_files(&sys, path, ids).unwrap();
+    };
+    note("first");
+    let mut running = State::load(&sys, path).unwrap();
+    note("second");
+    running.set("defaults/dev.test/n", "i:1".into());
+    running.save(&sys).unwrap();
+    note("third");
+    running.set("defaults/dev.test/m", "i:2".into());
+    running.save(&sys).unwrap();
+    let kept = State::load(&sys, path).unwrap();
+    for id in ["first", "second", "third"] {
+        assert!(kept.has_no_files_since(id), "{id}");
+    }
+    assert_eq!(kept.named().len(), 1);
+    assert_eq!(kept.get("defaults/dev.test/n"), Some("i:1"));
+    assert_eq!(kept.get("defaults/dev.test/m"), Some("i:2"));
+}
+
+#[test]
+fn the_owner_of_a_state_from_before_0_4_0_counts_as_its_first_name() {
+    let path = Path::new("/state.json");
+    let sys = FakeSystem::new("Air");
+    let names = |sys: &FakeSystem| {
+        let state = State::load(sys, path).unwrap();
+        let names = state.named().iter().map(|one| one.name.clone());
+        names.collect::<Vec<_>>().join(" ")
+    };
+    sys.add_file(path, b"{\"entries\": {}}");
+    assert_eq!(names(&sys), "");
+    sys.add_file(path, b"{\"machine\": \"Air\", \"entries\": {}}");
+    assert_eq!(names(&sys), "Air");
+    assert!(written_as(&sys, "Studio", false, false));
+    assert_eq!(names(&sys), "Air Studio");
+    assert!(written_as(&sys, "Air", false, false));
+    assert_eq!(names(&sys), "Air Studio");
+}
+
+#[test]
+fn a_state_without_an_owner_does_not_claim_to_know_the_renames() {
+    let path = Path::new("/state.json");
+    let older = br#"{"entries": {"defaults/dev.t/k": {"value": "i:1", "at": 1}}}"#;
+    for (held, knows) in [(None, 1), (Some(&older[..]), 0)] {
+        let sys = FakeSystem::new("Air");
+        if let Some(held) = held {
+            sys.add_file(path, held);
+        }
+        let mut state = State::load(&sys, path).unwrap();
+        state.read_as(Reader {
+            machine: "Air".to_string(),
+            earlier: None,
+            set_up: Some(Named {
+                name: "Air".to_string(),
+                knows: ["0001-aaaaaaaaaaaa".to_string()].into(),
+                ..Named::default()
+            }),
+            only_reads: false,
+            claim: Claim::Always,
+        });
+        state.set("defaults/dev.t/other", "i:2".to_string());
+        state.save(&sys).unwrap();
+        let state = State::load(&sys, path).unwrap();
+        assert_eq!(state.owner(), Some("Air"));
+        assert_eq!(state.named().len(), 1);
+        assert_eq!(state.named()[0].knows.len(), knows);
+    }
 }

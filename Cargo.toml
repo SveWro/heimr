@@ -1,6 +1,6 @@
 [package]
 name = "heimr"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 description = "Sync the setup of your Macs with a Git repository in both directions"
 license = "GPL-3.0-only"
@@ -23,7 +23,7 @@ path = "src/main.rs"
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"
-plist = "1"
+plist = { version = "~1.10", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

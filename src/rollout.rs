@@ -1,3 +1,4 @@
+use std::ops::Range;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::mpsc;
 
@@ -23,6 +24,21 @@ impl Rollout {
             out.push_str(&format!(" --max-failures {m}"));
         }
         out
+    }
+
+    fn turns(&self, count: usize) -> Vec<Range<usize>> {
+        let canary = self.canary.min(count);
+        let at_once = match self.max_failures {
+            Some(_) => self.parallel.max(1),
+            None => count.max(1),
+        };
+        let mut turns = Vec::new();
+        for part in [0..canary, canary..count] {
+            for from in part.clone().step_by(at_once) {
+                turns.push(from..part.end.min(from.saturating_add(at_once)));
+            }
+        }
+        turns
     }
 }
 
@@ -150,4 +166,25 @@ pub fn run<J: Sync, T: Send>(
         results: tally.results,
         halted,
     }
+}
+
+pub fn by_turns(
+    count: usize,
+    rollout: Rollout,
+    turn: &mut dyn FnMut(Range<usize>) -> Option<usize>,
+) -> Option<Halt> {
+    let canary = rollout.canary.min(count);
+    let mut failures = 0;
+    for range in rollout.turns(count) {
+        let end = range.end;
+        failures += turn(range)?;
+        let enough = rollout.max_failures.is_some_and(|m| failures >= m);
+        if end <= canary && (enough || end == canary && failures > 0) {
+            return Some(Halt::Canary);
+        }
+        if enough {
+            return Some(Halt::Failures(failures));
+        }
+    }
+    None
 }

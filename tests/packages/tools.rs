@@ -83,7 +83,9 @@ fn extensions_come_along_when_the_editor_arrives_in_the_same_run() {
     let sys = setup(&format!(
         "{ONLY_PACKAGES}[packages]\ncasks = [\"visual-studio-code\"]\nvscode = [\"ms-python.python\"]\n"
     ));
-    sys.without_tool("code");
+    for tool in ["code", "codium", "cursor", "code-insiders"] {
+        sys.without_tool(tool);
+    }
     sys.set_output(BUNDLE, 0, "");
     let (ctx, mut state) = load(&sys);
     let rows = commands::collect(&ctx, &state, Some("packages"), None).unwrap();
@@ -143,7 +145,9 @@ fn capture_all_on_a_mac_without_the_editor_keeps_the_extension_for_the_others() 
     let sys = setup(&format!(
         "{ONLY_PACKAGES}[packages]\nvscode = [\"ms-python.python\"]\n"
     ));
-    sys.without_tool("code");
+    for tool in ["code", "codium", "cursor", "code-insiders"] {
+        sys.without_tool(tool);
+    }
     let (ctx, mut state) = load(&sys);
     commands::capture(&ctx, &mut state, Some("packages"), None, true).unwrap();
     let text = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
@@ -777,6 +781,77 @@ fn apply_pinned(sys: &FakeSystem) {
     let _ = commands::apply(&ctx, &mut state, Some("packages"), Some("nova@12"), options).unwrap();
 }
 
+const TAP_DIR: &str = "/opt/homebrew/Library/Taps/me/homebrew-mac";
+
+fn own_tap_cloned_from(sys: &FakeSystem, remote: &str) {
+    sys.add_file(Path::new(&format!("{TAP_DIR}/Casks/nova@12.rb")), b"new");
+    sys.set_output("brew --repository", 0, "/opt/homebrew\n");
+    sys.set_output(
+        &format!("git -C {TAP_DIR} remote get-url origin"),
+        0,
+        format!("{remote}\n"),
+    );
+    sys.set_output(
+        &format!("git -C {TAP_DIR} remote set-url origin /repo"),
+        0,
+        "",
+    );
+}
+
+#[test]
+fn an_own_tap_cloned_from_the_remote_is_pointed_at_the_checked_copy() {
+    let set_url = format!("git -C {TAP_DIR} remote set-url origin /repo");
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n\n[packages]\ncasks = [\"me/mac/nova@12\"]\n"
+    ));
+    sys.add_file(Path::new("/repo/Casks/nova@12.rb"), b"new");
+    sys.set_output("brew tap", 0, "me/mac\n");
+    sys.set_output(BUNDLE, 0, "");
+    own_tap_cloned_from(&sys, "ssh://forge/me/mac-config.git");
+    apply_pinned(&sys);
+    let calls = sys.calls();
+    let moved = calls.iter().position(|c| *c == set_url);
+    let bundled = calls.iter().position(|c| c.starts_with(BUNDLE));
+    assert!(moved.is_some() && moved < bundled, "{calls:?}");
+    assert!(sys.called("brew trust --tap me/mac"), "{calls:?}");
+    let sys = setup(&format!("{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n"));
+    own_tap_cloned_from(&sys, "/repo");
+    let (ctx, _) = load(&sys);
+    heimr::taps::follow_checked_copy(&ctx);
+    assert!(sys.called(&format!("git -C {TAP_DIR} remote get-url origin")));
+    assert!(!sys.called(&set_url), "{:?}", sys.calls());
+    let sys = pinned_mac("new");
+    own_tap_cloned_from(&sys, "ssh://git.example/me/mac");
+    apply_pinned(&sys);
+    assert!(
+        !sys.called("git -C /opt/homebrew/Library/Taps/me/homebrew-mac remote set-url"),
+        "{:?}",
+        sys.calls()
+    );
+}
+
+#[test]
+fn upgrade_points_the_own_tap_at_the_checked_copy_before_brew_update() {
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n\n[packages]\ncasks = [\"me/mac/nova@12\"]\n"
+    ));
+    own_tap_cloned_from(&sys, "ssh://forge/me/mac-config.git");
+    sys.set_output("brew update --quiet", 0, "");
+    let (ctx, mut state) = load(&sys);
+    let _ = commands::upgrade(
+        &ctx,
+        &mut state,
+        None,
+        heimr::commands::UpgradeOptions::default(),
+    );
+    let calls = sys.calls();
+    let moved = calls
+        .iter()
+        .position(|c| *c == format!("git -C {TAP_DIR} remote set-url origin /repo"));
+    let updated = calls.iter().position(|c| c == "brew update --quiet");
+    assert!(moved.is_some() && moved < updated, "{calls:?}");
+}
+
 #[test]
 fn a_cask_of_your_own_waits_until_homebrew_has_the_pushed_file() {
     let pull = "git -C /opt/homebrew/Library/Taps/me/homebrew-mac pull";
@@ -796,4 +871,212 @@ fn a_cask_of_your_own_waits_until_homebrew_has_the_pushed_file() {
     apply_pinned(&sys);
     assert!(!sys.called(pull), "{:?}", sys.calls());
     assert!(sys.called(BUNDLE), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_waiting_cask_is_called_committed_only_when_git_says_so() {
+    let name = "a_waiting_cask_is_called_committed_only_when_git_says_so";
+    if child() {
+        let sys = setup(&format!(
+            "{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n\n[packages]\ncasks = [\"me/mac/nova@12\"]\n"
+        ));
+        sys.add_file(
+            Path::new("/repo/Casks/nova@12.rb"),
+            b"cask \"nova@12\" do\nend\n",
+        );
+        own_tap_cloned_from(&sys, "/repo");
+        let status = "git -C /repo -c rebase.autoStash=false -c core.quotePath=false status --porcelain --ignored --untracked-files=all -- :(literal)Casks/nova@12.rb";
+        for (code, said) in [(0, ""), (0, "?? Casks/nova@12.rb\n"), (128, "?? Casks/x\n")] {
+            sys.set_output(status, code, said);
+            println!("== {code} {}", said.trim());
+            apply_pinned(&sys);
+        }
+        return;
+    }
+    let out = printed!(name);
+    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts: Vec<&str> = out.split("== ").skip(1).collect();
+    assert!(
+        parts[0].contains("than the last commit here, so it waits"),
+        "{out}"
+    );
+    assert!(parts[1].contains("this cask is not committed"), "{out}");
+    assert!(parts[2].contains("git could not say"), "{out}");
+}
+
+#[test]
+fn registry_is_down_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(ONLY_PACKAGES);
+    let listed =
+        r#"{"dependencies":{"semver":{"version":"7.0.0"},"@angular/cli":{"version":"21.0.0"}}}"#;
+    sys.set_output(NPM, 0, listed);
+    let quiet = "--json --fetch-retries=0 --fetch-timeout=10000 --no-update-notifier";
+    for (name, address) in [
+        ("", "semver"),
+        (" semver", "semver"),
+        (" @angular/cli", "@angular%2fcli"),
+    ] {
+        let said = format!(
+            r#"{{"error":{{"code":"ECONNREFUSED","summary":"FetchError: request to https://registry.example/{address} failed, reason: connect ECONNREFUSED 192.0.2.1:443","detail":"x"}}}}"#
+        );
+        sys.set_output(&format!("npm outdated -g {quiet}{name}"), 1, said);
+    }
+    let (ctx, mut state) = load(&sys);
+    let options = commands::UpgradeOptions::default().yes(true);
+    let done = commands::upgrade_report(&ctx, &mut state, &[], &[], options).unwrap();
+    println!("exit {}", done.code);
+}
+
+#[test]
+fn a_registry_that_is_down_is_named_once_for_all_its_packages() {
+    let out = printed!("registry_is_down_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = "npm did not answer, so these are left out: @angular/cli, semver (FetchError: request to https://registry.example failed, reason: connect ECONNREFUSED 192.0.2.1:443)";
+    assert!(flat.contains(line), "{out}");
+    assert_eq!(flat.matches("did not answer").count(), 1, "{out}");
+    assert!(flat.contains("exit 1"), "{out}");
+}
+
+#[test]
+fn a_package_the_registry_does_not_have_keeps_its_address_in_the_reason() {
+    let said = r#"{"error":{"code":"E404","summary":"Not Found - GET https://registry.example/mine - Not found","detail":"x"}}"#;
+    let why = heimr::newer::parse_npm_outdated(said.as_bytes()).unwrap_err();
+    assert_eq!(
+        why,
+        "Not Found - GET https://registry.example/mine - Not found"
+    );
+}
+
+#[test]
+fn a_named_package_with_a_version_scenario() {
+    if !child() {
+        return;
+    }
+    for (list, name, newest) in [
+        ("typescript@5.8", "typescript", "5.8.2"),
+        ("typescript@5.8", "npm/typescript", "5.8.2"),
+        ("typescript@5.8", "typescript", "5.9.3"),
+        ("typescript@latest", "typescript", "5.8.2"),
+    ] {
+        let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nnpm = [\"{list}\"]\n"));
+        sys.set_output(
+            NPM,
+            0,
+            r#"{"dependencies":{"typescript":{"version":"5.8.2"}}}"#,
+        );
+        let quiet = "--json --fetch-retries=0 --fetch-timeout=10000 --no-update-notifier";
+        let answer = format!(r#"{{"typescript":{{"current":"5.8.2","latest":"{newest}"}}}}"#);
+        for asked in ["", " typescript"] {
+            sys.set_output(
+                &format!("npm outdated -g {quiet}{asked}"),
+                1,
+                answer.as_str(),
+            );
+        }
+        let there = format!("npm view typescript@5.8.2 version {quiet}");
+        sys.set_output(&there, 0, "\"5.8.2\"\n");
+        let (ctx, mut state) = load(&sys);
+        let options = commands::UpgradeOptions::default().yes(true);
+        let names = [name.to_string()];
+        let done = commands::upgrade_report(&ctx, &mut state, &names, &[], options).unwrap();
+        println!("exit {}\n====", done.code);
+    }
+}
+
+#[test]
+fn upgrade_by_name_says_which_version_the_repo_asks_for() {
+    let out = printed!("a_named_package_with_a_version_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts: Vec<&str> = flat.split("====").collect();
+    let why = "heimr upgrade leaves typescript alone: the repo lists it as typescript@5.8";
+    for part in &parts[..2] {
+        assert_eq!(part.matches(why).count(), 1, "{out}");
+        assert!(part.contains("exit 0"), "{out}");
+    }
+    assert!(parts[2].contains("typescript pinned in the repo"), "{out}");
+    assert!(parts[2].contains("exit 0"), "{out}");
+    assert!(
+        !parts[2].contains("alone") && !parts[3].contains("alone"),
+        "{out}"
+    );
+}
+
+const LOCAL_CRATE: &str = r#"{"installs":{"loc 0.1.0 (path+file:///Users/test/src/My%20loc)":{},"gitty 0.1.0 (git+https://git.example/g#0123)":{}}}"#;
+
+#[test]
+fn a_crate_from_a_folder_scenario() {
+    if !child() {
+        return;
+    }
+    let run = |names: &[&str], except: &[&str]| {
+        let sys = setup(ONLY_PACKAGES);
+        let list = Path::new("/Users/test/.cargo/.crates2.json");
+        sys.add_file(list, LOCAL_CRATE.as_bytes());
+        let (ctx, mut state) = load(&sys);
+        let own = |l: &[&str]| -> Vec<String> { l.iter().map(|n| n.to_string()).collect() };
+        let options = commands::UpgradeOptions::default().yes(true);
+        let done = commands::upgrade_report(&ctx, &mut state, &own(names), &own(except), options);
+        println!("exit {}\n====", done.unwrap().code);
+    };
+    run(&["loc"], &[]);
+    run(&["cargo/loc"], &[]);
+    run(&[], &["loc"]);
+    run(&["npm/loc"], &[]);
+}
+
+#[test]
+fn a_crate_built_from_a_folder_is_named_with_it() {
+    let out = printed!("a_crate_from_a_folder_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts: Vec<&str> = flat.split("====").collect();
+    let built = "cargo built loc from ~/src/My loc, so heimr upgrade leaves it alone";
+    for part in &parts[..2] {
+        assert!(part.contains(built), "{out}");
+        assert!(
+            part.contains("exit 0") && !part.contains("No package"),
+            "{out}"
+        );
+    }
+    let spared = "cargo built loc from ~/src/My loc, so --except changes nothing";
+    assert!(parts[2].contains(spared), "{out}");
+    let unknown = "No package on this Mac is named";
+    assert_eq!(flat.matches(unknown).count(), 1, "{out}");
+    assert!(parts[3].contains("exit 2"), "{out}");
+}
+
+#[test]
+fn a_package_that_stays_away_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[packages]\nformulae = [\"jq\", \"wget\"]\n"
+    ));
+    sys.set_output(BUNDLE, 0, "");
+    let jq = r#"{"formulae":[{"name":"jq","full_name":"jq","installed":[{"version":"1","installed_on_request":true}]}],"casks":[]}"#;
+    let options = ApplyOptions::default().all(true).yes(true);
+    for (after, filter) in [(EMPTY_INFO, Some("wget")), (jq, None), (EMPTY_INFO, None)] {
+        sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+        sys.set_output_after(BUNDLE, INFO_CALL, 0, after);
+        let (ctx, mut state) = load(&sys);
+        let code = commands::apply(&ctx, &mut state, Some("packages"), filter, options).unwrap();
+        println!("exit {code}\n====");
+    }
+}
+
+#[test]
+fn what_still_differs_does_not_count_as_applied() {
+    let out = printed!("a_package_that_stays_away_scenario");
+    let parts: Vec<&str> = out.split("====").collect();
+    for (part, said) in parts.iter().zip([
+        "Applied 0 of 1, 1 still differs.",
+        "Applied 1 of 2, 1 still differs.",
+        "Applied 0 of 2, 2 still differ.",
+    ]) {
+        assert!(part.contains(said), "{out}");
+        assert!(part.contains("exit 1"), "{out}");
+    }
 }

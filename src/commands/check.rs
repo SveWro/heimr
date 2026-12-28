@@ -1,14 +1,19 @@
 use super::*;
+use crate::base::BASE_FILE;
 
-const LAYER_KEYS: [&str; 15] = [
+const LAYER_KEYS: [&str; 19] = [
     "packages",
+    "services",
+    "default_apps",
     "defaults",
     "defaults_host",
     "defaults_reset",
+    "defaults_host_reset",
     "defaults_whole",
     "apps",
     "appearance",
     "headless",
+    "system",
     "menubar",
     "dock",
     "wallpaper",
@@ -28,6 +33,17 @@ fn unknown_keys(table: &dyn toml_edit::TableLike, known: &[&str], at: &str, out:
     }
 }
 
+const FILES_KEYS: [&str; 5] = ["dir", "early", "mode", "not_secret", "secrets"];
+
+const PLAIN_KEYS: [(&str, &[&str]); 6] = [
+    ("services", &["brew", "agents"]),
+    ("menubar", &["hide_extras", "show_extras"]),
+    ("dock", &["left", "right"]),
+    ("terminal", &["plist"]),
+    ("sudo", &["touch_id"]),
+    ("wallpaper", &["source", "url", "sha256", "path", "title"]),
+];
+
 fn layer_keys(table: &dyn toml_edit::TableLike, at: &str, out: &mut Vec<String>) {
     let sub = |name: &str| table.get(name).and_then(toml_edit::Item::as_table_like);
     if let Some(t) = sub("packages") {
@@ -39,7 +55,7 @@ fn layer_keys(table: &dyn toml_edit::TableLike, at: &str, out: &mut Vec<String>)
         unknown_keys(t, &keys, &format!("{at}packages."), out);
     }
     if let Some(t) = sub("files") {
-        unknown_keys(t, &["dir", "early", "mode"], &format!("{at}files."), out);
+        unknown_keys(t, &FILES_KEYS, &format!("{at}files."), out);
     }
     if let Some(t) = sub("manage") {
         let known = AreaKind::ALL.map(AreaKind::name);
@@ -52,30 +68,10 @@ fn layer_keys(table: &dyn toml_edit::TableLike, at: &str, out: &mut Vec<String>)
             }
         }
     }
-    if let Some(t) = sub("menubar") {
-        unknown_keys(
-            t,
-            &["hide_extras", "show_extras"],
-            &format!("{at}menubar."),
-            out,
-        );
-    }
-    if let Some(t) = sub("dock") {
-        unknown_keys(t, &["left", "right"], &format!("{at}dock."), out);
-    }
-    if let Some(t) = sub("terminal") {
-        unknown_keys(t, &["plist"], &format!("{at}terminal."), out);
-    }
-    if let Some(t) = sub("sudo") {
-        unknown_keys(t, &["touch_id"], &format!("{at}sudo."), out);
-    }
-    if let Some(t) = sub("wallpaper") {
-        unknown_keys(
-            t,
-            &["source", "url", "sha256", "path", "title"],
-            &format!("{at}wallpaper."),
-            out,
-        );
+    for (name, keys) in PLAIN_KEYS {
+        if let Some(t) = sub(name) {
+            unknown_keys(t, keys, &format!("{at}{name}."), out);
+        }
     }
     if let Some(t) = sub("apps") {
         for (name, item) in t.iter() {
@@ -149,7 +145,7 @@ pub fn unknown_config_keys(doc: &toml_edit::DocumentMut) -> Vec<String> {
 
 fn named_layer_keys(root: &toml_edit::Table, out: &mut Vec<String>) {
     for (group, extra) in [
-        ("machine", &["profiles", "ssh"][..]),
+        ("machine", &["profiles", "ssh", "control"][..]),
         ("profile", &["ssh"][..]),
     ] {
         let Some(t) = root.get(group).and_then(toml_edit::Item::as_table_like) else {
@@ -175,12 +171,16 @@ pub fn problems(ctx: &Ctx) -> Result<Vec<String>> {
     if let Ok(doc) = ctx.load_doc() {
         problems.extend(unknown_config_keys(&doc));
     }
+    problems.extend(base_problems_here(ctx));
     problems.extend(requires_problems(cfg));
     problems.extend(notify_problems(cfg));
     problems.extend(profile_problems(cfg));
+    problems.extend(folder_problems(cfg.root.profile.keys(), "profiles"));
+    problems.extend(folder_problems(cfg.root.machine.keys(), "machines"));
     for (layer, l) in cfg.all_layers() {
         problems.extend(name_problems(&layer, l));
     }
+    problems.extend(areas::services::label_problems(ctx));
     problems.extend(index_problems(ctx));
     for (layer, l) in cfg.all_layers() {
         problems.extend(value_problems(&layer, l));
@@ -190,6 +190,7 @@ pub fn problems(ctx: &Ctx) -> Result<Vec<String>> {
     }
     problems.extend(app_domain_problems(cfg));
     problems.extend(machine_problems(ctx));
+    problems.extend(areas::system::problems(ctx));
     problems.extend(own_cask_problems(ctx)?);
     problems.extend(catalog_problems(ctx));
     problems.extend(files_dir_problems(ctx));
@@ -200,6 +201,33 @@ pub fn problems(ctx: &Ctx) -> Result<Vec<String>> {
     Ok(problems)
 }
 
+pub fn base_problems(cfg: &crate::config::Config) -> Vec<String> {
+    let Some(base) = &cfg.base else {
+        return Vec::new();
+    };
+    base.problem()
+        .into_iter()
+        .chain(base_key_problems(&base.doc))
+        .collect()
+}
+
+pub fn base_problems_here(ctx: &Ctx) -> Vec<String> {
+    let mut problems = base_problems(&ctx.config);
+    let changed = ctx.config.base.as_ref().and_then(|base| base.problem());
+    if let (Some(first), Some(_)) = (problems.first_mut(), changed) {
+        if let Some(way) = crate::update_base::way_back(ctx) {
+            first.push_str(&format!("; {way}"));
+        }
+    }
+    problems
+}
+
+pub fn base_key_problems(doc: &toml_edit::DocumentMut) -> Vec<String> {
+    let mut out = Vec::new();
+    layer_keys(doc.as_table(), &format!("{BASE_FILE}: "), &mut out);
+    out
+}
+
 fn requires_problems(cfg: &crate::config::Config) -> Vec<String> {
     match cfg.requires() {
         Some(need) if packages::compare(need, "0").is_none() => vec![format!(
@@ -207,6 +235,28 @@ fn requires_problems(cfg: &crate::config::Config) -> Vec<String> {
         )],
         _ => Vec::new(),
     }
+}
+
+fn folder_problems<'a>(names: impl Iterator<Item = &'a String>, dir: &str) -> Vec<String> {
+    let mut first: std::collections::HashMap<String, &String> = std::collections::HashMap::new();
+    let mut problems = Vec::new();
+    for name in names {
+        let folder = crate::ctx::safe_name(name);
+        if crate::ctx::in_git(&folder) {
+            problems.push(format!(
+                "the files for {name:?} would lie in {dir}/{folder}, which belongs to Git, so heimr and Git skip them; rename it"
+            ));
+        }
+        match first.get(&folder.to_lowercase()) {
+            Some(other) => problems.push(format!(
+                "{dir} {other:?} and {name:?} share the folder {dir}/{folder} in the repository, so their files would mix; rename one of them"
+            )),
+            None => {
+                first.insert(folder.to_lowercase(), name);
+            }
+        }
+    }
+    problems
 }
 
 fn profile_problems(cfg: &crate::config::Config) -> Vec<String> {
@@ -235,6 +285,7 @@ fn name_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
         .keys()
         .chain(l.defaults_host.keys())
         .chain(l.defaults_reset.keys())
+        .chain(l.defaults_host_reset.keys())
         .chain(l.defaults_whole.keys())
         .map(|d| (d.as_str(), "defaults"))
         .chain(
@@ -270,6 +321,8 @@ fn name_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
             }
         }
     }
+    problems.extend(areas::services::list_problems(layer, l));
+    problems.extend(areas::default_apps::layer_problems(layer, l));
     problems
 }
 
@@ -294,46 +347,84 @@ fn index_problems(ctx: &Ctx) -> Vec<String> {
 }
 
 fn unknown_package_problems(cfg: &crate::config::Config, idx: &search::Index) -> Vec<String> {
-    let mut problems = Vec::new();
-    for (layer, p) in cfg.all_packages() {
-        for f in &p.formulae {
-            if f.starts_with('-') || f.contains('/') {
-                continue;
-            }
-            if !idx.has(search::Kind::Formula, f) {
-                let hint = match (idx.formula_aliases.get(f), idx.formula_renames.get(f)) {
-                    (Some(t), _) => format!(
-                        " (another name for {t}; list {t}, because Homebrew installs it under that name)"
-                    ),
-                    (None, Some(t)) => format!(" (renamed to {t})"),
-                    (None, None) => String::new(),
-                };
-                problems.push(format!(
-                    "{layer}: formula {f} is not in the Homebrew index{hint}"
-                ));
-            }
-        }
-        for c in &p.casks {
-            let name = crate::config::cask_name(c);
-            if name.starts_with('-') || name.contains('/') {
-                continue;
-            }
-            if !idx.has(search::Kind::Cask, name) {
-                let hint = idx
-                    .cask_renames
-                    .get(name)
-                    .map(|t| format!(" (renamed to {t})"))
-                    .unwrap_or_default();
-                problems.push(format!(
-                    "{layer}: cask {name} is not in the Homebrew index{hint}"
-                ));
-            }
-        }
-    }
-    problems
+    cfg.all_packages()
+        .into_iter()
+        .flat_map(|(layer, p)| unknown_packages(&layer, p, idx))
+        .collect()
 }
 
-fn machines_or_this(cfg: &crate::config::Config, ctx: &Ctx) -> Vec<String> {
+pub fn unknown_packages(
+    layer: &str,
+    p: &crate::config::RawPackages,
+    idx: &search::Index,
+) -> Vec<String> {
+    missing_names(p, idx)
+        .filter(|(kind, name)| idx.now(*kind, name).is_none())
+        .map(|(kind, name)| {
+            format!(
+                "{layer}: {} {name} is not in the Homebrew index",
+                kind.package()
+            )
+        })
+        .collect()
+}
+
+fn missing_names<'a>(
+    p: &'a crate::config::RawPackages,
+    idx: &'a search::Index,
+) -> impl Iterator<Item = (search::Kind, &'a str)> {
+    let formulae = p
+        .formulae
+        .iter()
+        .map(|f| (search::Kind::Formula, f.as_str()));
+    let casks = p.casks.iter();
+    formulae
+        .chain(casks.map(|c| (search::Kind::Cask, crate::config::cask_name(c))))
+        .filter(|(_, name)| !name.starts_with('-') && !name.contains('/'))
+        .filter(|(kind, name)| !idx.has(*kind, name))
+}
+
+fn lists(p: &crate::config::RawPackages, kind: search::Kind, name: &str) -> bool {
+    match kind {
+        search::Kind::Formula => p.formulae.iter().any(|f| f == name),
+        search::Kind::Cask => p.casks.iter().any(|c| crate::config::cask_name(c) == name),
+    }
+}
+
+fn other_name_notes(ctx: &Ctx) -> Vec<String> {
+    let Ok(Some(idx)) = search::load_index(ctx.sys) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    let all = ctx.config.all_packages();
+    for (layer, p) in &all {
+        for (kind, name) in missing_names(p, &idx) {
+            let Some(now) = idx.now(kind, name) else {
+                continue;
+            };
+            let alias = kind == search::Kind::Formula && idx.formula_aliases.contains_key(name);
+            let for_all = ["shared", crate::base::LABEL];
+            let mut reaching = all
+                .iter()
+                .filter(|(other, _)| other == layer || for_all.contains(&other.as_str()));
+            let listed = reaching.any(|(_, p)| lists(p, kind, now));
+            let kind = kind.package();
+            let what = if alias {
+                format!("{kind} {name} is another name for {now}")
+            } else {
+                format!("Homebrew renamed {kind} {name} to {now}")
+            };
+            let way = match listed {
+                true => format!(", which is listed too; take {name} out"),
+                false => "; list it under that name".to_string(),
+            };
+            notes.push(format!("{layer}: {what}{way}"));
+        }
+    }
+    notes
+}
+
+pub fn machines_or_this(cfg: &crate::config::Config, ctx: &Ctx) -> Vec<String> {
     let mut machines = cfg.machine_names();
     if machines.is_empty() {
         machines.push(ctx.machine.clone());
@@ -343,24 +434,26 @@ fn machines_or_this(cfg: &crate::config::Config, ctx: &Ctx) -> Vec<String> {
 
 fn excluding_cask_problems(ctx: &Ctx, idx: &search::Index) -> Vec<String> {
     let cfg = &ctx.config;
-    let machines = machines_or_this(cfg, ctx);
-    let mut pairs: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    let mut machines = machines_or_this(cfg, ctx);
+    machines.retain(|m| !cfg.controls(m));
+    let mut pairs: BTreeMap<[String; 2], Vec<String>> = BTreeMap::new();
     let short = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+    let now = |n: &str| {
+        idx.listed_cask(n)
+            .map_or_else(|| short(n), |p| p.name.clone())
+    };
     for m in &machines {
         let Ok(d) = cfg.desired_for(m) else {
             continue;
         };
         for c in &d.casks {
-            let Some(p) = idx.get(search::Kind::Cask, &short(&c.name)) else {
+            let Some(p) = idx.listed_cask(&c.name) else {
                 continue;
             };
             for other in &p.conflicts {
-                if d.casks.iter().any(|x| short(&x.name) == short(other)) {
-                    let pair = if short(&c.name) < short(other) {
-                        (short(&c.name), short(other))
-                    } else {
-                        (short(other), short(&c.name))
-                    };
+                if let Some(x) = d.casks.iter().find(|x| now(&x.name) == now(other)) {
+                    let mut pair = [short(&c.name), short(&x.name)];
+                    pair.sort();
                     let who = pairs.entry(pair).or_default();
                     if !who.contains(m) {
                         who.push(m.clone());
@@ -371,7 +464,7 @@ fn excluding_cask_problems(ctx: &Ctx, idx: &search::Index) -> Vec<String> {
     }
     pairs
         .into_iter()
-        .map(|((a, b), who)| {
+        .map(|([a, b], who)| {
             format!(
                 "casks {a} and {b} exclude each other and {} {} both; Homebrew installs only one of them, so list just one",
                 who.join(", "),
@@ -388,10 +481,8 @@ fn value_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
         .collect();
     for (domain, keys) in l.defaults.iter().chain(l.defaults_host.iter()) {
         for (k, v) in keys {
-            if plistutil::toml_to_plist(v).is_none() {
-                problems.push(format!(
-                    "{layer}: defaults {domain} {k} holds a TOML date, which heimr cannot write as a preference"
-                ));
+            if let Err(why) = plistutil::from_toml(v) {
+                problems.push(format!("{layer}: defaults {domain} {k} holds {why}"));
             }
         }
     }
@@ -427,24 +518,36 @@ fn value_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
     problems
 }
 
-fn layer_problems(ctx: &Ctx, layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
+fn sound_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
     let mut problems = Vec::new();
-    for (k, v) in &l.appearance {
-        if let Err(e) = crate::areas::appearance::to_plist(k, v) {
-            problems.push(format!("{layer}: {e}"));
-        }
-    }
     for (k, v) in &l.headless {
         if let Err(e) = crate::areas::headless::to_val(k, v) {
             problems.push(format!("{layer}: {e}"));
         }
     }
+    let dir = l.files.as_ref().and_then(|f| f.dir.as_ref());
+    if let Some(why) = dir.and_then(|d| crate::copies::dir_problem(d)) {
+        problems.push(format!("{layer}: {why}"));
+    }
+    problems
+}
+
+fn layer_problems(ctx: &Ctx, layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
+    let mut problems = written_problems(layer, l);
+    problems.extend(sound_problems(layer, l));
     if let Some(w) = &l.wallpaper {
         problems.extend(wallpaper_problems(ctx, layer, w));
     }
     problems.extend(pointer_problems(ctx, layer, l));
-    if let Some(dir) = l.files.as_ref().and_then(|f| f.dir.as_ref()) {
-        problems.extend(crate::copies::dir_problem(dir).map(|why| format!("{layer}: {why}")));
+    problems
+}
+
+fn written_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (k, v) in &l.appearance {
+        if let Err(e) = crate::areas::appearance::to_plist(k, v) {
+            problems.push(format!("{layer}: {e}"));
+        }
     }
     if let Some(p) = &l.packages {
         problems.extend(package_text_problems(layer, p));
@@ -453,7 +556,37 @@ fn layer_problems(ctx: &Ctx, layer: &str, l: &crate::config::RawLayer) -> Vec<St
     problems
 }
 
-fn wallpaper_problems(ctx: &Ctx, layer: &str, w: &crate::config::Wallpaper) -> Vec<String> {
+pub fn text_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
+    let mut problems = name_problems(layer, l);
+    problems.extend(value_problems(layer, l));
+    problems.extend(written_problems(layer, l));
+    problems
+}
+
+fn unusable_text(layer: &str, w: &crate::config::Wallpaper) -> Vec<String> {
+    let mut problems = Vec::new();
+    if let Some(p) = w.path.as_ref().filter(|p| p.chars().any(char::is_control)) {
+        problems.push(format!(
+            "{layer}: wallpaper path {p:?} contains control characters"
+        ));
+    }
+    if let Some(u) = w
+        .url
+        .as_ref()
+        .filter(|u| u.contains(['"', '\\']) || u.chars().any(char::is_control))
+    {
+        problems.push(format!(
+            "{layer}: wallpaper url {u:?} contains quotes, backslashes or control characters"
+        ));
+    }
+    problems
+}
+
+pub(crate) fn wallpaper_problems(
+    ctx: &Ctx,
+    layer: &str,
+    w: &crate::config::Wallpaper,
+) -> Vec<String> {
     let mut problems = Vec::new();
     if !["url", "file", "system", "path"].contains(&w.source.as_str()) {
         problems.push(format!(
@@ -495,13 +628,7 @@ fn wallpaper_problems(ctx: &Ctx, layer: &str, w: &crate::config::Wallpaper) -> V
             ));
         }
     }
-    for text in [&w.path, &w.url].into_iter().flatten() {
-        if text.contains('"') || text.contains('\\') || text.contains('\n') {
-            problems.push(format!(
-                "{layer}: wallpaper path {text:?} contains quotes or backslashes"
-            ));
-        }
-    }
+    problems.extend(unusable_text(layer, w));
     if problems.is_empty() {
         if let Err(e) = crate::areas::wallpaper::target(ctx, w) {
             problems.push(format!("{layer}: {e}"));
@@ -510,33 +637,71 @@ fn wallpaper_problems(ctx: &Ctx, layer: &str, w: &crate::config::Wallpaper) -> V
     problems
 }
 
+fn unreadable_plist(ctx: &Ctx, rel: &str) -> Option<&'static str> {
+    let bytes = ctx.sys.read(&ctx.repo.join(rel)).ok().flatten();
+    let bytes = bytes.unwrap_or_default();
+    match plistutil::try_parse_dict(&bytes) {
+        Some(_) => None,
+        None => Some(plistutil::why_not(&bytes)),
+    }
+}
+
+fn repo_plist_problem(ctx: &Ctx, rel: &str) -> Option<String> {
+    if crate::ctx::in_git(rel) {
+        return Some(format!(
+            "{rel:?} lies in .git, where Git keeps its own files"
+        ));
+    }
+    if !crate::ctx::safe_rel(rel) {
+        return Some(format!("{rel:?} is not a path inside the repository"));
+    }
+    if let Some(link) = crate::copies::repo_link(ctx, rel) {
+        return Some(format!(
+            "{rel} lies behind the symbolic link {}, and heimr reads nothing through it",
+            link.display()
+        ));
+    }
+    if !ctx.sys.exists(&ctx.repo.join(rel)) {
+        return Some(format!("{rel} is missing from the repository"));
+    }
+    unreadable_plist(ctx, rel).map(|why| format!("{rel} {why}"))
+}
+
 fn pointer_problems(ctx: &Ctx, layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
-    let mut problems = Vec::new();
-    if let Some(t) = &l.terminal {
-        if !crate::ctx::safe_rel(&t.plist) {
-            problems.push(format!(
-                "{layer}: terminal plist {:?} is not a path inside the repository",
-                t.plist
-            ));
-        } else if !ctx.sys.exists(&ctx.repo.join(&t.plist)) {
-            problems.push(format!(
-                "{layer}: terminal plist {} is missing from the repository",
-                t.plist
-            ));
-        }
-    }
-    for (domain, rel) in &l.defaults_whole {
-        if !crate::ctx::safe_rel(rel) {
-            problems.push(format!(
-                "{layer}: defaults_whole {domain}: {rel:?} is not a path inside the repository"
-            ));
-        } else if !ctx.sys.exists(&ctx.repo.join(rel)) {
-            problems.push(format!(
-                "{layer}: defaults_whole {domain}: {rel} is missing from the repository"
-            ));
-        }
-    }
-    problems
+    let terminal = l.terminal.iter().filter_map(|t| {
+        let why = repo_plist_problem(ctx, &t.plist).or_else(|| terminal_secret(ctx, &t.plist))?;
+        Some(format!("{layer}: terminal plist {why}"))
+    });
+    let whole = l.defaults_whole.iter().filter_map(|(domain, rel)| {
+        let why = repo_plist_problem(ctx, rel).or_else(|| whole_domain_secret(ctx, domain, rel))?;
+        Some(format!("{layer}: defaults_whole {domain}: {why}"))
+    });
+    terminal.chain(whole).collect()
+}
+
+fn plist_secret(ctx: &Ctx, rel: &str) -> Option<String> {
+    let bytes = ctx.sys.read(&ctx.repo.join(rel)).ok().flatten()?;
+    files::key_or_token_in_plist(&bytes)
+}
+
+fn terminal_secret(ctx: &Ctx, rel: &str) -> Option<String> {
+    let why = plist_secret(ctx, rel)?;
+    Some(format!(
+        "{rel} {why}; take it out of the file, or take [terminal] out of {CONFIG_FILE} and the file out of the repository"
+    ))
+}
+
+fn whole_domain_secret(ctx: &Ctx, domain: &str, rel: &str) -> Option<String> {
+    let why = plist_secret(ctx, rel)?;
+    Some(format!(
+        "{rel} {why}; take {domain} out of [defaults_whole] and the file out of the repository"
+    ))
+}
+
+pub(crate) fn names_heimr(cargo: &str) -> bool {
+    let kind = packages::PackageKind::Cargo;
+    let name = cargo.trim_start_matches('-');
+    packages::same_package(kind, tool_version(kind, name).unwrap_or(name), "heimr")
 }
 
 fn package_text_problems(layer: &str, p: &crate::config::RawPackages) -> Vec<String> {
@@ -554,7 +719,7 @@ fn package_text_problems(layer: &str, p: &crate::config::RawPackages) -> Vec<Str
             ));
         } else if t.chars().any(|c| c.is_ascii_uppercase()) {
             problems.push(format!(
-                "{layer}: package name {t:?} has capital letters; Homebrew lists it as {}, so heimr would never find it installed",
+                "{layer}: package name {t:?} has capital letters; Homebrew lists it as {}",
                 t.to_lowercase()
             ));
         }
@@ -582,11 +747,7 @@ fn package_text_problems(layer: &str, p: &crate::config::RawPackages) -> Vec<Str
             ));
         }
     }
-    for c in p
-        .cargo
-        .iter()
-        .filter(|c| c.trim_start_matches('-') == "heimr")
-    {
+    for c in p.cargo.iter().filter(|c| names_heimr(c)) {
         problems.push(format!(
             "{layer}: cargo entry {c:?} names heimr itself and would install or remove the crates.io package of that name; use heimr upgrade instead"
         ));
@@ -605,10 +766,8 @@ fn app_problems(layer: &str, l: &crate::config::RawLayer) -> Vec<String> {
             }
         }
         for (k, v) in &a.values {
-            if plistutil::toml_to_plist(v).is_none() {
-                problems.push(format!(
-                    "{layer}: apps.{name} {k} holds a TOML date, which heimr cannot write as a preference"
-                ));
+            if let Err(why) = plistutil::from_toml(v) {
+                problems.push(format!("{layer}: apps.{name} {k} holds {why}"));
             }
         }
     }
@@ -651,10 +810,7 @@ fn machine_problems(ctx: &Ctx) -> Vec<String> {
 
 fn own_cask_problems(ctx: &Ctx) -> Result<Vec<String>> {
     let cfg = &ctx.config;
-    let own: Vec<String> = crate::casks::own_casks(ctx)?
-        .into_iter()
-        .map(|(t, _)| t)
-        .collect();
+    let own = crate::casks::own_casks(ctx)?;
     let mut problems = Vec::new();
     match &ctx.tap {
         Some((tap, _)) => {
@@ -662,18 +818,18 @@ fn own_cask_problems(ctx: &Ctx) -> Result<Vec<String>> {
                 for c in &p.casks {
                     let name = crate::config::cask_name(c);
                     if let Some(rest) = name.strip_prefix(&format!("{tap}/")) {
-                        if !own.iter().any(|o| o == rest) {
+                        if !own.iter().any(|(o, _)| o == rest) {
                             problems.push(format!("{layer}: cask {name} has no Casks/{rest}.rb in this repository"));
                         }
                     }
                 }
             }
-            for o in &own {
+            for (o, cask) in &own {
                 if cfg.layers_with_package(
                     crate::areas::packages::PackageKind::Cask,
                     &format!("{tap}/{o}"),
                 ).is_empty() {
-                    ui::note(&format!("Casks/{o}.rb is not listed anywhere; heimr add {o} lists it"));
+                    ui::note(&format!("Casks/{} is not listed anywhere; heimr add {o} lists it", cask.file));
                 }
             }
         }
@@ -698,54 +854,71 @@ fn catalog_problems(ctx: &Ctx) -> Vec<String> {
 }
 
 fn files_dir_problems(ctx: &Ctx) -> Vec<String> {
-    let files_dir = ctx.desired.files_dir.trim_end_matches('/').to_string();
-    if files_dir.is_empty() || files_dir == "." || files_dir == "files" {
-        return vec![format!(
-            "files.dir {files_dir:?} would mirror the whole repository into ~; use a folder such as files/home"
-        )];
-    }
-    let prefix = format!("{files_dir}/");
-    let mut owned: Vec<String> = Vec::new();
+    let mut owned: Vec<&String> = Vec::new();
     for (_, l) in ctx.config.all_layers() {
-        owned.extend(l.terminal.iter().map(|t| t.plist.clone()));
-        owned.extend(l.defaults_whole.values().cloned());
-        if let Some(w) = &l.wallpaper {
-            owned.extend(w.path.clone());
+        owned.extend(l.terminal.iter().map(|t| &t.plist));
+        owned.extend(l.defaults_whole.values());
+        owned.extend(l.wallpaper.iter().filter_map(|w| w.path.as_ref()));
+    }
+    let dirs = ctx.config.files_dirs();
+    let managed = ctx.config.managed_machines();
+    let mut problems = Vec::new();
+    for (dir, macs) in &dirs {
+        let macs: Vec<&str> = macs
+            .iter()
+            .filter(|m| managed.contains(m))
+            .map(String::as_str)
+            .collect();
+        let unread = macs.is_empty() && !managed.is_empty();
+        if unread || crate::copies::dir_problem(dir).is_some() {
+            continue;
+        }
+        let prefix = format!("{dir}/");
+        let of = if dirs.len() == 1 || macs.is_empty() {
+            String::new()
+        } else {
+            format!(" of {}", macs.join(", "))
+        };
+        for o in &owned {
+            if areas::norm_rel(o).starts_with(&prefix) {
+                problems.push(format!(
+                    "files.dir {dir:?}{of} contains {o}, which would be written into ~ as a dotfile"
+                ));
+            }
         }
     }
-    owned
-        .into_iter()
-        .filter(|o| o.starts_with(&prefix))
-        .map(|o| {
-            format!(
-                "files.dir {files_dir:?} contains {o}, which would be written into ~ as a dotfile"
-            )
-        })
-        .collect()
+    problems
 }
 
 fn file_secret_problems(ctx: &Ctx) -> Result<Vec<String>> {
-    let dirs: Vec<_> = crate::copies::all_dirs(ctx)
-        .into_iter()
-        .filter(|d| ctx.sys.is_dir(d))
-        .collect();
-    if dirs.is_empty() {
+    use crate::copies::{dir_problem, layer_folders, repo_link, Folder};
+    let folders = layer_folders(ctx)?;
+    let missing = folders.iter().all(|f| matches!(f.folder, Folder::Missing));
+    if missing && dir_problem(&ctx.desired.files_dir).is_none() {
         ui::note(&format!(
             "{} does not exist, no files are managed",
             ctx.repo.join(&ctx.desired.files_dir).display()
         ));
     }
-    let mut problems = Vec::new();
-    for dir in dirs {
-        for rel in ctx.sys.list_files(&dir)? {
-            let Some(bytes) = ctx.sys.read(&dir.join(&rel))? else {
+    let audit = crate::secrets::upkeep::Audit::new(ctx);
+    let mut problems = audit.unmanaged(&folders);
+    problems.extend(crate::copies::clashes(ctx, &folders).here);
+    for f in &folders {
+        let Folder::Files(files) = &f.folder else {
+            continue;
+        };
+        for rel in files {
+            let at = format!("{}/{rel}", f.rel);
+            if repo_link(ctx, &at).is_some() {
+                continue;
+            }
+            let Some(bytes) = ctx.sys.read(&ctx.repo.join(&at))? else {
                 continue;
             };
-            if let Some(why) = crate::areas::files::secret(&rel.to_string_lossy(), &bytes) {
-                problems.push(format!(
-                    "files: {} {why}; take it out of the repository",
-                    dir.join(&rel).display()
-                ));
+            if let Some(problem) = audit.problem(f, rel, &bytes) {
+                if !problems.contains(&problem) {
+                    problems.push(problem);
+                }
             }
         }
     }
@@ -769,22 +942,154 @@ pub const NOT_A_SECRET: &str = "# heimr: not a secret";
 
 fn url_credentials(value: &str) -> bool {
     value.match_indices("://").any(|(i, _)| {
-        if !value[..i].ends_with("http") && !value[..i].ends_with("https") {
-            return false;
-        }
+        let scheme = value[..i].to_lowercase();
+        let web = scheme.ends_with("http") || scheme.ends_with("https");
         let rest = &value[i + 3..];
-        let host = rest.split(['/', '"', ' ', '?']).next().unwrap_or("");
-        host.contains('@')
+        let host = rest.split(['/', '"', ' ', '?', '#']).next().unwrap_or("");
+        let login = host.rsplit_once('@').map(|(login, _)| login);
+        let after = rest[host.len()..].split(['"', '\'', ' ']).next();
+        let after = format!("https://host{}", after.unwrap_or_default());
+        let mail = scheme.ends_with("mailto");
+        login.is_some_and(|login| web || !mail && password_in(login))
+            || crate::agent::without_login(&after) != after
     })
 }
 
-fn secret_in(line: &str) -> Option<&'static str> {
-    if line.trim_start().starts_with('#') || line.contains(NOT_A_SECRET) {
+fn password_in(login: &str) -> bool {
+    login.split_once(':').is_some_and(|(_, password)| {
+        let after_port = password.trim_start_matches(|c: char| c.is_ascii_digit());
+        let next_address = after_port.len() < password.len() && after_port.starts_with(',');
+        !password.is_empty() && !next_address && !crate::agent::filled_in_later(password)
+    })
+}
+
+fn secret_data(data: &[u8]) -> bool {
+    files::key_or_token_in_data(data).is_some() || url_credentials(&String::from_utf8_lossy(data))
+}
+
+type Quotes = Option<&'static str>;
+
+pub struct ConfigLine {
+    pub text: String,
+    opens: usize,
+    before: Quotes,
+    after: Quotes,
+}
+
+impl ConfigLine {
+    pub fn how_to_mark(&self, holds: impl Fn(&str) -> bool) -> String {
+        let before_the_text = self.after.is_some() && holds(&self.text[..self.opens]);
+        let quotes = match before_the_text {
+            true => self.before,
+            false => self.after.or(self.before),
+        };
+        match quotes {
+            Some(quotes) => format!("write {NOT_A_SECRET} after the closing {quotes}"),
+            None if before_the_text => format!(
+                "write the value on a line of its own and end that line with {NOT_A_SECRET}"
+            ),
+            None => format!("end the line with {NOT_A_SECRET}"),
+        }
+    }
+}
+
+struct Read<'t> {
+    open: Quotes,
+    opens: usize,
+    comment: Option<&'t str>,
+}
+
+fn after_closing(text: &str, quotes: &str) -> Option<usize> {
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' && quotes.starts_with('"') {
+            chars.next();
+        } else if text[at..].starts_with(quotes) {
+            let rest = &text[at + quotes.len()..];
+            let more = rest.chars().take_while(|next| *next == c).count();
+            return Some(at + quotes.len() + more.min(quotes.len() - 1));
+        }
+    }
+    None
+}
+
+fn read_line(line: &str, mut open: Quotes) -> Read<'_> {
+    let read = |open, opens, comment| Read {
+        open,
+        opens,
+        comment,
+    };
+    let (mut rest, mut opens) = (line, 0);
+    loop {
+        if let Some(quotes) = open {
+            let Some(end) = after_closing(rest, quotes) else {
+                return read(open, opens, None);
+            };
+            rest = &rest[end..];
+        }
+        let Some(at) = rest.find(['#', '"', '\'']) else {
+            return read(None, 0, None);
+        };
+        rest = &rest[at..];
+        if rest.starts_with('#') {
+            return read(None, 0, Some(rest));
+        }
+        opens = line.len() - rest.len();
+        let many = ["\"\"\"", "'''"];
+        open = many.into_iter().find(|quotes| rest.starts_with(quotes));
+        rest = match open {
+            Some(quotes) => &rest[quotes.len()..],
+            None => {
+                let (quote, text) = rest.split_at(1);
+                match after_closing(text, quote) {
+                    Some(end) => &text[end..],
+                    None => return read(None, 0, None),
+                }
+            }
+        };
+    }
+}
+
+pub fn config_lines(text: &str) -> Vec<ConfigLine> {
+    let mut out: Vec<ConfigLine> = Vec::new();
+    let (mut open, mut first) = (None, 0);
+    for text in text.lines() {
+        let line = read_line(text, open);
+        let marked = line.comment.is_some_and(|c| c.contains(NOT_A_SECRET));
+        if marked && open.is_some() {
+            let opens = out[first].opens;
+            out[first].text.truncate(opens);
+            out[first + 1..].iter_mut().for_each(|l| l.text.clear());
+        }
+        if line.open.is_some() && (open.is_none() || line.opens > 0) {
+            first = out.len();
+        }
+        out.push(ConfigLine {
+            text: if marked { "" } else { text }.to_string(),
+            opens: line.opens,
+            before: open,
+            after: line.open,
+        });
+        open = line.open;
+    }
+    out
+}
+
+fn secret_in(line: &str) -> Option<String> {
+    files::key_or_token(line.as_bytes()).or_else(|| secret_by_key(line))
+}
+
+fn secret_by_key(line: &str) -> Option<String> {
+    if line.trim_start().starts_with('#') {
         return None;
     }
     let (key, value) = line.split_once('=')?;
     if url_credentials(value) {
-        return Some("holds a user name or token inside a URL");
+        return Some("holds a user name or token inside a URL".into());
+    }
+    let data = crate::values::data_in_line(line);
+    if data.iter().any(|d| secret_data(d)) {
+        return Some("holds binary data with what looks like a secret".into());
     }
     let key = key.trim().trim_matches('"').to_lowercase();
     let name = key.rsplit('.').next().unwrap_or(&key);
@@ -794,27 +1099,33 @@ fn secret_in(line: &str) -> Option<&'static str> {
     }
     let value = value.trim().trim_matches('"');
     let path = value.starts_with('/') || value.starts_with("~/") || value.starts_with("files/");
-    let long = value.len() >= 16 && !value.starts_with('[') && !value.starts_with('{');
-    (long && !path).then_some("looks like a secret")
+    let long = data.iter().any(|d| d.len() >= 16)
+        || value.len() >= 16 && !value.starts_with('[') && !value.starts_with('{');
+    (long && !path).then(|| "looks like a secret".into())
+}
+
+pub fn secrets_in(file: &str, text: &str) -> Vec<String> {
+    let lines = config_lines(text).into_iter().enumerate();
+    lines
+        .filter_map(|(i, line)| {
+            let why = secret_in(&line.text)?;
+            let mark = line.how_to_mark(|part| secret_in(part).is_some());
+            Some(format!(
+                "{file}:{}: {why}; if that is a false alarm, {mark}",
+                i + 1
+            ))
+        })
+        .collect()
 }
 
 fn secret_problems(ctx: &Ctx) -> Result<Vec<String>> {
-    let Some(bytes) = ctx.sys.read(&ctx.config_path())? else {
-        return Ok(Vec::new());
-    };
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text
-        .lines()
-        .enumerate()
-        .filter_map(|(i, line)| {
-            secret_in(line).map(|why| {
-                format!(
-                    "{CONFIG_FILE}:{}: {why}; if that is a false alarm, end the line with {NOT_A_SECRET}",
-                    i + 1
-                )
-            })
-        })
-        .collect())
+    let mut problems = Vec::new();
+    for file in [CONFIG_FILE, BASE_FILE] {
+        if let Some(bytes) = ctx.sys.read(&ctx.repo.join(file))? {
+            problems.extend(secrets_in(file, &String::from_utf8_lossy(&bytes)));
+        }
+    }
+    Ok(problems)
 }
 
 fn automation_problems(cfg: &crate::config::Config) -> Vec<String> {
@@ -842,17 +1153,46 @@ fn automation_problems(cfg: &crate::config::Config) -> Vec<String> {
     problems
 }
 
-fn staged_problems(ctx: &Ctx) -> Vec<String> {
+fn staged_value_problems(ctx: &Ctx, cfg: &crate::config::Config) -> Vec<String> {
+    let mut out = requires_problems(cfg);
+    if !cfg.machine_names().is_empty() {
+        out.extend(profile_problems(cfg));
+    }
+    out.extend(folder_problems(cfg.root.profile.keys(), "profiles"));
+    out.extend(folder_problems(cfg.root.machine.keys(), "machines"));
+    for (layer, l) in cfg.all_layers() {
+        out.extend(text_problems(&layer, l));
+        out.extend(sound_problems(&layer, l));
+    }
+    out.extend(app_domain_problems(cfg));
+    if let Ok(staged) = ctx.with_config(cfg.clone()) {
+        out.extend(areas::system::problems(&staged));
+    }
+    out.extend(capture_problems(cfg));
+    out.extend(automation_problems(cfg));
+    out
+}
+
+fn staged_problems(ctx: &Ctx, known: &[String]) -> Vec<String> {
     let dir = ctx.repo.to_string_lossy().into_owned();
     let spec = format!(":./{CONFIG_FILE}");
+    let git = |args: &[&str]| ctx.sys.run("git", &[&["-C", dir.as_str()], args].concat());
+    if let Err(e) = crate::repo::plain_config((ctx.sys, &ctx.repo), &git, "") {
+        return vec![format!("staged {CONFIG_FILE}: {e:#}")];
+    }
     let shown = match ctx.sys.run("git", &["-C", &dir, "show", &spec]) {
         Ok(o) if o.ok() => o.stdout_str(),
         _ => return vec![],
     };
+    let base = match crate::base::in_repo(ctx.sys, &ctx.repo, "") {
+        Ok(base) => base,
+        Err(e) => return vec![format!("staged {BASE_FILE}: {e:#}")],
+    };
     let cfg = match crate::config::Config::parse(&shown) {
-        Ok(c) => c,
+        Ok(c) => c.with_base(base),
         Err(e) => return vec![format!("staged {CONFIG_FILE}: {e:#}")],
     };
+    let staged_base = base_problems(&cfg);
     let mut out: Vec<String> = match shown.parse::<toml_edit::DocumentMut>() {
         Ok(doc) => unknown_config_keys(&doc)
             .into_iter()
@@ -860,9 +1200,16 @@ fn staged_problems(ctx: &Ctx) -> Vec<String> {
             .collect(),
         Err(_) => Vec::new(),
     };
+    out.extend(staged_base.into_iter().map(|p| format!("staged: {p}")));
     out.extend(
         notify_problems(&cfg)
             .into_iter()
+            .map(|p| format!("staged {CONFIG_FILE}: {p}")),
+    );
+    out.extend(
+        staged_value_problems(ctx, &cfg)
+            .into_iter()
+            .filter(|p| !known.contains(p))
             .map(|p| format!("staged {CONFIG_FILE}: {p}")),
     );
     out.extend(machines_or_this(&cfg, ctx).iter().filter_map(|m| {
@@ -890,12 +1237,43 @@ fn notify_problems(cfg: &crate::config::Config) -> Vec<String> {
     out
 }
 
+pub fn trust_notes(ctx: &Ctx) -> Vec<String> {
+    if !ctx.is_managed(AreaKind::Packages) {
+        return Vec::new();
+    }
+    let claims = ctx.config.trust_claims();
+    crate::taps::untrusted_taps(ctx)
+        .into_iter()
+        .filter(|(tap, _)| !claims.iter().any(|c| c.eq_ignore_ascii_case(tap)))
+        .map(|(tap, steps)| trust_note(&tap, &steps))
+        .collect()
+}
+
+pub(crate) fn trust_note(tap: &str, steps: &crate::taps::TrustSteps) -> String {
+    format!(
+        "Homebrew installs nothing from the tap {tap} until you trust it on this Mac; {}, then run {}",
+        steps.look, steps.command
+    )
+}
+
 pub fn check(ctx: &Ctx, staged: bool) -> Result<i32> {
     let mut problems = problems(ctx)?;
     if staged {
-        problems.extend(staged_problems(ctx));
+        problems.extend(staged_problems(ctx, &problems));
+        problems.extend(staged_secrets(ctx).into_iter().map(|p| p.text));
+    } else {
+        problems.extend(crate::repo::unusable_elsewhere(ctx));
     }
     for note in config_notes(ctx) {
+        ui::note(&note);
+    }
+    for note in areas::default_apps::type_notes(ctx, &machines_or_this(&ctx.config, ctx)) {
+        ui::left_out_note(&note);
+    }
+    for note in other_name_notes(ctx) {
+        ui::left_out_note(&note);
+    }
+    for note in areas::system::zones::notes(ctx) {
         ui::note(&note);
     }
     for tap in ctx.config.trust_claims() {

@@ -1,5 +1,5 @@
 use crate::support::{
-    area, capture_notes, child, dict, int, load, load_as, rerun, resolved, row_status, setup_as,
+    area, capture_notes, child, dict, int, load, load_as, rerun, resolved, row_status, s, setup_as,
     text, TRIO,
 };
 use heimr::commands::{CaptureOptions, StatusOptions};
@@ -98,6 +98,29 @@ fn set_explains_values_it_cannot_write() {
 }
 
 #[test]
+fn a_value_or_domain_that_was_typed_wrong_is_wrong_use() {
+    use heimr::edit::parse_value;
+    let wrong = |e: anyhow::Error| assert!(e.is::<heimr::ui::WrongUse>(), "{e:#}");
+    for ty in ["bool", "int", "float", "date", "data", "list", "dict"] {
+        wrong(parse_value("a b", Some(ty), None).expect_err(ty));
+    }
+    wrong(parse_value("abc", None, Some(&int(1))).expect_err("like"));
+    wrong(parse_value("0xcafe01", Some("data"), None).expect_err("hex"));
+    wrong(parse_value("99999999999999999999", None, None).expect_err("range"));
+    let sys = setup_as("Air", "[machine.Air]\n");
+    sys.set_plist(
+        "defaults export dev.t -",
+        &dict(&[("k", Value::Array(vec![int(1)]))]),
+    );
+    let (ctx, mut state) = load_as(&sys, "Air");
+    for (domain, key) in [("dev.t", "k"), ("a/b", "k")] {
+        let setting = Setting::new(domain, key, "abc");
+        wrong(edit::set(&ctx, &mut state, setting, None).expect_err(domain));
+    }
+    wrong(edit::reset(&ctx, &mut state, "a/b", "k", None).expect_err("reset"));
+}
+
+#[test]
 fn a_decimal_comma_is_refused_and_leading_zeros_keep_a_decimal_as_text() {
     use heimr::edit::parse_value;
     let err = parse_value("-0,5", None, None).expect_err("comma");
@@ -153,7 +176,9 @@ fn negative_values_parse_and_json_is_refused_elsewhere() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("--json is available for status and plan only"),
+        err.contains(
+            "--json is available for status, plan, login-items, services list, default-app list, machine list, profile list, fleet status, fleet plan and fleet doctor only"
+        ),
         "{err}"
     );
     assert!(!err.contains("unexpected argument"), "{err}");
@@ -165,12 +190,49 @@ fn unset_removes_a_key_that_is_only_reset() {
         "Air",
         "[machine.Air]\n\n[defaults_reset]\n\"dev.t\" = [\"k\"]\n",
     );
-    let (ctx, _) = load(&sys);
+    let (ctx, mut state) = load(&sys);
     assert_eq!(
-        heimr::edit::unset(&ctx, "dev.t", "k", false, None).unwrap(),
+        heimr::edit::unset(
+            &ctx,
+            &mut state,
+            heimr::edit::Unsetting {
+                domain: "dev.t",
+                key: "k",
+                host: false,
+                app: None
+            }
+        )
+        .unwrap(),
         0
     );
     assert!(!text(&sys).contains("\"k\""), "{}", text(&sys));
+}
+
+#[test]
+fn unset_takes_a_marker_that_cancels_a_reset_along() {
+    let config = "[defaults_reset]\n\"dev.t\" = [\"k\"]\n\n[machine.Air]\n\n[machine.Air.defaults_reset]\n\"dev.t\" = [\"-k\", \"-other\"]\n";
+    let sys = setup_as("Air", config);
+    let (ctx, mut state) = load(&sys);
+    let what = edit::Unsetting {
+        domain: "dev.t",
+        key: "k",
+        host: false,
+        app: None,
+    };
+    assert_eq!(
+        edit::unset_in(&ctx, &mut state, what, Some("here")).unwrap(),
+        0
+    );
+    let left = text(&sys);
+    assert!(
+        !left.contains("\"-k\"") && left.contains("\"-other\""),
+        "{left}"
+    );
+    let c = heimr::config::Config::parse(&left).unwrap();
+    assert_eq!(
+        c.desired_for("Air").unwrap().defaults_reset.get("dev.t"),
+        Some(&vec!["k".to_string()])
+    );
 }
 
 #[test]
@@ -444,6 +506,59 @@ fn set_note_names_only_the_deciding_layer() {
 }
 
 #[test]
+fn set_another_login_scenario() {
+    if !child() {
+        return;
+    }
+    let url = |login: &str| format!("https://{login}@reg.example/x");
+    let config = format!(
+        "[machine.Air.defaults.\"dev.t\"]\nhigh = {:?}\n",
+        url("me:old")
+    );
+    let sys = setup_as("Air", &config);
+    let mac = [("k", s(&url("me:old"))), ("high", s(&url("me:old")))];
+    sys.set_plist("defaults export dev.t -", &dict(&mac));
+    let (ctx, mut state) = load_as(&sys, "Air");
+    for (key, login) in [("k", "me:new"), ("k", "me:old"), ("high", "me:new")] {
+        let value = url(login);
+        let setting = Setting::new("dev.t", key, &value);
+        heimr::edit::set(&ctx, &mut state, setting, Some("shared")).unwrap();
+    }
+}
+
+#[test]
+fn set_names_a_login_that_differs_without_showing_it() {
+    let out = rerun!("set_another_login_scenario");
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let differs = "\"https://***@reg.example/x\"; the login in https://***@reg.example/x differs\n";
+    assert!(text.contains(&format!("the Mac has {differs}")), "{text}");
+    assert!(text.contains(&format!("so it keeps {differs}")), "{text}");
+    assert_eq!(text.matches("differs").count(), 2, "{text}");
+    assert!(!text.contains("me:"), "{text}");
+}
+
+#[test]
+fn a_refused_capture_says_when_only_the_login_would_change() {
+    let url = |login: &str| format!("\"https://{login}@reg.example/x\"");
+    let config = format!("[defaults.\"dev.t\"]\nk = {}\n\n[machine.Air]\nprofiles = [\"dev\"]\n\n[machine.Pro]\nprofiles = [\"dev\", \"work\"]\n\n[profile.dev.defaults.\"dev.t\"]\nk = {}\n\n[profile.work.defaults_reset]\n\"dev.t\" = [\"-k\"]\n", url("me:new"), url("me:old"));
+    let sys = setup_as("Air", &config);
+    sys.set_plist("defaults export dev.t -", &dict(&[]));
+    let (ctx, mut state) = load_as(&sys, "Air");
+    let options = CaptureOptions::default()
+        .all(true)
+        .to(Some("profile:dev"))
+        .yes(true);
+    let (area, key) = (Some("defaults"), Some("dev.t/k"));
+    let err = commands::capture_to(&ctx, &mut state, area, key, options)
+        .expect_err("Pro would get another login");
+    let text = format!("{err:#}");
+    assert!(
+        text.contains("; the login in https://***@reg.example/x differs"),
+        "{text}"
+    );
+}
+
+#[test]
 fn a_reset_that_another_mac_would_undo_is_refused() {
     let config = "[defaults.\"dev.t\"]\nk = 1\n\n[machine.Air]\nprofiles = [\"dev\"]\n\n[machine.Pro]\nprofiles = [\"dev\", \"work\"]\n\n[profile.dev.defaults.\"dev.t\"]\nk = 2\n\n[profile.work.defaults_reset]\n\"dev.t\" = [\"-k\"]\n";
     let sys = setup_as("Air", config);
@@ -521,7 +636,18 @@ fn unset_keeps_a_machine_known_by_its_subtable_only() {
         Some(PathBuf::from("/state.json")),
     )
     .unwrap();
-    heimr::edit::unset(&ctx, "dev.test", "k", false, None).unwrap();
+    let mut state = heimr::state::State::load(&sys, &ctx.state_path).unwrap();
+    heimr::edit::unset(
+        &ctx,
+        &mut state,
+        heimr::edit::Unsetting {
+            domain: "dev.test",
+            key: "k",
+            host: false,
+            app: None,
+        },
+    )
+    .unwrap();
     let t = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
     assert!(t.contains("[machine.Mini]"), "{t}");
     assert!(Ctx::load(
@@ -661,7 +787,7 @@ fn set_unset_reset() {
         t.contains("[defaults_reset]\n\"com.apple.finder\" = [\"FXPreferredViewStyle\"]"),
         "{t}"
     );
-    let (ctx, state) = load(&sys);
+    let (ctx, mut state) = load(&sys);
     let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
     assert_eq!(
         row_status(&rows, "defaults/com.apple.dock/tilesize"),
@@ -674,10 +800,30 @@ fn set_unset_reset() {
         Status::InSync,
         "absent on the Mac already"
     );
-    edit::unset(&ctx, "com.apple.dock", "tilesize", false, None).unwrap();
+    edit::unset(
+        &ctx,
+        &mut state,
+        heimr::edit::Unsetting {
+            domain: "com.apple.dock",
+            key: "tilesize",
+            host: false,
+            app: None,
+        },
+    )
+    .unwrap();
     assert!(!text(&sys).contains("tilesize"), "{}", text(&sys));
     assert_eq!(
-        edit::unset(&ctx, "com.apple.dock", "nothing", false, None).unwrap(),
+        edit::unset(
+            &ctx,
+            &mut state,
+            heimr::edit::Unsetting {
+                domain: "com.apple.dock",
+                key: "nothing",
+                host: false,
+                app: None
+            }
+        )
+        .unwrap(),
         4,
         "not found"
     );
@@ -740,6 +886,100 @@ fn reset_into_a_layer_that_does_not_decide_keeps_a_local_change() {
     let (ctx, state) = load(&sys);
     let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
     assert_ne!(row(&rows, "defaults/dev.t/k").status, Status::Apply);
+}
+
+fn keeper_mac(config: &str) -> FakeSystem {
+    let sys = setup_as(
+        "TestMac",
+        &format!("[machine.TestMac]\n\n[machine.Other]\n\n[apps.Keeper]\ndomain = \"dev.keeper\"\n\n{config}"),
+    );
+    sys.set_plist("defaults export dev.keeper -", &dict(&[("mode", int(1))]));
+    sys
+}
+
+#[test]
+fn reset_takes_the_key_out_of_the_values_of_its_app() {
+    for (layer, prefix) in [("shared", ""), ("machine:TestMac", "machine.TestMac.")] {
+        let sys = keeper_mac(&format!(
+            "[{prefix}apps.Keeper.values]\nmode = 1\nsize = 3\n"
+        ));
+        let (ctx, mut state) = load(&sys);
+        let rows = commands::collect(&ctx, &state, None, None).unwrap();
+        commands::remember_in_sync(&rows, &mut state);
+        assert_eq!(state.get("apps/Keeper/mode"), Some("i:1"), "{layer}");
+        edit::reset(&ctx, &mut state, "dev.keeper", "mode", None).unwrap();
+        assert_eq!(state.get("apps/Keeper/mode"), None, "{layer}");
+        let (ctx, state) = load(&sys);
+        let rows = commands::collect(&ctx, &state, None, None).unwrap();
+        assert_eq!(
+            row_status(&rows, "defaults/dev.keeper/mode"),
+            Status::Apply,
+            "{layer}"
+        );
+        assert!(
+            rows.iter().all(|r| r.entry.key() != "apps/Keeper/mode"),
+            "{}",
+            text(&sys)
+        );
+        let after = text(&sys);
+        assert!(after.contains("size = 3"), "{after}");
+        assert!(
+            after.contains(&format!(
+                "[{prefix}defaults_reset]\n\"dev.keeper\" = [\"mode\"]"
+            )),
+            "{after}"
+        );
+    }
+}
+
+#[test]
+fn reset_names_the_layer_whose_app_value_would_undo_it() {
+    let sys = keeper_mac("[machine.Other.apps.Keeper.values]\nmode = 2\n");
+    let before = text(&sys);
+    let (ctx, mut state) = load(&sys);
+    let said = edit::reset(&ctx, &mut state, "dev.keeper", "mode", Some("shared"))
+        .unwrap_err()
+        .to_string();
+    let command = "`heimr unset dev.keeper mode --app Keeper --to machine:Other`";
+    assert!(said.contains(command), "{said}");
+    assert_eq!(text(&sys), before);
+    let what = edit::Unsetting {
+        domain: "dev.keeper",
+        key: "mode",
+        host: false,
+        app: Some("Keeper"),
+    };
+    edit::unset_in(&ctx, &mut state, what, Some("machine:Other")).unwrap();
+    let (ctx, mut state) = load(&sys);
+    edit::reset(&ctx, &mut state, "dev.keeper", "mode", Some("shared")).unwrap();
+    assert!(text(&sys).contains("\"dev.keeper\" = [\"mode\"]"));
+
+    let sys = keeper_mac("[apps.Keeper.values]\nmode = 2\n");
+    let (ctx, mut state) = load(&sys);
+    let said = edit::reset(&ctx, &mut state, "dev.keeper", "mode", Some("here"))
+        .unwrap_err()
+        .to_string();
+    assert!(said.contains("--app Keeper --to shared`"), "{said}");
+}
+
+#[test]
+fn set_for_an_app_ends_the_reset_of_its_key() {
+    let mode = Setting::new("", "mode", "2").app(Some("Keeper"));
+    let sys = keeper_mac("[defaults_reset]\n\"dev.keeper\" = [\"mode\", \"size\"]\n");
+    let before = text(&sys);
+    let (ctx, mut state) = load(&sys);
+    let said = edit::set(&ctx, &mut state, mode, Some("here"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        said.contains("`heimr unset dev.keeper mode --to shared`"),
+        "{said}"
+    );
+    assert_eq!(text(&sys), before);
+    edit::set(&ctx, &mut state, mode, None).unwrap();
+    let after = text(&sys);
+    assert!(after.contains("\"dev.keeper\" = [\"size\"]"), "{after}");
+    assert!(after.contains("[apps.Keeper.values]\nmode = 2"), "{after}");
 }
 
 #[test]
@@ -842,26 +1082,34 @@ fn dock_add_into_a_layer_that_does_not_decide_keeps_a_local_change() {
 }
 
 #[test]
-fn set_refuses_a_change_another_mac_could_not_load() {
+fn set_gives_another_layer_the_domain_its_macs_need_to_load() {
     let sys = setup_as(
         "TestMac",
         "[machine.TestMac.apps.Foo]\ndomain = \"com.example.foo\"\n\n[machine.Other]\n",
     );
     sys.set_plist("defaults export com.example.foo -", &dict(&[]));
-    let before = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
     let (ctx, mut state) = load(&sys);
-    let err = heimr::edit::set(
+    heimr::edit::set(
         &ctx,
         &mut state,
         Setting::new("-", "level", "3").app(Some("Foo")),
         Some("shared"),
     )
-    .unwrap_err();
+    .unwrap();
+    let other = load(&sys).0.config.desired_for("Other").unwrap();
+    assert_eq!(other.apps["Foo"].domain, "com.example.foo");
+    assert_eq!(other.apps["Foo"].values["level"].as_integer(), Some(3));
+}
+
+#[test]
+fn a_change_another_mac_could_not_load_is_never_written() {
+    let config = "[machine.TestMac.apps.Foo]\ndomain = \"com.example.foo\"\n\n[machine.Other]\n";
+    let sys = setup_as("TestMac", config);
+    let (ctx, _) = load(&sys);
+    let doc = format!("[apps.Foo.values]\nlevel = 3\n\n{config}");
+    let err = ctx.save_doc(&doc.parse().unwrap()).unwrap_err();
     assert!(format!("{err:#}").contains("Other"), "{err:#}");
-    assert_eq!(
-        sys.file_text(Path::new("/repo/heimr.toml")).unwrap(),
-        before
-    );
+    assert_eq!(text(&sys), config);
 }
 
 #[test]
@@ -1049,8 +1297,18 @@ fn set_and_unset_find_an_app_that_only_another_mac_has() {
     .unwrap();
     let t = text(&sys);
     assert!(t.contains("size = 3"), "{t}");
-    let (ctx, _) = load(&sys);
-    let err = edit::unset(&ctx, "dev.other", "size", false, Some("tool")).expect_err("domain");
+    let (ctx, mut state) = load(&sys);
+    let err = edit::unset(
+        &ctx,
+        &mut state,
+        heimr::edit::Unsetting {
+            domain: "dev.other",
+            key: "size",
+            host: false,
+            app: Some("tool"),
+        },
+    )
+    .expect_err("domain");
     assert!(err.to_string().contains("is neither"), "{err}");
     let err = edit::set(
         &ctx,
@@ -1068,8 +1326,21 @@ fn unset_names_the_layer_that_holds_the_key_and_takes_one_layer() {
         "Air",
         "[machine.Air]\n\n[machine.Mini]\n\n[defaults.\"dev.t\"]\nboth = 1\n\n[machine.Air.defaults.\"dev.t\"]\nboth = 2\n\n[machine.Mini.defaults.\"dev.t\"]\nthere = 3\n",
     );
-    let (ctx, _) = load(&sys);
-    assert_eq!(edit::unset(&ctx, "dev.t", "there", false, None).unwrap(), 4);
+    let (ctx, mut state) = load(&sys);
+    assert_eq!(
+        edit::unset(
+            &ctx,
+            &mut state,
+            heimr::edit::Unsetting {
+                domain: "dev.t",
+                key: "there",
+                host: false,
+                app: None
+            }
+        )
+        .unwrap(),
+        4
+    );
     assert!(text(&sys).contains("there = 3"));
     let what = |key| edit::Unsetting {
         domain: "dev.t",
@@ -1078,22 +1349,26 @@ fn unset_names_the_layer_that_holds_the_key_and_takes_one_layer() {
         app: None,
     };
     assert_eq!(
-        edit::unset_in(&ctx, what("there"), Some("machine:Mini")).unwrap(),
+        edit::unset_in(&ctx, &mut state, what("there"), Some("machine:Mini")).unwrap(),
         0
     );
     assert!(!text(&sys).contains("there = 3"), "{}", text(&sys));
-    let (ctx, _) = load(&sys);
-    assert_eq!(edit::unset_in(&ctx, what("both"), Some("here")).unwrap(), 0);
+    let (ctx, mut state) = load(&sys);
+    assert_eq!(
+        edit::unset_in(&ctx, &mut state, what("both"), Some("here")).unwrap(),
+        0
+    );
     let t = text(&sys);
     assert!(t.contains("both = 1") && !t.contains("both = 2"), "{t}");
-    let (ctx, _) = load(&sys);
-    let err = edit::unset_in(&ctx, what("both"), Some("profile:nope")).expect_err("unknown");
+    let (ctx, mut state) = load(&sys);
+    let err =
+        edit::unset_in(&ctx, &mut state, what("both"), Some("profile:nope")).expect_err("unknown");
     assert!(
         err.downcast_ref::<heimr::ui::WrongUse>().is_some(),
         "{err:?}"
     );
     assert_eq!(
-        edit::unset_in(&ctx, what("both"), Some("machine:Mini")).unwrap(),
+        edit::unset_in(&ctx, &mut state, what("both"), Some("machine:Mini")).unwrap(),
         4
     );
     assert!(text(&sys).contains("both = 1"));
@@ -1137,11 +1412,11 @@ fn set_notes_scenario() {
         return;
     }
     let sys = setup_as("Air", "[machine.Air]\n");
-    sys.set_plist("defaults export dock -", &dict(&[]));
+    sys.set_plist("defaults export loginwindow -", &dict(&[]));
     sys.set_output(
         "defaults domains",
         0,
-        "com.apple.Terminal, com.apple.dock, com.apple.finder\n",
+        "com.apple.loginwindow, com.apple.dock, com.apple.finder\n",
     );
     sys.set_plist(
         "defaults export NSGlobalDomain -",
@@ -1151,12 +1426,19 @@ fn set_notes_scenario() {
     edit::set(
         &ctx,
         &mut state,
-        Setting::new("dock", "autohide", "true"),
+        Setting::new("loginwindow", "autohide", "true"),
         None,
     )
     .unwrap();
     let style = Setting::new("NSGlobalDomain", "AppleInterfaceStyle", "Dark");
     edit::set(&ctx, &mut state, style, None).unwrap();
+    let mut of_this_mac = Setting::new("com.apple.finder", "k", "2");
+    of_this_mac.host = true;
+    sys.set_plist(
+        "defaults -currentHost export com.apple.finder -",
+        &dict(&[]),
+    );
+    edit::set(&ctx, &mut state, of_this_mac, None).unwrap();
 }
 
 #[test]
@@ -1168,7 +1450,11 @@ fn set_says_when_the_mac_does_not_know_the_domain_or_another_area_has_the_key() 
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        said.contains("this Mac stores nothing under the domain dock; this Mac has com.apple.dock"),
+        said.contains("this Mac stores nothing under the domain loginwindow; this Mac has com.apple.loginwindow"),
+        "{said}"
+    );
+    assert!(
+        said.contains("no settings of its own for com.apple.finder under --host yet"),
         "{said}"
     );
     assert!(
@@ -1264,14 +1550,221 @@ fn set_names_a_way_for_lists_and_tables_that_works() {
 }
 
 #[test]
-fn set_says_that_dates_need_the_whole_domain() {
-    let sys = setup_as("Air", "[machine.Air]\n");
-    let date = Value::Date(std::time::SystemTime::UNIX_EPOCH.into());
-    sys.set_plist("defaults export dev.t -", &dict(&[("k", date)]));
-    let (ctx, mut state) = load_as(&sys, "Air");
-    let err = heimr::edit::set(&ctx, &mut state, Setting::new("dev.t", "k", "7"), None)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("[defaults_whole]"), "{err}");
-    assert!(!err.contains("heimr capture"), "{err}");
+fn set_names_a_way_for_lists_and_tables_of_an_app_that_works() {
+    let list = Value::Array(vec![int(1), int(2)]);
+    let table = dict(&[("a", int(1))]);
+    let start = "[machine.Air]\n\n[apps.\"My App\"]\ndomain = \"dev.foo\"\n";
+    let refused = |sys: &FakeSystem| {
+        let (ctx, mut state) = load_as(sys, "Air");
+        let setting = Setting::new("-", "k", "7").app(Some("My App"));
+        let err = heimr::edit::set(&ctx, &mut state, setting, None).unwrap_err();
+        assert!(err.is::<heimr::ui::WrongUse>(), "{err}");
+        err.to_string()
+    };
+    for (held, empty) in [(list, "[]"), (table, "{}")] {
+        let sys = setup_as("Air", start);
+        sys.set_plist("defaults export dev.foo -", &dict(&[("k", held.clone())]));
+        let err = refused(&sys);
+        let line = format!("`k = {empty}` under [apps.\"My App\".values]");
+        assert!(err.contains(&line), "{err}");
+        assert!(err.contains("`heimr capture apps 'My App/k'`"), "{err}");
+        let config = format!("{start}\n[apps.\"My App\".values]\nk = {empty}\n");
+        sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+        let err = refused(&sys);
+        assert!(!err.contains("add the line"), "{err}");
+        assert!(err.contains("already has `k`"), "{err}");
+        let (ctx, mut state) = load_as(&sys, "Air");
+        let options = heimr::commands::CaptureOptions::default().yes(true);
+        let (area, filter) = (Some("apps"), Some("My App/k"));
+        heimr::commands::capture_to(&ctx, &mut state, area, filter, options).unwrap();
+        let (ctx, state) = load_as(&sys, "Air");
+        let rows = commands::collect(&ctx, &state, Some("apps"), None).unwrap();
+        assert_eq!(row_status(&rows, "apps/My App/k"), Status::InSync);
+        assert!(!text(&sys).contains(&format!("k = {empty}")));
+    }
+}
+
+#[test]
+fn set_does_not_advise_a_second_line_for_a_list_the_repo_already_has() {
+    let sys = setup_as("TestMac", "[defaults.\"dev.t\"]\nk = [1, 2]\n");
+    let list = plist::Value::Array(vec![int(1), int(3)]);
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", list)]));
+    let (ctx, mut state) = load(&sys);
+    let setting = edit::Setting::new("dev.t", "k", "7");
+    let e = edit::set(&ctx, &mut state, setting, None).unwrap_err();
+    let shown = format!("{e:#}");
+    assert!(!shown.contains("add the line"), "{shown}");
+    assert!(shown.contains("heimr capture defaults dev.t/k"), "{shown}");
+}
+
+#[test]
+fn status_without_a_section_scenario() {
+    if !crate::support::child() {
+        return;
+    }
+    let sys = setup_as(
+        "Studio",
+        "[machine.Laptop]\n\n[defaults.\"dev.t\"]\nk = 1\n",
+    );
+    sys.set_plist("defaults export dev.t -", &dict(&[]));
+    let repo = Some(PathBuf::from("/repo"));
+    let ctx = Ctx::load(&sys, repo, None, Some(PathBuf::from("/state.json"))).unwrap();
+    let mut state = heimr::state::State::load(&sys, &ctx.state_path).unwrap();
+    commands::status(&ctx, &mut state, None, None, StatusOptions::default()).unwrap();
+}
+
+#[test]
+fn status_without_a_section_suggests_one_and_no_apply_that_is_refused() {
+    let out = crate::support::printed!("status_without_a_section_scenario");
+    assert!(out.contains("heimr capture --to here"), "{out}");
+    assert!(!out.contains("\"heimr apply"), "{out}");
+}
+
+#[test]
+fn an_unset_key_counts_as_new_when_another_mac_sets_it_again() {
+    let with = |v: i64| format!("[machine.Air]\n\n[defaults.\"dev.t\"]\nk = {v}\n");
+    let sys = setup_as("Air", &with(1));
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(1))]));
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    commands::remember_in_sync(&rows, &mut state);
+    state.save(&sys).unwrap();
+    let what = edit::Unsetting {
+        domain: "dev.t",
+        key: "k",
+        host: false,
+        app: None,
+    };
+    edit::unset(&ctx, &mut state, what).unwrap();
+    sys.add_file(Path::new("/repo/heimr.toml"), with(2).as_bytes());
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    assert_eq!(rows[0].status, Status::New);
+}
+
+#[test]
+fn an_unset_below_the_deciding_layer_keeps_what_heimr_remembers() {
+    let sys = setup_as(
+        "Air",
+        "[defaults.\"dev.t\"]\nk = 1\n\n[machine.Air.defaults.\"dev.t\"]\nk = 2\n",
+    );
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(2))]));
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    commands::remember_in_sync(&rows, &mut state);
+    let what = edit::Unsetting {
+        domain: "dev.t",
+        key: "k",
+        host: false,
+        app: None,
+    };
+    edit::unset_in(&ctx, &mut state, what, Some("shared")).unwrap();
+    assert!(state.get("defaults/dev.t/k").is_some());
+}
+
+fn status_after_unset_here(below: i64, last: Option<i64>, now: i64) -> Status {
+    let sys = setup_as(
+        "Air",
+        &format!("[defaults.\"dev.t\"]\nk = {below}\n\n[machine.Air.defaults.\"dev.t\"]\nk = 2\n"),
+    );
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(2))]));
+    let (ctx, mut state) = load(&sys);
+    if let Some(last) = last {
+        state.set("defaults/dev.t/k", format!("i:{last}"));
+        state.save(&sys).unwrap();
+    }
+    let what = edit::Unsetting {
+        domain: "dev.t",
+        key: "k",
+        host: false,
+        app: None,
+    };
+    edit::unset_in(&ctx, &mut state, what, Some("here")).unwrap();
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(now))]));
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    rows[0].status
+}
+
+#[test]
+fn an_unset_leaves_the_value_from_the_layer_below_to_a_plain_apply() {
+    assert_eq!(status_after_unset_here(1, Some(2), 2), Status::Apply);
+}
+
+#[test]
+fn an_unset_above_the_same_value_keeps_the_key_in_step() {
+    for last in [Some(2), None] {
+        assert_eq!(status_after_unset_here(2, last, 5), Status::Capture);
+    }
+}
+
+#[test]
+fn an_unset_names_the_entry_when_a_plain_apply_would_leave_it_out() {
+    let out = crate::support::printed!("unset_first_contact_scenario");
+    assert!(out.contains("heimr apply defaults dev.t/k"), "{out}");
+    assert!(!out.contains("heimr plan"), "{out}");
+}
+
+const CAPTURED_HERE: &str = "[defaults.\"dev.t\"]\nk = 1\n\n[machine.Air]\n";
+
+fn captured_here_then_unset() -> FakeSystem {
+    let sys = setup_as("Air", CAPTURED_HERE);
+    sys.set_plist("defaults export dev.t -", &dict(&[("k", int(2))]));
+    let (ctx, mut state) = load(&sys);
+    state.set("defaults/dev.t/k", "i:1".into());
+    state.save(&sys).unwrap();
+    let options = CaptureOptions::default().to(Some("here")).yes(true);
+    commands::capture_to(&ctx, &mut state, Some("defaults"), None, options).unwrap();
+    assert!(text(&sys).contains("k = 2"), "{}", text(&sys));
+    let (ctx, mut state) = load(&sys);
+    let what = edit::Unsetting {
+        domain: "dev.t",
+        key: "k",
+        host: false,
+        app: None,
+    };
+    edit::unset_in(&ctx, &mut state, what, Some("here")).unwrap();
+    sys
+}
+
+#[test]
+fn an_unset_right_after_a_capture_leaves_the_entry_to_apply() {
+    let sys = captured_here_then_unset();
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    assert_eq!(rows[0].status, Status::Apply);
+    let before = text(&sys);
+    let options = CaptureOptions::default().yes(true);
+    commands::capture_to(&ctx, &mut state, None, None, options).unwrap();
+    assert_eq!(text(&sys), before);
+}
+
+#[test]
+fn unset_after_capture_scenario() {
+    if crate::support::child() {
+        captured_here_then_unset();
+    }
+}
+
+#[test]
+fn unset_with_a_pending_change_scenario() {
+    if crate::support::child() {
+        assert_eq!(status_after_unset_here(1, Some(1), 2), Status::Capture);
+    }
+}
+
+#[test]
+fn an_unset_names_the_entry_when_only_this_mac_changed() {
+    let out = crate::support::printed!("unset_after_capture_scenario");
+    assert!(out.contains("heimr plan"), "{out}");
+    let out = crate::support::printed!("unset_with_a_pending_change_scenario");
+    assert!(out.contains("heimr apply defaults dev.t/k"), "{out}");
+    assert!(!out.contains("heimr plan"), "{out}");
+}
+
+#[test]
+fn unset_first_contact_scenario() {
+    if crate::support::child() {
+        assert_eq!(status_after_unset_here(1, None, 2), Status::New);
+    }
 }

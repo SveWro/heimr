@@ -1,4 +1,4 @@
-use crate::support::{child, dict, load, printed, setup_as, ONLY_PACKAGES};
+use crate::support::{child, dict, load, printed, quiet, rerun, setup_as, xml, ONLY_PACKAGES};
 use heimr::areas::Area;
 use heimr::commands::{self, Row};
 use heimr::commands::{ApplyOptions, CaptureOptions, PlanOptions};
@@ -350,13 +350,30 @@ fn the_pick_list_can_start_with_entries_left_out() {
 
 #[test]
 fn capture_scenario() {
+    if child() {
+        capture_yes(&[]);
+    }
+}
+
+#[test]
+fn quiet_capture_scenario() {
     if !child() {
         return;
     }
+    quiet();
+    capture_yes(&[]);
+    capture_yes(br#"{"entries":{"defaults/dev.t/size":{"value":"i:12","at":1}}}"#);
+    capture_yes(br#"{"entries":{"defaults/dev.t/size":{"value":"i:36","at":1}}}"#);
+}
+
+fn capture_yes(state: &[u8]) {
     let sys = setup_as(
         "Air",
         "[machine.Air]\n\n[machine.Mini]\n\n[defaults.\"dev.t\"]\nsize = 36\n",
     );
+    if !state.is_empty() {
+        sys.add_file(Path::new("/state.json"), state);
+    }
     sys.set_plist(
         "defaults export dev.t -",
         &dict(&[("size", Value::Integer(64.into()))]),
@@ -387,10 +404,23 @@ fn capture_with_a_domain_filter_names_the_new_entry_it_leaves_out() {
 }
 
 #[test]
-fn apply_yes_scenario() {
-    if !child() {
-        return;
-    }
+fn a_quiet_capture_still_names_what_it_leaves_out() {
+    let out = printed!("quiet_capture_scenario");
+    let runs: Vec<&str> = out.split("exit 0\n").collect();
+    assert_eq!(runs.len(), 4, "{out}");
+    assert!(
+        runs[0].ends_with("warning: 1 entry is new in the repo and is left out\n"),
+        "{out}"
+    );
+    assert!(
+        runs[1].ends_with("warning: 1 entry is in conflict\n"),
+        "{out}"
+    );
+    assert!(!runs[2].contains("warning"), "{out}");
+    assert!(runs[3].contains("size = 64"), "{out}");
+}
+
+fn apply_yes() {
     let sys = setup_as(
         "Air",
         "[machine.Air]\n\n[defaults.\"dev.t\"]\nnew = 1\nchanged = 2\n",
@@ -416,6 +446,39 @@ fn apply_yes_scenario() {
     )
     .unwrap();
     println!("exit {code}");
+}
+
+#[test]
+fn apply_yes_scenario() {
+    if child() {
+        apply_yes();
+    }
+}
+
+#[test]
+fn quiet_apply_scenario() {
+    if !child() {
+        return;
+    }
+    quiet();
+    apply_yes();
+    let sys = mac();
+    let (ctx, mut state) = load(&sys);
+    let yes = ApplyOptions::default().yes(true);
+    let code = commands::apply(&ctx, &mut state, None, None, yes).unwrap();
+    println!("exit {code}");
+}
+
+#[test]
+fn a_quiet_apply_still_names_what_it_leaves_out() {
+    let out = printed!("quiet_apply_scenario");
+    let left =
+        "warning: 1 more entry differs and is left out\n  new in the repo  defaults: dev.t new\n";
+    assert!(out.contains(left), "{out}");
+    let nothing =
+        "Nothing applied; 2 entries are new or in conflict and wait for a decision.\nexit 2\n";
+    assert!(out.contains(nothing), "{out}");
+    assert!(!out.contains("Applied"), "{out}");
 }
 
 #[test]
@@ -505,6 +568,34 @@ fn plan_for_an_area_that_is_switched_off_says_so() {
 
 const ONLY_DEFAULTS: &str = "[machine.TestMac]\n\n[manage]\npackages = false\ndock = false\nmenubar = false\nappearance = false\nwallpaper = false\nterminal = false\nsudo = false\nfiles = false\napps = false\n\n";
 
+#[test]
+fn switched_off_with_a_filter_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = mac();
+    let (ctx, mut state) = load(&sys);
+    let state = &mut state;
+    let (dock, foo) = (Some("dock"), Some("foo"));
+    commands::plan(&ctx, state, dock, foo, PlanOptions::default()).unwrap();
+    commands::apply(&ctx, state, dock, foo, ApplyOptions::default()).unwrap();
+    commands::capture(&ctx, state, dock, foo, false).unwrap();
+    commands::status(&ctx, state, dock, foo, Default::default()).unwrap();
+    commands::status(&ctx, state, dock, None, Default::default()).unwrap();
+    commands::diff(&ctx, state, dock, foo).unwrap();
+    commands::diff(&ctx, state, dock, None).unwrap();
+}
+
+#[test]
+fn every_command_names_an_area_that_is_switched_off() {
+    let out = printed!("switched_off_with_a_filter_scenario");
+    let said = "dock is switched off for TestMac with [manage] dock = false";
+    assert_eq!(out.matches(said).count(), 7, "{out}");
+    assert!(!out.contains("Nothing matches"), "{out}");
+    assert!(!out.contains("searches more loosely"), "{out}");
+    assert!(!out.contains("No differences"), "{out}");
+}
+
 fn defaults_mac(config: &str, domain: &str) -> FakeSystem {
     let sys = setup_as("TestMac", &format!("{ONLY_DEFAULTS}{config}"));
     sys.set_plist(
@@ -546,16 +637,178 @@ fn the_plan_names_what_apply_restarts() {
     let global = part("GLOBAL", "DOCK");
     assert!(
         global.contains(
-            "heimr apply restarts Finder, SystemUIServer and Control Center when it runs in a terminal"
+            "heimr apply restarts Finder, SystemUIServer and Control Center, so that these values take effect"
         ),
         "{global}"
     );
     assert!(!global.contains("the Dock"), "{global}");
     let dock = part("DOCK", "PLAIN");
-    assert!(dock.contains("restarts the Dock"), "{dock}");
+    assert!(dock.contains("restarts the Dock, so that"), "{dock}");
     assert!(!dock.contains("Finder"), "{dock}");
     let plain = part("PLAIN", "\u{0}");
     assert!(!plain.contains("restarts"), "{plain}");
+}
+
+#[test]
+fn restart_of_whole_domains_scenario() {
+    if !child() {
+        return;
+    }
+    let options = PlanOptions::default().all(true);
+    for (title, domain, file) in [
+        ("DOCK", "com.apple.dock", Some(2)),
+        ("FINDER", "com.apple.finder", Some(2)),
+        ("PLAIN", "dev.test", Some(2)),
+        ("MISSING", "com.apple.dock", None),
+    ] {
+        println!("{title}");
+        let config = format!("[defaults_whole]\n\"{domain}\" = \"w.plist\"\n");
+        let sys = defaults_mac(&config, domain);
+        if let Some(value) = file {
+            let kept = xml(&dict(&[("k", Value::Integer(value.into()))]));
+            sys.add_file(Path::new("/repo/w.plist"), &kept);
+        }
+        let (ctx, mut state) = load(&sys);
+        let code = commands::plan(&ctx, &mut state, None, None, options).unwrap();
+        println!("exit {code}");
+    }
+    println!("DARK");
+    let config = "[machine.TestMac]\n\n[appearance]\ndark = true\n";
+    let sys = setup_as("TestMac", config);
+    sys.set_plist("defaults export NSGlobalDomain -", &dict(&[]));
+    let (ctx, mut state) = load(&sys);
+    commands::plan(&ctx, &mut state, Some("appearance"), None, options).unwrap();
+}
+
+#[test]
+fn the_plan_names_restarts_for_whole_domains_and_none_for_dark_mode() {
+    let out = printed!("restart_of_whole_domains_scenario");
+    let part = |from: &str, to: &str| {
+        let start = out.find(from).unwrap_or_else(|| panic!("{out}"));
+        let end = out[start..].find(to).map_or(out.len(), |e| start + e);
+        out[start..end].to_string()
+    };
+    let dock = part("DOCK", "FINDER");
+    assert!(dock.contains("restarts the Dock, so that"), "{dock}");
+    let finder = part("FINDER", "PLAIN");
+    assert!(
+        finder.contains("restarts Finder, SystemUIServer"),
+        "{finder}"
+    );
+    for (from, to) in [("PLAIN", "MISSING"), ("MISSING", "DARK"), ("DARK", "\u{0}")] {
+        let plain = part(from, to);
+        assert!(!plain.contains("restarts"), "{plain}");
+    }
+}
+
+#[test]
+fn a_whole_domain_without_its_file_is_no_change_to_apply() {
+    let out = printed!("restart_of_whole_domains_scenario");
+    let start = out.find("MISSING").unwrap();
+    let missing = &out[start..start + out[start..].find("DARK").unwrap()];
+    assert!(
+        missing.contains("nothing, because w.plist is missing"),
+        "{missing}"
+    );
+    assert!(!missing.contains("1 change to apply"), "{missing}");
+    assert!(
+        missing.contains("Nothing to apply; the repository has no values for 1 entry."),
+        "{missing}"
+    );
+    assert!(missing.contains("exit 1"), "{missing}");
+}
+
+#[test]
+fn apply_of_an_empty_domain_file_scenario() {
+    if !child() {
+        return;
+    }
+    let config = "[defaults_whole]\n\"dev.test\" = \"w.plist\"\n";
+    for (title, more) in [("ALONE", ""), ("BESIDE", "[defaults.\"dev.two\"]\nk = 2\n")] {
+        println!("{title}");
+        let sys = defaults_mac(&format!("{config}{more}"), "dev.test");
+        sys.set_plist(
+            "defaults export dev.two -",
+            &dict(&[("k", Value::Integer(1.into()))]),
+        );
+        sys.add_file(Path::new("/repo/w.plist"), &xml(&dict(&[])));
+        let (ctx, mut state) = load(&sys);
+        let all = ApplyOptions::default().all(true);
+        let code = commands::apply(&ctx, &mut state, Some("defaults"), None, all).unwrap();
+        println!("exit {code}");
+    }
+}
+
+#[test]
+fn apply_offers_only_what_plan_counts_as_a_change() {
+    let run = rerun!("apply_of_an_empty_domain_file_scenario");
+    let out = String::from_utf8_lossy(&run.stdout).into_owned();
+    let err = String::from_utf8_lossy(&run.stderr).into_owned();
+    let (alone, beside) = out.split_once("BESIDE").unwrap();
+    assert!(
+        alone.contains("Nothing to apply; the repository has no values for 1 entry."),
+        "{out}{err}"
+    );
+    assert!(alone.contains("exit 1"), "{out}{err}");
+    assert!(beside.contains("exit 2"), "{out}{err}");
+    assert_eq!(err.matches("--yes applies").count(), 1, "{err}");
+    assert!(err.contains("--yes applies this change"), "{err}");
+}
+
+#[test]
+fn another_login_scenario() {
+    if !child() {
+        return;
+    }
+    let config = "[defaults.\"dev.test\"]\nurl = \"https://me:new@reg.example/x\"\nlist = [\"https://me:new@reg.example/y\"]\nother = \"https://me:same@reg.example/z\"\n";
+    let sys = setup_as("TestMac", &format!("{ONLY_DEFAULTS}{config}"));
+    let text = |s: &str| Value::String(s.into());
+    let there = dict(&[
+        ("url", text("https://you:old@reg.example/x")),
+        (
+            "list",
+            Value::Array(vec![text("https://me:old@reg.example/y")]),
+        ),
+        ("other", text("https://me:same@reg.example/zz")),
+    ]);
+    sys.set_plist("defaults export dev.test -", &there);
+    let (ctx, mut state) = load(&sys);
+    let all = PlanOptions::default().all(true);
+    println!("DIFF");
+    commands::diff(&ctx, &mut state, None, None).unwrap();
+    println!("STATUS");
+    commands::status(&ctx, &mut state, None, None, Default::default()).unwrap();
+    println!("PLAN");
+    commands::plan(&ctx, &mut state, None, None, all).unwrap();
+    println!("JSON");
+    commands::plan(&ctx, &mut state, None, None, all.json(true)).unwrap();
+}
+
+#[test]
+fn a_difference_only_in_the_login_is_named_without_the_login() {
+    let out = printed!("another_login_scenario");
+    for secret in ["me:", "you:", "old@", "new@", "same@"] {
+        assert!(!out.contains(secret), "{secret}: {out}");
+    }
+    let parts = ["DIFF", "STATUS", "PLAN", "JSON"];
+    for (i, name) in parts.iter().enumerate() {
+        let from = out.find(&format!("{name}\n")).unwrap();
+        let to = parts
+            .get(i + 1)
+            .map_or(out.len(), |n| out.find(&format!("{n}\n")).unwrap());
+        let part = &out[from..to];
+        for path in ["x", "y"] {
+            let note = format!("the login in https://***@reg.example/{path} differs");
+            assert_eq!(part.matches(&note).count(), 1, "{name} {path}: {out}");
+            if ["STATUS", "PLAN"].contains(name) {
+                let line = part.lines().find(|l| l.contains(&note)).unwrap();
+                let (before, after) = line.split_once(&note).unwrap();
+                assert!(!before.contains("***"), "{name} {path}: {line}");
+                assert!(path == "y" || after.contains("***"), "{name}: {line}");
+            }
+        }
+        assert_eq!(part.matches("the login in").count(), 2, "{name}: {out}");
+    }
 }
 
 #[test]

@@ -176,6 +176,7 @@ fn homebrew_reports_what_is_installed_and_what_is_offered() {
             updates_itself: false,
             brew_pinned: false,
             needs: None,
+            alias: None,
         }
     );
     let iperf = versions(&inst, "formula/iperf3");
@@ -291,6 +292,7 @@ fn row(id: &str, mac: Val, status: Status, installed: &str, held: bool) -> Row {
                 updates_itself: false,
                 brew_pinned: held,
                 needs: None,
+                alias: None,
             }),
         },
         status,
@@ -593,7 +595,7 @@ fn a_filter_upgrades_only_what_it_names_and_no_quit_reaches_homebrew() {
 }
 
 #[test]
-fn nothing_behind_runs_nothing_and_a_failed_update_only_warns() {
+fn nothing_behind_runs_nothing_and_a_failed_update_is_no_success() {
     let sys = mac("3.1.1");
     sys.set_output("brew update --quiet", 1, "");
     sys.set_output(
@@ -604,7 +606,7 @@ fn nothing_behind_runs_nothing_and_a_failed_update_only_warns() {
     let (ctx, mut state) = load(&sys);
     assert_eq!(
         commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default()).unwrap(),
-        0
+        1
     );
     assert!(!sys.called("brew upgrade"), "{:?}", sys.calls());
 }
@@ -749,4 +751,42 @@ fn an_area_word_that_names_no_package_is_wrong_usage() {
         2
     );
     assert!(!sys.called("brew upgrade"), "{:?}", sys.calls());
+}
+
+fn upgrade_code(sys: &FakeSystem, names: &[&str], except: &[&str]) -> i32 {
+    sys.set_output("brew update --quiet", 0, "");
+    let (ctx, mut state) = load(sys);
+    let own = |l: &[&str]| -> Vec<String> { l.iter().map(|n| n.to_string()).collect() };
+    let options = UpgradeOptions::default().yes(true);
+    commands::upgrade_named(&ctx, &mut state, &own(names), &own(except), options).unwrap()
+}
+
+#[test]
+fn an_empty_name_never_means_everything() {
+    let sys = mac("3.1.1");
+    assert_eq!(upgrade_code(&sys, &[""], &[]), 2);
+    assert!(!sys.called("brew upgrade"), "{:?}", sys.calls());
+    let sys = mac("3.1.1");
+    let _ = upgrade_code(&sys, &[], &[""]);
+    assert!(sys.called("brew upgrade"), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_package_without_an_update_can_be_excepted() {
+    let sys = mac("3.1.1");
+    let _ = upgrade_code(&sys, &[], &["heimr"]);
+    assert!(sys.called("brew upgrade"), "{:?}", sys.calls());
+    let sys = mac("3.1.1");
+    assert_eq!(upgrade_code(&sys, &[], &["mistyped"]), 2);
+    assert!(!sys.called("brew upgrade"));
+}
+
+#[test]
+fn an_area_that_cannot_be_read_is_no_success() {
+    let sys = mac("3.1.1");
+    sys.set_output(INFO_CALL, 1, "");
+    assert_eq!(upgrade_code(&sys, &["jq"], &[]), 1);
+    let (ctx, mut state) = load(&sys);
+    let listed = commands::outdated(&ctx, &mut state, None, None, false);
+    assert_eq!(listed.unwrap(), 1);
 }

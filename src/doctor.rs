@@ -1,4 +1,4 @@
-use crate::areas::packages;
+use crate::areas::{packages, AreaKind};
 use crate::by_hand;
 use crate::ctx::Ctx;
 use crate::search::{self, Kind};
@@ -73,6 +73,10 @@ fn ok(ctx: &Ctx, cmd: &str, args: &[&str]) -> bool {
 }
 
 pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
+    checks_with(ctx, search::load_index(ctx.sys).ok().flatten())
+}
+
+fn checks_with(ctx: &Ctx, idx: Option<search::Index>) -> Result<Vec<Finding>> {
     let tools = command_line_tools(ctx);
     let has_git = tools.level == Level::Ok;
     let mut out = vec![tools];
@@ -80,13 +84,12 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
     out.push(if has_brew {
         f(Level::Ok, "Homebrew is installed")
     } else {
-        no_homebrew(ctx, "Homebrew is missing")
+        no_brew(ctx)
     });
     if has_brew {
         out.extend(locked_folders(ctx));
     }
     out.extend(missing_tools(ctx));
-    let idx = search::load_index(ctx.sys).ok().flatten();
     let inst = if has_brew {
         packages::read_installed(ctx.sys).ok()
     } else {
@@ -103,13 +106,18 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
         );
     }
     out.push(app_management(ctx, &scan));
+    out.extend(left_aside(ctx));
+    out.extend(switched_off_agent(ctx));
     if let (Some(idx), Some(inst)) = (&idx, &inst) {
         out.extend(shared_commands(ctx, idx, inst));
     }
-    out.extend(by_hand_findings(ctx, &scan));
+    out.extend(by_hand_findings(ctx, idx.as_ref(), &scan));
     out.extend(account(ctx));
+    out.extend(login_shell(ctx));
     if has_repo(ctx) {
         out.extend(identity(ctx));
+        out.extend(apply_holds(ctx));
+        out.extend(crate::machines::leftover_agent(ctx).map(problem));
     } else {
         out.extend(no_repo(ctx, has_git));
     }
@@ -119,6 +127,16 @@ pub fn checks(ctx: &Ctx) -> Result<Vec<Finding>> {
 
 fn has_repo(ctx: &Ctx) -> bool {
     ctx.sys.exists(&ctx.config_path())
+}
+
+fn apply_holds(ctx: &Ctx) -> Option<Finding> {
+    if ctx.only_controls() {
+        return None;
+    }
+    let state = crate::state::State::load(ctx.sys, &ctx.state_path).ok()?;
+    let held = crate::machines::held(ctx, &state).map(|held| held.failure());
+    let another = || crate::machines::belongs_to_another(ctx, &state);
+    held.or_else(another).map(problem)
 }
 
 fn identity(ctx: &Ctx) -> Option<Finding> {
@@ -165,6 +183,21 @@ fn no_repo(ctx: &Ctx, has_git: bool) -> Vec<Finding> {
     out
 }
 
+fn no_brew(ctx: &Ctx) -> Finding {
+    let brew = format!("{}/bin/brew", crate::bootstrap::brew_prefix(ctx.sys));
+    if !ctx.sys.exists(Path::new(&brew)) {
+        return no_homebrew(ctx, "Homebrew is missing");
+    }
+    let text = format!("Homebrew is installed, but {brew} is not on the PATH of this shell");
+    if !ctx.is_managed(crate::areas::AreaKind::Packages) {
+        return no_homebrew(ctx, &text);
+    }
+    f(Level::Problem, text).run(
+        format!("eval \"$({brew} shellenv)\""),
+        "adds it for this shell; new ones get it from ~/.zprofile",
+    )
+}
+
 fn command_line_tools(ctx: &Ctx) -> Finding {
     if ok(ctx, "xcode-select", &["-p"]) {
         f(Level::Ok, "Command Line Tools are installed")
@@ -181,6 +214,9 @@ fn command_line_tools(ctx: &Ctx) -> Finding {
 }
 
 fn missing_tools(ctx: &Ctx) -> Vec<Finding> {
+    if !ctx.is_managed(crate::areas::AreaKind::Packages) {
+        return Vec::new();
+    }
     let d = &ctx.desired;
     let tools: [Tool; 6] = [
         (
@@ -191,7 +227,11 @@ fn missing_tools(ctx: &Ctx) -> Vec<Finding> {
             "mas",
         ),
         (
-            "code",
+            if d.vscode.is_empty() {
+                "code"
+            } else {
+                packages::editor(ctx.sys)
+            },
             "--version",
             !d.vscode.is_empty(),
             "VS Code extensions are listed",
@@ -313,13 +353,23 @@ fn app_management(ctx: &Ctx, scan: &by_hand::Scan) -> Finding {
     ))
 }
 
+fn left_aside(ctx: &Ctx) -> Vec<Finding> {
+    crate::commands::left_aside(ctx)
+        .into_iter()
+        .map(|left| match left.back {
+            Some(back) => f(Level::Problem, left.what).run(back, "puts it back"),
+            None => f(Level::Note, left.what),
+        })
+        .collect()
+}
+
 fn shared_commands(ctx: &Ctx, idx: &search::Index, inst: &packages::Installed) -> Vec<Finding> {
     let mut out = Vec::new();
     for c in &ctx.desired.casks {
         if inst.casks.contains(&c.name) {
             continue;
         }
-        let Some(p) = idx.get(Kind::Cask, &c.name) else {
+        let Some(p) = idx.current(Kind::Cask, &c.name) else {
             continue;
         };
         let bins: HashSet<String> = p
@@ -361,17 +411,17 @@ fn same_commands(formula: &str, cask: &str, shared: &[&String]) -> Finding {
     )
 }
 
-fn by_hand_findings(ctx: &Ctx, scan: &by_hand::Scan) -> Vec<Finding> {
+fn by_hand_findings(ctx: &Ctx, idx: Option<&search::Index>, scan: &by_hand::Scan) -> Vec<Finding> {
     let home = &ctx.home;
     let mut out = Vec::new();
     let mut kept: Vec<String> = Vec::new();
     for app in &scan.apps {
-        if !app.listed && ctx.desired.ignore.iter().any(|i| i == &app.cask) {
+        if !app.listed && packages::ignores(&ctx.desired, packages::PackageKind::Cask, &app.cask) {
             kept.push(short(home, &app.path));
         } else if app.listed {
-            out.push(listed_by_hand(ctx, app));
+            out.push(listed_by_hand(ctx, idx, scan, app));
         } else {
-            out.push(unmanaged_app(home, app));
+            out.push(unmanaged_app(ctx, scan, app));
         }
     }
     for (dir, cask) in &scan.owned {
@@ -418,25 +468,39 @@ fn app_group(list: Vec<String>, text: impl FnOnce(usize) -> String) -> Option<Fi
     (!list.is_empty()).then(|| f(Level::Note, text(list.len())).items(list))
 }
 
-fn listed_by_hand(ctx: &Ctx, app: &by_hand::App) -> Finding {
+fn listed_by_hand(
+    ctx: &Ctx,
+    idx: Option<&search::Index>,
+    scan: &by_hand::Scan,
+    app: &by_hand::App,
+) -> Finding {
     let shown = crate::ui::tilde(&ctx.home, &app.path);
+    let first = packages::copy_in_its_folder(ctx, scan, app).filter(|a| a.path != app.path);
+    if let Some(first) = first {
+        return f(
+            Level::Note,
+            format!(
+                "{shown} is a second copy of {}",
+                crate::ui::tilde(&ctx.home, &first.path)
+            ),
+        )
+        .why("heimr leaves it where it is; move it to the Trash if you do not need it");
+    }
     let mut x = f(
         Level::Note,
         format!("{shown} is installed by hand and listed in the repo"),
     );
-    let current = ctx
-        .desired
-        .casks
-        .iter()
-        .find(|c| c.name == app.cask)
-        .and_then(|c| c.appdir.as_deref())
-        .map(|c| packages::appdir_path(&ctx.home, c));
-    let wanted = app
-        .appdir
-        .as_deref()
-        .map(|w| packages::appdir_path(&ctx.home, w));
-    if let (Some(dir), false) = (&app.appdir, current == wanted) {
-        x = x.why(format!("It needs appdir = \"{dir}\" in the cask entry."));
+    if let Some(target) = packages::apps_apart(ctx, idx, scan, &app.cask) {
+        return x.why(move_first(&ctx.home, &app.cask, &target));
+    }
+    if packages::other_folder(ctx, &app.cask, app.appdir.as_deref()).is_some() {
+        if let Some(dir) = &app.appdir {
+            x = x.why(format!("It needs appdir = \"{dir}\" in the cask entry."));
+        }
+        x = x.run(
+            format!("heimr capture packages cask/{}", app.cask),
+            "records its folder first",
+        );
     }
     x.run(
         format!("heimr apply packages cask/{}", app.cask),
@@ -444,16 +508,27 @@ fn listed_by_hand(ctx: &Ctx, app: &by_hand::App) -> Finding {
     )
 }
 
-fn unmanaged_app(home: &Path, app: &by_hand::App) -> Finding {
-    f(
+fn move_first(home: &Path, cask: &str, target: &str) -> String {
+    format!(
+        "The apps of {cask} are in different folders; {} {} first.",
+        packages::MOVE_APPS,
+        crate::ui::tilde(home, Path::new(target))
+    )
+}
+
+fn unmanaged_app(ctx: &Ctx, scan: &by_hand::Scan, app: &by_hand::App) -> Finding {
+    let x = f(
         Level::Note,
-        format!("{} is not managed", crate::ui::tilde(home, &app.path)),
+        format!("{} is not managed", crate::ui::tilde(&ctx.home, &app.path)),
     )
     .run(
         format!("heimr capture packages cask/{}", app.cask),
         "lists it",
-    )
-    .run(
+    );
+    if let Some(folder) = packages::unlisted_apart(ctx, scan, &app.cask) {
+        return x.why(move_first(&ctx.home, &app.cask, &folder));
+    }
+    x.run(
         format!("heimr apply packages cask/{}", app.cask),
         "lets Homebrew take it over",
     )
@@ -469,6 +544,15 @@ fn account(ctx: &Ctx) -> Option<Finding> {
             format!("The account is {have}, but the repo expects {want}"),
         )
     })
+}
+
+fn login_shell(ctx: &Ctx) -> Option<Finding> {
+    let what = crate::areas::system::shell_trouble(ctx)?;
+    Some(
+        f(Level::Problem, what)
+            .why("new terminal windows and SSH sessions cannot start it")
+            .run("chsh -s /bin/zsh", "goes back to the shell of macOS"),
+    )
 }
 
 fn by_hand_steps() -> Finding {
@@ -606,7 +690,7 @@ fn reach(ctx: &Ctx, policy: &crate::agent::Policy, on: bool) -> Vec<Finding> {
             "heimr agent key",
             "shows the public key to add as a deploy key with write access",
         )],
-        Ok(o) if https => vec![https_finding(&remote, on, &o.stderr)],
+        Ok(o) if https => vec![https_finding(ctx, &remote, on, &o.stderr)],
         Ok(o) if local => vec![folder_finding(&remote, &o.stderr)],
         Ok(o) => vec![f(
             if on { Level::Problem } else { Level::Note },
@@ -626,14 +710,17 @@ fn folder_finding(remote: &str, said: &str) -> Finding {
     .why(crate::remote::without_debug(said))
 }
 
-fn https_finding(remote: &str, on: bool, said: &str) -> Finding {
+fn https_finding(ctx: &Ctx, remote: &str, on: bool, said: &str) -> Finding {
     f(
         if on { Level::Problem } else { Level::Note },
         format!("{remote} answers over HTTPS only with a password or token from your keychain, which an unattended run cannot count on"),
     )
     .why(crate::remote::without_debug(said))
     .run(
-        format!("git remote set-url {remote} <ssh address>"),
+        format!(
+            "git -C {} remote set-url {remote} <ssh address>",
+            crate::output::shell_quote(&ctx.repo.to_string_lossy())
+        ),
         "lets the agent reach it with a key of its own",
     )
 }
@@ -687,12 +774,7 @@ fn trial_push(ctx: &Ctx, remote: &str, env: &[(&str, &str)]) -> Finding {
 
 fn sending(ctx: &Ctx) -> Vec<Finding> {
     let mut out = Vec::new();
-    let others: Vec<String> = ctx
-        .config
-        .machine_names()
-        .into_iter()
-        .filter(|m| *m != ctx.machine)
-        .collect();
+    let others = ctx.other_machines();
     if others.is_empty() {
         return out;
     }
@@ -717,7 +799,7 @@ fn sending(ctx: &Ctx) -> Vec<Finding> {
                 .run(
                     format!(
                         "heimr fleet trust {} <fingerprint>",
-                        crate::output::shell_quote(&first)
+                        crate::output::quoted_names(&[&first])
                     ),
                     "pins the key that heimr remote status shows on that Mac",
                 ),
@@ -770,11 +852,52 @@ pub fn remote_problems(ctx: &Ctx) -> Vec<String> {
         .collect()
 }
 
+fn other_state(ctx: &Ctx) -> Option<Finding> {
+    let others = crate::agent::under_other_states(ctx);
+    let note = crate::agent::other_state_note(ctx, &others.first()?.state_path);
+    Some(
+        f(
+            Level::Problem,
+            "The agent works with another state file than this folder, so heimr shows a setup it does not use",
+        )
+        .why(note)
+        .run("heimr remote setup", "sets it up again for this folder")
+        .run("heimr remote off", "switches remote control off"),
+    )
+}
+
+fn remote_is_off(ctx: &Ctx) -> Finding {
+    let kept = crate::remote::lost_permissions(ctx);
+    let place = if crate::remote::takes_requests_elsewhere(ctx) {
+        "for this repository"
+    } else {
+        "on this Mac"
+    };
+    let off = f(Level::Note, format!("Remote control is off {place}"));
+    kept.into_iter().fold(off, Finding::why).run(
+        "heimr remote setup",
+        "takes a key, sets up the agent and switches remote control on",
+    )
+}
+
 pub fn remote_checks(ctx: &Ctx) -> Vec<Finding> {
     use crate::agent;
     use crate::remote::{self, Mode};
     let mut out = Vec::new();
-    let policy = agent::load_policy(ctx).unwrap_or_default();
+    let policy = match agent::load_policy(ctx) {
+        Ok(p) => p,
+        Err(e) => {
+            out.push(
+                f(Level::Problem, format!("{e:#}"))
+                    .why("the agent does not run until it can read its policy")
+                    .run(
+                        "heimr agent install --reset",
+                        "writes a new policy without the options of the old one",
+                    ),
+            );
+            agent::Policy::default()
+        }
+    };
     let grant = match remote::load_grant(ctx) {
         Ok(g) => g,
         Err(e) => {
@@ -788,24 +911,14 @@ pub fn remote_checks(ctx: &Ctx) -> Vec<Finding> {
     let on = grant
         .as_ref()
         .is_some_and(|g| remote::effective(ctx, Some(g)) != Mode::Off);
-    let others = agent::under_other_states(ctx);
-    out.extend(others.first().map(|other| {
-        f(
-            Level::Problem,
-            "The agent works with another state file than this folder, so heimr shows a setup it does not use",
-        )
-        .why(agent::other_state_note(ctx, &other.state_path))
-        .run("heimr remote setup", "sets it up again for this folder")
-        .run("heimr remote off", "switches remote control off")
-    }));
+    out.extend(other_state(ctx));
     match &grant {
         None if remote::still_on(ctx).is_some() => {}
-        None => out.push(f(Level::Note, "Remote control is off on this Mac").run(
-            "heimr remote setup",
-            "takes a key, sets up the agent and switches remote control on",
-        )),
+        None => out.push(remote_is_off(ctx)),
         Some(g) => out.extend(grant_checks(ctx, g, &policy, on)),
     }
+    out.extend(direct_requests(ctx, grant.is_some()));
+    out.extend(installed_agent(ctx, &policy));
     if policy.git_key.is_some() && policy.signers.is_none() {
         out.push(
             f(
@@ -835,6 +948,16 @@ fn grant_checks(
     use crate::agent;
     use crate::remote::{self, Mode};
     let mut out = vec![grant_state(ctx, g, on)];
+    if on && remote::started_ahead(ctx, g) {
+        out.push(
+            f(
+                Level::Problem,
+                "This Mac refuses every request, because its count starts at a time its clock has not reached",
+            )
+            .why("the clock was ahead when the count began")
+            .run("heimr remote setup", "starts the count again from the clock"),
+        );
+    }
     out.extend(agent_state(ctx, policy));
     if g.mode() == Mode::Manage && policy.signers.is_none() {
         out.push(
@@ -855,7 +978,10 @@ fn grant_checks(
             ),
         );
     }
-    if g.poll > 0 && !ctx.sys.exists(&remote::poll_plist(ctx)) {
+    let poll = remote::poll_plist(ctx);
+    let taken = agent::owner(ctx, &poll).is_some_and(|o| o != agent::Owner::Here);
+    let missing = !ctx.sys.exists(&poll) || (taken && agent::unanswered(ctx).is_none());
+    if g.poll > 0 && missing {
         out.push(
             f(
                 Level::Problem,
@@ -875,6 +1001,67 @@ fn grant_checks(
         );
     }
     out
+}
+
+fn direct_requests(ctx: &Ctx, granted: bool) -> Vec<Finding> {
+    use crate::remote::authorized;
+    let known = match authorized::known(ctx) {
+        Ok(known) => known,
+        Err(e) => {
+            return vec![f(
+                Level::Problem,
+                "The line for direct requests could not be checked",
+            )
+            .why(format!("{e:#}"))]
+        }
+    };
+    let mut out: Vec<Finding> = known.iter().map(|k| direct_key(ctx, k, granted)).collect();
+    if granted && !known.is_empty() && authorized::remote_login(ctx) == Some(false) {
+        out.push(f(Level::Problem, authorized::LOGIN_OFF));
+    }
+    out
+}
+
+fn direct_key(ctx: &Ctx, known: &crate::remote::authorized::Known, granted: bool) -> Finding {
+    let again = "heimr remote direct on --key <key>";
+    let shown = crate::ui::tilde(&ctx.home, &crate::remote::authorized::file(ctx));
+    if let Some(other) = known.others.first() {
+        return f(
+            Level::Problem,
+            "Another line allows the key for direct requests as well",
+        )
+        .why(format!("{}; delete it by hand", other.text(ctx)));
+    }
+    if !granted {
+        return f(
+            Level::Note,
+            format!("{shown} still lists a key for direct requests, though remote control is off"),
+        )
+        .why("heimr refuses its requests, so the line only waits to be removed")
+        .run("heimr remote direct off", "removes it");
+    }
+    if !known.there {
+        return f(
+            Level::Problem,
+            format!("The line for direct requests is missing from {shown}"),
+        )
+        .why(format!("it was written for {}", known.key))
+        .run(again, "writes it again");
+    }
+    if !ctx.sys.exists(Path::new(&known.program)) {
+        return f(
+            Level::Problem,
+            format!(
+                "Direct requests start {}, and there is no such file",
+                known.program
+            ),
+        )
+        .run(again, "writes the line again with the heimr that runs here");
+    }
+    f(
+        Level::Ok,
+        format!("Direct requests over SSH are allowed with {}", known.key),
+    )
 }
 
 fn grant_state(ctx: &Ctx, g: &crate::remote::Grant, on: bool) -> Finding {
@@ -902,6 +1089,124 @@ fn grant_state(ctx: &Ctx, g: &crate::remote::Grant, on: bool) -> Finding {
     )
 }
 
+fn switched_off_agent(ctx: &Ctx) -> Option<Finding> {
+    use crate::agent;
+    let policy = agent::load_policy(ctx).unwrap_or_default();
+    agent::switched_off(ctx).then(|| {
+        f(Level::Problem, agent::SWITCHED_OFF)
+            .run(agent::install_command(&policy), "starts it again")
+    })
+}
+
+fn installed_agent(ctx: &Ctx, policy: &crate::agent::Policy) -> Vec<Finding> {
+    use crate::{agent, background};
+    let mut out = Vec::new();
+    match agent::owner(ctx, &agent::plist_path(ctx)) {
+        Some(agent::Owner::Elsewhere(_)) => return out,
+        Some(agent::Owner::Nowhere(repo)) => return vec![lost_agent(ctx, policy, &repo)],
+        _ => {}
+    }
+    if let Some(program) = agent::missing_program(ctx) {
+        out.push(
+            f(
+                Level::Problem,
+                format!("The agent starts {program}, and there is no such file"),
+            )
+            .run(
+                agent::install_command(policy),
+                "installs it again with the heimr that runs here",
+            ),
+        );
+    }
+    out.extend(unnamed_agent(ctx));
+    if background::outdated(ctx) {
+        out.push(f(Level::Problem, background::OUTDATED).run(
+            background::RENEW,
+            "installs it again with the settings of the agent",
+        ));
+    }
+    if background::installed(ctx) && !background::loaded(ctx) {
+        out.push(
+            f(Level::Problem, background::NOT_LOADED)
+                .run(background::RENEW, "installs and loads it again"),
+        );
+    }
+    out
+}
+
+fn lost_agent(ctx: &Ctx, policy: &crate::agent::Policy, repo: &str) -> Finding {
+    use crate::agent;
+    let found = f(
+        Level::Problem,
+        "The agent on this Mac does not find its repository",
+    )
+    .why(agent::lost_note(ctx, repo));
+    if ctx.only_controls() {
+        return found.run("heimr agent uninstall", "removes it");
+    }
+    found.run(
+        agent::install_command(policy),
+        "sets it up for this repository",
+    )
+}
+
+fn held_back(ctx: &Ctx) -> Option<Finding> {
+    let left = crate::machines::leftover_agent(ctx);
+    left.or_else(|| crate::agent::hold(ctx)).map(problem)
+}
+
+fn problem(held: crate::ui::Failure) -> Finding {
+    let found = f(Level::Problem, held.what);
+    let found = held.why.into_iter().fold(found, Finding::why);
+    let ways = held.commands.into_iter();
+    ways.fold(found, |found, way| found.run(way, ""))
+}
+
+fn numbered(runs: &Ctx) -> Option<Finding> {
+    let state = crate::state::State::load(runs.sys, &runs.state_path).ok()?;
+    let note = crate::machines::number_note(runs, &state, "this Mac")?;
+    Some(f(Level::Note, note))
+}
+
+fn unnamed_agent(ctx: &Ctx) -> Option<Finding> {
+    use crate::agent;
+    let machines = &ctx.config.root.machine;
+    let runs = agent::as_it_runs(ctx);
+    if let Some(found) = held_back(ctx).or_else(|| numbered(runs.as_ref()?)) {
+        return Some(found);
+    }
+    let name = agent::runs_as(ctx)?;
+    let both = machines.contains_key(&name) && machines.contains_key(&ctx.machine);
+    if both && name != ctx.machine {
+        return Some(
+            f(
+                Level::Problem,
+                format!(
+                    "The agent runs as {name}, so nothing on this Mac answers for {}",
+                    ctx.machine
+                ),
+            )
+            .run(
+                format!(
+                    "heimr --machine {} agent install",
+                    crate::output::shell_quote(&ctx.machine)
+                ),
+                format!("starts it as {}", ctx.machine),
+            ),
+        );
+    }
+    (!machines.is_empty() && !machines.contains_key(&name)).then(|| {
+        f(
+            Level::Problem,
+            format!("The agent runs as {name}, and heimr.toml has no [machine] section of that name, so every run stops"),
+        )
+        .run(
+            "heimr --machine <name> agent install",
+            "starts it with the name of the section this Mac has",
+        )
+    })
+}
+
 fn agent_state(ctx: &Ctx, policy: &crate::agent::Policy) -> Option<Finding> {
     use crate::agent;
     if !ctx.sys.exists(&agent::plist_path(ctx)) {
@@ -913,12 +1218,21 @@ fn agent_state(ctx: &Ctx, policy: &crate::agent::Policy) -> Option<Finding> {
             .run(agent::install_command(policy), "installs it"),
         );
     }
-    let uid = agent::uid(ctx).ok()?;
-    if ok(
-        ctx,
-        "launchctl",
-        &["print", &format!("gui/{uid}/{}", agent::LABEL)],
-    ) {
+    match agent::owner(ctx, &agent::plist_path(ctx)) {
+        Some(agent::Owner::Elsewhere(repo)) => {
+            let repo = crate::ui::tilde(&ctx.home, Path::new(&repo));
+            return Some(
+                f(
+                    Level::Problem,
+                    format!("The agent on this Mac works for {repo}, so nothing picks requests up for this repository"),
+                )
+                .run(agent::install_command(policy), "takes it over"),
+            );
+        }
+        Some(agent::Owner::Nowhere(_)) => return None,
+        _ => {}
+    }
+    if agent::loaded(ctx).ok()? {
         return None;
     }
     Some(
@@ -965,14 +1279,16 @@ pub enum Checks {
 }
 
 pub fn doctor(ctx: &Ctx, which: Checks) -> Result<i32> {
-    let mut findings = match which {
+    let findings = match which {
         Checks::Remote => remote_checks(ctx),
         Checks::Interfaces => interfaces(ctx),
-        Checks::All => probe_interfaces(ctx, false).unwrap_or_default(),
+        Checks::All => {
+            let idx = search::load_index(ctx.sys);
+            let mut all = probe_interfaces(ctx, &idx, false).unwrap_or_default();
+            all.extend(checks_with(ctx, idx.ok().flatten())?);
+            all
+        }
     };
-    if which == Checks::All {
-        findings.extend(checks(ctx)?);
-    }
     let mut problems = 0;
     for x in &findings {
         let mark = match x.level {
@@ -1009,7 +1325,9 @@ pub fn doctor(ctx: &Ctx, which: Checks) -> Result<i32> {
     } else {
         crate::ui::done(
             crate::ui::Mark::Ok,
-            if has_repo(ctx) {
+            if ctx.only_controls() {
+                "No problems; this Mac only controls the others (control = true)."
+            } else if has_repo(ctx) {
                 "No problems; this Mac is ready for heimr apply."
             } else {
                 "No problems; this Mac is ready for heimr init."
@@ -1094,15 +1412,20 @@ fn ssh_url(remote: &str) -> String {
 }
 
 pub fn interfaces(ctx: &Ctx) -> Vec<Finding> {
-    probe_interfaces(ctx, true)
-        .unwrap_or_else(|| vec![no_homebrew(ctx, "Homebrew does not answer")])
+    let idx = search::load_index(ctx.sys);
+    probe_interfaces(ctx, &idx, true).unwrap_or_else(|| {
+        vec![no_homebrew(ctx, "Homebrew does not answer")]
+            .into_iter()
+            .chain(own_checks(ctx))
+            .collect()
+    })
 }
 
 fn no_homebrew(ctx: &Ctx, text: &str) -> Finding {
     if !ctx.is_managed(crate::areas::AreaKind::Packages) {
         return f(
             Level::Note,
-            format!("{text}, and packages are off under [manage]"),
+            format!("{text}, and {}", packages::off_here(ctx)),
         );
     }
     let missing =
@@ -1115,21 +1438,31 @@ fn no_homebrew(ctx: &Ctx, text: &str) -> Finding {
     missing.run("heimr bootstrap", "installs it")
 }
 
-fn probe_interfaces(ctx: &Ctx, index_note: bool) -> Option<Vec<Finding>> {
+fn own_checks(ctx: &Ctx) -> Vec<Finding> {
+    let mut out = Vec::new();
+    out.extend(self_update_checks(ctx));
+    out.extend(heimr_copies(ctx));
+    out.extend(too_old_check(ctx));
+    out
+}
+
+fn probe_interfaces(
+    ctx: &Ctx,
+    idx: &Result<Option<search::Index>>,
+    index_note: bool,
+) -> Option<Vec<Finding>> {
     let version = answer(ctx, "brew", &["--version"])?;
     let mut probe = BrewProbe {
         index_note,
         ..BrewProbe::default()
     };
     probe.info_json(ctx);
-    probe.index(ctx);
+    probe.index(idx);
     probe.flags(ctx);
     probe.library(ctx);
     let mut out = probe.findings(&brew_version(&version));
     out.extend(mas_check(ctx));
-    out.extend(self_update_checks(ctx));
-    out.extend(heimr_copies(ctx));
-    out.extend(too_old_check(ctx));
+    out.extend(own_checks(ctx));
     Some(out)
 }
 
@@ -1171,9 +1504,9 @@ impl BrewProbe {
         }
     }
 
-    fn index(&mut self, ctx: &Ctx) {
+    fn index(&mut self, idx: &Result<Option<search::Index>>) {
         let users = "heimr search, pinned packages, casks with installers and the matching of apps installed by hand to casks all depend on it";
-        match search::load_index(ctx.sys) {
+        match idx {
             Ok(Some(idx))
                 if idx
                     .pkgs
@@ -1240,15 +1573,23 @@ impl BrewProbe {
             return;
         };
         let lib = Path::new(prefix.trim()).join("Library/Homebrew");
-        let read = |file: &str| -> String {
+        let text = |path: &Path| -> String {
             ctx.sys
-                .read(&lib.join(file))
+                .read(path)
                 .ok()
                 .flatten()
                 .map(|b| String::from_utf8_lossy(&b).into_owned())
                 .unwrap_or_default()
         };
-        let command = read("system_command.rb");
+        let read = |file: &str| text(&lib.join(file));
+        let mut command = read("system_command.rb");
+        for part in ctx
+            .sys
+            .list_dir(&lib.join("system_command"))
+            .unwrap_or_default()
+        {
+            command.push_str(&text(&part));
+        }
         if !command.is_empty() && !command.contains("SUDO_ASKPASS") {
             self.broken.push((
                 "Homebrew no longer asks for the sudo password through SUDO_ASKPASS".into(),
@@ -1342,7 +1683,16 @@ fn self_update_checks(ctx: &Ctx) -> Vec<Finding> {
             .find(|i| i.name == "heimr")
     };
     let mut out = Vec::new();
-    if homebrew {
+    if homebrew && !ctx.is_managed(AreaKind::Packages) {
+        let mut x = f(Level::Note, "heimr upgrade leaves this heimr alone").why(format!(
+            "heimr comes from Homebrew, and {}",
+            packages::off_here(ctx)
+        ));
+        for c in crate::commands::self_update_commands(ctx) {
+            x = x.run(c, "brings heimr up to date");
+        }
+        out.push(x);
+    } else if homebrew {
         out.push(f(
             Level::Ok,
             "heimr updates through Homebrew, like every formula",
@@ -1445,8 +1795,10 @@ fn registry_source() -> Finding {
 }
 
 fn path_source(ctx: &Ctx, dir: &str) -> Finding {
-    let remote = answer(ctx, "git", &["-C", dir, "remote", "get-url", "origin"])
-        .map(|r| crate::agent::without_credentials(&ssh_url(r.trim())));
+    let remote = crate::commands::is_checkout(ctx, dir)
+        .then(|| answer(ctx, "git", &["-C", dir, "remote", "get-url", "origin"]))
+        .flatten()
+        .map(|r| crate::agent::without_login(&ssh_url(r.trim())));
     let mut x = f(
         Level::Note,
         format!(
@@ -1455,6 +1807,7 @@ fn path_source(ctx: &Ctx, dir: &str) -> Finding {
         ),
     );
     if let Some(url) = remote {
+        let url = crate::output::shell_quote(&url);
         x = x.run(
             format!("CARGO_NET_GIT_FETCH_WITH_CLI=true cargo install --git {url} --locked heimr"),
             "installs it from its repository, which heimr upgrade can follow",
@@ -1488,11 +1841,15 @@ fn heimr_copies(ctx: &Ctx) -> Option<Finding> {
 
 fn too_old_check(ctx: &Ctx) -> Option<Finding> {
     let text = crate::commands::too_old(ctx)?;
-    let mut x = f(Level::Problem, text).why(
-        "an older heimr could misread settings it does not know yet, so apply, capture, prune, record and headless write nothing",
-    );
+    let mut x = f(Level::Problem, text).why(format!(
+        "an older heimr could misread settings it does not know yet, so {} write nothing",
+        crate::commands::STOPPED_WHEN_TOO_OLD
+    ));
     for c in crate::commands::self_update_commands(ctx) {
         x = x.run(c, "brings heimr up to date");
+    }
+    if let Some(way) = crate::commands::unpacked_archive(ctx) {
+        x = x.why(way);
     }
     Some(x)
 }

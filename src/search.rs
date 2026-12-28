@@ -1,4 +1,6 @@
-use crate::areas::packages::{add_package, cask_label, PackageKind};
+use crate::areas::packages::{
+    add_package, cask_label, listed_folder, place_package, same_folder, PackageKind,
+};
 use crate::config::MasSpec;
 use crate::ctx::{Ctx, CONFIG_FILE};
 use crate::model::{EntryId, Val};
@@ -39,6 +41,7 @@ pub struct Pkg {
     pub binaries: Vec<String>,
     pub owned: Vec<String>,
     pub pkgutil: Vec<String>,
+    pub zap: Vec<String>,
     pub conflicts: Vec<String>,
     pub version: String,
     pub auto_updates: bool,
@@ -47,6 +50,7 @@ pub struct Pkg {
     pub deprecated: bool,
     pub disabled: bool,
     pub disabled_on: Option<String>,
+    pub service: bool,
 }
 
 impl Pkg {
@@ -62,6 +66,7 @@ impl Pkg {
             binaries: vec![],
             owned: vec![],
             pkgutil: vec![],
+            zap: vec![],
             conflicts: vec![],
             version: String::new(),
             auto_updates: false,
@@ -70,6 +75,7 @@ impl Pkg {
             deprecated: false,
             disabled: false,
             disabled_on: None,
+            service: false,
         }
     }
 }
@@ -90,6 +96,24 @@ impl Index {
     }
     pub fn has(&self, kind: Kind, name: &str) -> bool {
         self.get(kind, name).is_some()
+    }
+    pub fn now(&self, kind: Kind, name: &str) -> Option<&String> {
+        match kind {
+            Kind::Formula => self
+                .formula_aliases
+                .get(name)
+                .or_else(|| self.formula_renames.get(name)),
+            Kind::Cask => self.cask_renames.get(name),
+        }
+    }
+    pub fn current(&self, kind: Kind, name: &str) -> Option<&Pkg> {
+        self.get(kind, name)
+            .or_else(|| self.get(kind, self.now(kind, name)?))
+    }
+    pub fn listed_cask(&self, listed: &str) -> Option<&Pkg> {
+        let short = listed.rsplit('/').next().unwrap_or(listed);
+        self.get(Kind::Cask, short)
+            .or_else(|| self.current(Kind::Cask, &crate::config::plain_name(listed)))
     }
 }
 
@@ -179,6 +203,19 @@ pub fn parse_index_on(bytes: &[u8], today: &str) -> Result<Index> {
     Ok(idx)
 }
 
+fn has_service(v: &serde_json::Value) -> bool {
+    let empty = |x: &serde_json::Value| {
+        x.is_null()
+            || x == false
+            || x.as_array().is_some_and(Vec::is_empty)
+            || x.as_object().is_some_and(serde_json::Map::is_empty)
+    };
+    v.as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, x)| key.starts_with("service") && !empty(x))
+}
+
 fn formula_pkg(name: &str, v: &serde_json::Value, today: &str) -> Pkg {
     Pkg {
         desc: v["desc"].as_str().unwrap_or("").to_string(),
@@ -188,6 +225,7 @@ fn formula_pkg(name: &str, v: &serde_json::Value, today: &str) -> Pkg {
         deprecated: in_effect(v, "deprecate_args", today),
         disabled: in_effect(v, "disable_args", today),
         disabled_on: scheduled(v, "disable_args", today),
+        service: has_service(v),
         ..Pkg::named(Kind::Formula, name)
     }
 }
@@ -253,6 +291,9 @@ fn cask_pkg(tok: &str, v: &serde_json::Value, today: &str) -> Pkg {
             .filter(|o| o.starts_with("/Applications/") || o.starts_with("~/Applications/"))
             .collect(),
         pkgutil: found.pkgutil,
+        zap: arts
+            .map(|a| crate::bundles::zap_from_raw_artifacts(a))
+            .unwrap_or_default(),
         conflicts: one_or_many(&v["conflicts_with_args"][":cask"]),
         version: v["version"].as_str().unwrap_or("").to_string(),
         auto_updates: v["auto_updates"].as_bool().unwrap_or(false),
@@ -278,6 +319,18 @@ fn read_index(sys: &dyn System, path: PathBuf) -> Result<Option<Index>> {
     Ok(Some(idx))
 }
 
+fn for_this_chip(sys: &dyn System, files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let arm = crate::bootstrap::brew_prefix(sys) == "/opt/homebrew";
+    let (fitting, others): (Vec<PathBuf>, Vec<PathBuf>) = files
+        .into_iter()
+        .partition(|f| f.to_string_lossy().starts_with("packages.arm64_") == arm);
+    if fitting.is_empty() {
+        others
+    } else {
+        fitting
+    }
+}
+
 pub fn load_index(sys: &dyn System) -> Result<Option<Index>> {
     let dir = index_dir(sys);
     if !sys.is_dir(&dir) {
@@ -292,6 +345,9 @@ pub fn load_index(sys: &dyn System) -> Result<Option<Index>> {
         })
         .collect();
     files.sort();
+    if files.len() > 1 {
+        files = for_this_chip(sys, files);
+    }
     if files.len() < 2 {
         return match files.pop() {
             Some(f) => read_index(sys, dir.join(f)),
@@ -651,9 +707,10 @@ impl Installed {
     }
 
     fn has(&self, kind: Kind, name: &str) -> bool {
+        let name = name.to_lowercase();
         match kind {
-            Kind::Formula => self.formulae.contains(name),
-            Kind::Cask => self.casks.contains(name),
+            Kind::Formula => self.formulae.contains(&name),
+            Kind::Cask => self.casks.contains(&name),
         }
     }
 }
@@ -663,7 +720,7 @@ fn brew_list(sys: &dyn System, flag: &str) -> HashSet<String> {
         Ok(o) if o.ok() => o
             .stdout_str()
             .lines()
-            .map(|l| l.trim().to_string())
+            .map(|l| l.trim().to_lowercase())
             .filter(|l| !l.is_empty())
             .collect(),
         _ => HashSet::new(),
@@ -724,6 +781,26 @@ pub struct SearchOptions {
     pub limit: usize,
 }
 
+pub const USUAL_LIMIT: usize = 15;
+
+impl SearchOptions {
+    fn again(&self, text: &str, limit: usize, wide: bool) -> String {
+        let mut words = vec!["heimr search".to_string(), crate::output::shell_quote(text)];
+        if let [one] = self.kinds.as_slice() {
+            words.push(format!("--{}", one.package().name()));
+        } else if self.offline {
+            words.push("--offline".into());
+        }
+        if limit != USUAL_LIMIT {
+            words.push(format!("--limit {limit}"));
+        }
+        if wide {
+            words.push("--wide".into());
+        }
+        words.join(" ")
+    }
+}
+
 const HEADERS: [&str; 7] = [
     "source",
     "name",
@@ -750,7 +827,7 @@ pub fn search(ctx: &Ctx, text: &str, options: SearchOptions) -> Result<i32> {
         limit: options.limit,
     };
     let hits = found(idx.as_ref(), &taps, &query);
-    let more = hits.len().saturating_sub(query.limit);
+    let mut more = hits.len().saturating_sub(query.limit);
     let installed = Installed::read(ctx.sys);
     let mut rows: Vec<Row> = hits
         .iter()
@@ -761,7 +838,11 @@ pub fn search(ctx: &Ctx, text: &str, options: SearchOptions) -> Result<i32> {
         })
         .collect();
     if idx.is_none() {
-        rows.extend(brew_search_rows(ctx, text)?);
+        let mut found = brew_search_rows(ctx, &query)?;
+        let room = query.limit.saturating_sub(rows.len());
+        more += found.len().saturating_sub(room);
+        found.truncate(room);
+        rows.extend(found);
     }
     if options.with_mas {
         rows.extend(store_rows(ctx, &query, options.offline));
@@ -769,10 +850,14 @@ pub fn search(ctx: &Ctx, text: &str, options: SearchOptions) -> Result<i32> {
     let shown = rows.len();
     let shortened = show_rows(rows);
     let notes = idx.as_ref().map(|i| index_notes_for(i, text));
-    more_notes(&query, &notes.unwrap_or_default(), more);
+    more_notes(
+        &notes.unwrap_or_default(),
+        more,
+        &options.again(text, options.limit + more, false),
+    );
     if shortened {
         ui::hint(
-            &format!("heimr search {} --wide", crate::output::shell_quote(text)),
+            &options.again(text, options.limit, true),
             "shows every column in full",
         );
     }
@@ -798,7 +883,7 @@ fn show_rows(rows: Vec<Row>) -> bool {
     ui::table(&t)
 }
 
-fn more_notes(query: &Query, notes: &[String], more: usize) {
+fn more_notes(notes: &[String], more: usize, again: &str) {
     if !notes.is_empty() || more > 0 {
         ui::blank();
     }
@@ -806,14 +891,7 @@ fn more_notes(query: &Query, notes: &[String], more: usize) {
         ui::note(n);
     }
     if more > 0 {
-        ui::hint(
-            &format!(
-                "heimr search {} --limit {}",
-                crate::output::shell_quote(query.text),
-                query.limit + more
-            ),
-            &format!("shows the {more} more Homebrew matches"),
-        );
+        ui::hint(again, &format!("shows the {more} more Homebrew matches"));
     }
 }
 
@@ -867,16 +945,32 @@ pub fn store_url(id: u64) -> String {
     format!("https://apps.apple.com/app/id{id}")
 }
 
-fn brew_search_rows(ctx: &Ctx, text: &str) -> Result<Vec<Row>> {
+fn brew_search_rows(ctx: &Ctx, query: &Query) -> Result<Vec<Row>> {
     ui::note("no Homebrew index under ~/Library/Caches/Homebrew/api/internal, using brew search; brew update fetches it");
-    let out = ctx.sys.run("brew", &["search", text])?;
+    let (flag, source) = match query.kinds {
+        [Kind::Formula] => (Some("--formula"), "Homebrew tool"),
+        [Kind::Cask] => (Some("--cask"), "Homebrew"),
+        _ => (None, "Homebrew"),
+    };
+    let args: Vec<&str> = ["search"]
+        .into_iter()
+        .chain(flag)
+        .chain([query.text])
+        .collect();
+    let out = ctx.sys.run("brew", &args)?;
+    if !out.ok() && !out.stderr.contains("No formulae or casks found") {
+        bail!(
+            "brew search failed: {}",
+            crate::commands::brew_failure(&format!("{}\n{}", out.stdout_str(), out.stderr))
+        );
+    }
     Ok(out
         .stdout_str()
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with("==>"))
         .map(|l| {
             let cells = vec![
-                "Homebrew".into(),
+                source.into(),
                 l.trim().into(),
                 String::new(),
                 String::new(),
@@ -975,10 +1069,11 @@ pub fn add(ctx: &Ctx, state: &mut State, name: &str, options: AddOptions, to: &s
         .transpose()?;
     let layer = ctx.layer_from(to)?;
     let typed = name;
+    let kind = kind.or_else(|| default_tap_kind(name));
     let spelled = homebrew_name(name, kind, mas_id);
     let name = spelled.as_str();
     let as_typed = |e: anyhow::Error| respelled(e, &spelled, typed);
-    let own = own_cask(ctx, name, kind);
+    let own = own_cask_for(ctx, typed, name, kind);
     let (name, kind) = match &own {
         Some(full) => (full.as_str(), Some(PackageKind::Cask)),
         None => (name, kind),
@@ -1009,7 +1104,7 @@ pub fn add(ctx: &Ctx, state: &mut State, name: &str, options: AddOptions, to: &s
                 note_own_versions(ctx, name, kind);
                 note_renamed_cask(index.as_ref(), name, kind);
             }
-            let (value, label) = package_value(name, kind, appdir)?;
+            let (value, label) = package_value(ctx, name, kind, appdir)?;
             (kind, value, label)
         }
     };
@@ -1020,8 +1115,15 @@ pub fn add(ctx: &Ctx, state: &mut State, name: &str, options: AddOptions, to: &s
         name,
         mas_id,
         own_tap: own.is_some(),
+        appdir,
+        service: runs_service(index.as_ref(), kind, name),
     };
     add_to_layer(ctx, state, &layer, &addition)
+}
+
+fn runs_service(index: Option<&Index>, kind: PackageKind, name: &str) -> bool {
+    let formula = index.and_then(|i| i.get(Kind::Formula, name));
+    kind == PackageKind::Formula && formula.is_some_and(|p| p.service)
 }
 
 fn homebrew_name(name: &str, kind: Option<PackageKind>, mas_id: Option<u64>) -> String {
@@ -1030,9 +1132,18 @@ fn homebrew_name(name: &str, kind: Option<PackageKind>, mas_id: Option<u64>) -> 
         None | Some(PackageKind::Formula | PackageKind::Cask | PackageKind::Tap)
     );
     if brew && mas_id.is_none() {
-        name.to_lowercase()
+        crate::config::plain_name(&name.to_lowercase())
     } else {
         name.to_string()
+    }
+}
+
+fn default_tap_kind(name: &str) -> Option<PackageKind> {
+    let (tap, _) = name.rsplit_once('/')?;
+    match tap.to_lowercase().as_str() {
+        "homebrew/core" => Some(PackageKind::Formula),
+        "homebrew/cask" => Some(PackageKind::Cask),
+        _ => None,
     }
 }
 
@@ -1055,10 +1166,14 @@ fn note_own_versions(ctx: &Ctx, name: &str, kind: PackageKind) {
 }
 
 fn respelled(e: anyhow::Error, spelled: &str, typed: &str) -> anyhow::Error {
-    if spelled == typed || e.downcast_ref::<crate::ui::WrongUse>().is_some() {
-        e
+    if spelled == typed {
+        return e;
+    }
+    let text = e.to_string().replace(spelled, typed);
+    if e.downcast_ref::<ui::WrongUse>().is_some() {
+        ui::wrong_use(text)
     } else {
-        anyhow::anyhow!(e.to_string().replace(spelled, typed))
+        anyhow::anyhow!(text)
     }
 }
 
@@ -1088,6 +1203,11 @@ fn tap_of(add: &Addition) -> Option<String> {
     (brew && !add.own_tap && parts.len() == 3).then(|| format!("{}/{}", parts[0], parts[1]))
 }
 
+fn tap_value(ctx: &Ctx, tap: &str) -> Result<Value> {
+    crate::taps::listed_value(ctx, tap)
+        .map_err(|why| anyhow::anyhow!("{why}; nothing was added, because another Mac would look for the tap somewhere else without its address"))
+}
+
 fn list_tap(
     ctx: &Ctx,
     doc: &mut toml_edit::DocumentMut,
@@ -1105,15 +1225,7 @@ fn list_tap(
     if listed {
         return Ok(());
     }
-    let value = match crate::taps::remote_of(ctx, &tap) {
-        Some(url) => {
-            let mut t = InlineTable::new();
-            t.insert("name", Value::from(tap.as_str()));
-            t.insert("url", Value::from(url));
-            Value::InlineTable(t)
-        }
-        None => Value::from(tap.as_str()),
-    };
+    let value = tap_value(ctx, &tap)?;
     if add_package(doc, layer, PackageKind::Tap, value)? {
         ui::note(&format!(
             "also listed the tap {tap} in {}, so every Mac gets {} from the same place",
@@ -1124,15 +1236,28 @@ fn list_tap(
     Ok(())
 }
 
+fn own_cask_for(ctx: &Ctx, typed: &str, name: &str, kind: Option<PackageKind>) -> Option<String> {
+    if default_tap_kind(typed).is_some() {
+        return None;
+    }
+    own_cask(ctx, name, kind)
+}
+
 fn own_cask(ctx: &Ctx, name: &str, kind: Option<PackageKind>) -> Option<String> {
     ctx.tap
         .as_ref()
         .filter(|_| kind.is_none() || kind == Some(PackageKind::Cask))
         .and_then(|(tap, _)| {
-            let bare = name.strip_prefix(&format!("{tap}/")).unwrap_or(name);
-            ctx.sys
-                .exists(&ctx.repo.join("Casks").join(format!("{bare}.rb")))
-                .then(|| format!("{tap}/{bare}"))
+            let bare = match name.rsplit_once('/') {
+                Some((from, bare)) if from.eq_ignore_ascii_case(tap) => bare,
+                Some(_) => return None,
+                None => name,
+            };
+            crate::casks::own_casks(ctx)
+                .ok()?
+                .into_iter()
+                .find(|(token, _)| token.eq_ignore_ascii_case(bare))
+                .map(|(token, _)| format!("{tap}/{token}"))
         })
 }
 
@@ -1156,7 +1281,7 @@ fn formula_alias(
     };
     if let (Some(i), Some(t), None) = (index, &aliased, kind) {
         if i.has(Kind::Cask, name) {
-            bail!("{name} is a cask and another name for the formula {t}; pass --type cask or --type formula");
+            return Err(ui::wrong_use(format!("{name} is a cask and another name for the formula {t}; pass --type cask or --type formula")));
         }
     }
     Ok(aliased)
@@ -1179,18 +1304,18 @@ fn package_kind(
     kind: Option<PackageKind>,
 ) -> Result<PackageKind> {
     match kind {
-        Some(PackageKind::Mas) => bail!(TYPE_CHOICES),
+        Some(PackageKind::Mas) => Err(ui::wrong_use(TYPE_CHOICES)),
         Some(k) => Ok(k),
         None => match index {
             Some(idx) => match (idx.has(Kind::Formula, name), idx.has(Kind::Cask, name)) {
-                (true, true) => {
-                    bail!("{name} is both a formula and a cask; pass --type formula or --type cask")
-                }
+                (true, true) => Err(ui::wrong_use(format!(
+                    "{name} is both a formula and a cask; pass --type formula or --type cask"
+                ))),
                 (true, false) => Ok(PackageKind::Formula),
                 (false, true) => Ok(PackageKind::Cask),
                 (false, false) => Err(not_in_index(idx, name)),
             },
-            None => bail!("no Homebrew index on this Mac, so heimr cannot tell whether {name} is a formula or a cask; `brew update` fetches the index, or pass --type"),
+            None => Err(ui::wrong_use(format!("no Homebrew index on this Mac, so heimr cannot tell whether {name} is a formula or a cask; `brew update` fetches the index, or pass --type"))),
         },
     }
 }
@@ -1203,9 +1328,9 @@ fn not_in_index(idx: &Index, name: &str) -> anyhow::Error {
         return anyhow::anyhow!("no package {name:?}; the formula was renamed to {t}");
     }
     if name.contains('/') {
-        return anyhow::anyhow!(
+        return ui::wrong_use(format!(
             "{name} is not in the index (a tap package?); pass --type formula or --type cask"
-        );
+        ));
     }
     anyhow::anyhow!("no formula or cask named {name:?}; try `heimr search {name}` or pass --type")
 }
@@ -1270,7 +1395,12 @@ fn index_notes(p: &Pkg, name: &str, k: Kind) -> Result<()> {
     Ok(())
 }
 
-fn package_value(name: &str, kind: PackageKind, appdir: Option<&str>) -> Result<(Value, String)> {
+fn package_value(
+    ctx: &Ctx,
+    name: &str,
+    kind: PackageKind,
+    appdir: Option<&str>,
+) -> Result<(Value, String)> {
     if appdir.is_some() && kind != PackageKind::Cask {
         return Err(crate::ui::wrong_use(format!(
             "--appdir is the folder a cask's app goes into, and {name} is a {kind}"
@@ -1283,6 +1413,7 @@ fn package_value(name: &str, kind: PackageKind, appdir: Option<&str>) -> Result<
             t.insert("appdir", Value::from(dir));
             Value::InlineTable(t)
         }
+        (PackageKind::Tap, _) => tap_value(ctx, name)?,
         _ => Value::from(name),
     };
     let label = match appdir {
@@ -1300,6 +1431,8 @@ struct Addition<'a> {
     name: &'a str,
     mas_id: Option<u64>,
     own_tap: bool,
+    appdir: Option<&'a str>,
+    service: bool,
 }
 
 impl Addition<'_> {
@@ -1321,14 +1454,7 @@ impl Addition<'_> {
     }
 
     fn first_state(&self, ctx: &Ctx) -> String {
-        match self.kind {
-            PackageKind::Cask => crate::areas::packages::first_state(
-                ctx,
-                PackageKind::Cask,
-                &tomlutil::value_name(&self.value),
-            ),
-            _ => Val::Absent.canon(),
-        }
+        crate::areas::packages::first_state(ctx, self.kind, &self.listed_name())
     }
 }
 
@@ -1348,10 +1474,14 @@ fn add_to_layer(
     let mut doc = ctx.load_doc()?;
     let unexcluded = drop_exclusion(&mut doc, layer, add, &listed_name);
     let covered = match layer {
-        tomlutil::Layer::Machine(m) => machine_gets(&doc, m, add.kind, &listed_name)?,
-        _ => !covering.is_empty(),
+        tomlutil::Layer::Machine(m) => machine_gets(ctx, &doc, m, add.kind, &listed_name)?,
+        _ => covering.iter().any(|l| {
+            l != crate::base::LABEL || !excludes(&doc, &tomlutil::Layer::Shared, add, &listed_name)
+        }),
     };
-    if covered && !unexcluded {
+    let moved = covered && names_other_folder(ctx, &doc, layer, add)?;
+    if covered && !unexcluded && !moved {
+        left_out_here(ctx, &doc, layer, add)?;
         ui::done(
             Mark::Skip,
             &format!(
@@ -1370,7 +1500,9 @@ fn add_to_layer(
             existing.join(", ")
         ));
     }
-    if !covered && !add_package(&mut doc, layer, add.kind, add.value.clone())? {
+    if moved {
+        place_package(&mut doc, layer, add.kind, (&listed_name, add.value.clone()))?;
+    } else if !covered && !add_package(&mut doc, layer, add.kind, add.value.clone())? {
         ui::done(
             Mark::Skip,
             &format!("{} is already listed in {}.", add.label, layer.label()),
@@ -1379,23 +1511,164 @@ fn add_to_layer(
     }
     list_tap(ctx, &mut doc, layer, add)?;
     ctx.save_doc(&doc)?;
-    if ctx.rank(layer).is_some() {
-        state.set(&add.key(), add.first_state(ctx));
+    if moved && !unexcluded {
+        moved_notes(ctx, &doc, layer, add)?;
+    } else if !left_out_here(ctx, &doc, layer, add)? {
+        remember_added(ctx, state, layer, add)?;
+    }
+    let from = covered.then(|| covering.join(", "));
+    let folder = add.appdir.filter(|_| moved);
+    ui::done(Mark::Ok, &added_text(layer, add, from, folder));
+    Ok(0)
+}
+
+fn added_text(
+    layer: &tomlutil::Layer,
+    add: &Addition,
+    from: Option<String>,
+    folder: Option<&str>,
+) -> String {
+    let to = layer.label();
+    match (folder, from) {
+        (Some(dir), _) => format!(
+            "{} now goes into {dir} for {to} in {CONFIG_FILE}.",
+            cask_label(add.name)
+        ),
+        (None, Some(from)) => format!("{} reaches {to} again from {from}.", add.label),
+        (None, None) => format!("Added {} to {to} in {CONFIG_FILE}.", add.label),
+    }
+}
+
+fn folder_for(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    layer: &tomlutil::Layer,
+    name: &str,
+) -> Result<Option<String>> {
+    if let tomlutil::Layer::Machine(m) = layer {
+        let casks = desired_of(ctx, doc, m)?.casks;
+        return Ok(casks
+            .into_iter()
+            .find(|c| crate::config::same_listed(PackageKind::Cask, &c.name, name))
+            .and_then(|c| c.appdir));
+    }
+    Ok([layer, &tomlutil::Layer::Shared, &tomlutil::Layer::Base]
+        .into_iter()
+        .find_map(|l| listed_folder(ctx, doc, l, name)))
+}
+
+fn names_other_folder(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    layer: &tomlutil::Layer,
+    add: &Addition,
+) -> Result<bool> {
+    let Some(dir) = add.appdir else {
+        return Ok(false);
+    };
+    let now = folder_for(ctx, doc, layer, add.name)?;
+    Ok(!same_folder(&ctx.home, now.as_deref(), Some(dir)))
+}
+
+fn moved_notes(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    layer: &tomlutil::Layer,
+    add: &Addition,
+) -> Result<()> {
+    if ctx.rank(layer).is_none() || left_out_here(ctx, doc, layer, add)? {
+        return Ok(());
+    }
+    let here = tomlutil::Layer::Machine(ctx.machine.clone());
+    if names_other_folder(ctx, doc, &here, add)? {
+        let dir = folder_for(ctx, doc, &here, add.name)?.unwrap_or_default();
+        ui::note(&format!(
+            "this Mac still gets it in {dir}, which another layer sets"
+        ));
+    } else if add.first_state(ctx) == Val::Present.canon() {
+        ui::note("Homebrew has installed it on this Mac already, and that copy stays where it is");
+    } else {
+        added_notes(ctx, layer, add);
+    }
+    Ok(())
+}
+
+fn remember_added(
+    ctx: &Ctx,
+    state: &mut State,
+    layer: &tomlutil::Layer,
+    add: &Addition,
+) -> Result<()> {
+    let first = ctx.rank(layer).map(|_| add.first_state(ctx));
+    let installed = first.as_ref() == Some(&Val::Present.canon());
+    if let Some(first) = first {
+        state.set(&add.key(), first);
         state.save(ctx.sys)?;
     }
     added_notes(ctx, layer, add);
-    let done = if covered {
-        format!(
-            "{} reaches {} again from {}.",
-            add.label,
-            layer.label(),
-            covering.join(", ")
-        )
-    } else {
-        format!("Added {} to {} in {CONFIG_FILE}.", add.label, layer.label())
-    };
-    ui::done(Mark::Ok, &done);
-    Ok(0)
+    if add.kind == PackageKind::Formula && installed {
+        crate::areas::packages::keep_formulae(ctx, &[add.listed_name()]);
+    }
+    Ok(())
+}
+
+fn left_out_here(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    layer: &tomlutil::Layer,
+    add: &Addition,
+) -> Result<bool> {
+    let name = add.listed_name();
+    if ctx.rank(layer).is_none() || machine_gets(ctx, doc, &ctx.machine, add.kind, &name)? {
+        return Ok(false);
+    }
+    if let Some(rest) = name.strip_prefix('-') {
+        ui::note(&format!(
+            "{} leaves {rest} out, so heimr apply installs nothing",
+            layer.label()
+        ));
+        return Ok(true);
+    }
+    let excluder = ctx
+        .own_chain()
+        .into_iter()
+        .rev()
+        .find(|l| excludes(doc, l, add, &name));
+    if let Some(l) = excluder {
+        ui::note(&format!(
+            "{} excludes it, so this Mac does not get it",
+            l.label()
+        ));
+        let kind = match add.mas_id {
+            Some(id) => format!("--mas {id}"),
+            None => format!("--type {}", add.kind),
+        };
+        ui::hint(
+            &format!(
+                "heimr add {} {kind} --to {}",
+                crate::output::shell_quote(add.name),
+                crate::output::shell_quote(&l.label())
+            ),
+            "brings it back for this Mac",
+        );
+    }
+    Ok(true)
+}
+
+fn excludes(
+    doc: &toml_edit::DocumentMut,
+    layer: &tomlutil::Layer,
+    add: &Addition,
+    name: &str,
+) -> bool {
+    tomlutil::layer_table_ref(doc, layer)
+        .and_then(|t| tomlutil::nested_ref(t, &["packages"]))
+        .and_then(|p| p.get(add.kind.list_key()))
+        .and_then(toml_edit::Item::as_array)
+        .is_some_and(|a| {
+            a.iter()
+                .any(|v| crate::areas::packages::exclusion_matches(add.kind, v, name, add.name))
+        })
 }
 
 fn drop_exclusion(
@@ -1404,20 +1677,17 @@ fn drop_exclusion(
     add: &Addition,
     listed_name: &str,
 ) -> bool {
-    let unexcluded = tomlutil::layer_table_mut(doc, layer, false)
-        .map(|t| {
-            crate::areas::packages::retain_list(t, add.kind.list_key(), &|v| {
-                !crate::areas::packages::exclusion_matches(add.kind, v, listed_name, add.name)
-            })
-        })
-        .unwrap_or(false);
-    if unexcluded {
+    let taken = tomlutil::layer_table_mut(doc, layer, false)
+        .map(|t| crate::areas::packages::take_exclusions(t, add.kind, listed_name, add.name))
+        .unwrap_or_default();
+    if !taken.is_empty() {
         ui::note(&format!(
-            "removed the exclusion -{listed_name} from {}",
+            "removed the exclusion {} from {}",
+            taken.join(", "),
             layer.label()
         ));
     }
-    unexcluded
+    !taken.is_empty()
 }
 
 fn added_notes(ctx: &Ctx, layer: &tomlutil::Layer, add: &Addition) {
@@ -1435,7 +1705,16 @@ fn added_notes(ctx: &Ctx, layer: &tomlutil::Layer, add: &Addition) {
             ui::note("it comes from this repository's own tap; [tap] names its own url, so the Brewfile does not mark it trusted and Homebrew asks once");
         }
     }
-    if ctx.rank(layer).is_some() {
+    let off = crate::commands::switched_off(ctx, crate::areas::AreaKind::Packages);
+    if let Some(off) = off.filter(|_| ctx.rank(layer).is_some()) {
+        ui::note(&off);
+    } else if ctx.rank(layer).is_some() {
+        if add.service && ctx.is_managed(crate::areas::AreaKind::Services) {
+            ui::note(&format!(
+                "it comes with a service; heimr services add {} makes it start at login",
+                add.name
+            ));
+        }
         ui::blank();
         ui::hints(&[
             (
@@ -1455,18 +1734,29 @@ fn added_notes(ctx: &Ctx, layer: &tomlutil::Layer, add: &Addition) {
     }
 }
 
-fn machine_gets(
+fn desired_of(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    machine: &str,
+) -> Result<crate::config::Desired> {
+    let mut shown = doc.clone();
+    tomlutil::keep_layer_headers(&mut shown);
+    ctx.config.beside(&shown.to_string())?.desired_for(machine)
+}
+
+pub(crate) fn machine_gets(
+    ctx: &Ctx,
     doc: &toml_edit::DocumentMut,
     machine: &str,
     kind: PackageKind,
     name: &str,
 ) -> Result<bool> {
-    let mut shown = doc.clone();
-    tomlutil::keep_layer_headers(&mut shown);
-    let d = crate::config::Config::parse(&shown.to_string())?.desired_for(machine)?;
-    let same = |x: &str| x.eq_ignore_ascii_case(name);
-    let alike = |x: &str| crate::areas::packages::same_package(kind, x, name);
-    Ok(match kind {
+    Ok(desired_has(&desired_of(ctx, doc, machine)?, kind, name))
+}
+
+pub(crate) fn desired_has(d: &crate::config::Desired, kind: PackageKind, name: &str) -> bool {
+    let same = |x: &str| crate::config::same_listed(kind, x, name);
+    match kind {
         PackageKind::Formula => d.formulae.iter().any(|x| same(x)),
         PackageKind::Cask => d.casks.iter().any(|c| same(&c.name)),
         PackageKind::Tap => d.taps.iter().any(|t| same(&t.name)),
@@ -1475,9 +1765,9 @@ fn machine_gets(
             .iter()
             .any(|m| m.id.to_string() == name || m.name == name),
         PackageKind::Vscode => d.vscode.iter().any(|x| same(x)),
-        PackageKind::Cargo => d.cargo.iter().any(|x| alike(x)),
-        PackageKind::Go => d.go.iter().any(|x| x == name),
-        PackageKind::Npm => d.npm.iter().any(|x| x == name),
-        PackageKind::Uv => d.uv.iter().any(|x| alike(x)),
-    })
+        PackageKind::Cargo => d.cargo.iter().any(|x| same(x)),
+        PackageKind::Go => d.go.iter().any(|x| same(x)),
+        PackageKind::Npm => d.npm.iter().any(|x| same(x)),
+        PackageKind::Uv => d.uv.iter().any(|x| same(x)),
+    }
 }

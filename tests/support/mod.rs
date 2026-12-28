@@ -1,12 +1,14 @@
 #![allow(dead_code, unused_imports, unused_macros)]
 
+pub mod desk;
+
 use heimr::areas::Area;
 use heimr::commands::{self, Row};
 use heimr::ctx::Ctx;
 use heimr::fake::FakeSystem;
 use heimr::model::{Entry, Status};
 use heimr::state::State;
-use heimr::system::System;
+use heimr::system::{Output, System};
 use heimr::tomlutil::Layer;
 use plist::{Dictionary, Value};
 use std::path::{Path, PathBuf};
@@ -23,13 +25,26 @@ pub fn setup_as(me: &str, config: &str) -> FakeSystem {
     sys
 }
 
-pub fn committed(sys: &FakeSystem, paths: &[&str]) {
-    sys.set_output("git -C /repo rev-parse --is-inside-work-tree", 0, "true\n");
-    for path in paths {
-        let kept = format!("git -C /repo rev-parse --verify --quiet HEAD:./{path}");
-        sys.set_output(&kept, 0, "aa\n");
-        sys.set_output(&format!("git -C /repo hash-object -- {path}"), 0, "aa\n");
-    }
+pub fn committed<T: AsRef<str>>(sys: &FakeSystem, paths: &[T]) {
+    let entry = |path: &T| format!("100644 blob aa\t{}\0", path.as_ref());
+    let tree: String = paths.iter().map(entry).collect();
+    sys.set_program("git", move |args| {
+        let given = args.iter().position(|a| *a == "--").unwrap_or(args.len());
+        let stdout = match args.get(2) {
+            Some(&"rev-parse") if args.contains(&"--show-prefix") => Some("\n".to_string()),
+            Some(&"rev-parse") => Some("true\n".to_string()),
+            Some(&"ls-tree") => Some(tree.clone()),
+            Some(&"hash-object") => Some("aa\n".repeat(args.len() - given - 1)),
+            Some(&"cat-file") if args.contains(&"--batch") => Some("aa blob 0\n\n".to_string()),
+            Some(&"status") => Some(String::new()),
+            _ => None,
+        };
+        Output {
+            code: stdout.is_none().into(),
+            stdout: stdout.unwrap_or_default().into_bytes(),
+            stderr: String::new(),
+        }
+    });
 }
 
 pub fn load(sys: &FakeSystem) -> (Ctx<'_>, State) {
@@ -59,6 +74,11 @@ pub fn load_as<'a>(sys: &'a FakeSystem, m: &str) -> (Ctx<'a>, State) {
 
 pub fn text(sys: &FakeSystem) -> String {
     sys.file_text(Path::new("/repo/heimr.toml")).unwrap()
+}
+
+pub fn copy_base(sys: &FakeSystem, base: &str) {
+    let copy = heimr::base::stamped(&"0a1b2c3d".repeat(5), base);
+    sys.add_file(Path::new("/repo/base.toml"), copy.as_bytes());
 }
 
 pub fn row_status(rows: &[Row], key: &str) -> Status {
@@ -143,6 +163,14 @@ pub fn area(name: &str) -> Box<dyn Area> {
         .unwrap()
 }
 
+pub fn quiet() {
+    let flags = heimr::ui::Flags {
+        quiet: true,
+        ..Default::default()
+    };
+    heimr::ui::init(heimr::ui::Choice::Never, flags);
+}
+
 pub fn child() -> bool {
     std::env::var(CHILD).is_ok()
 }
@@ -155,8 +183,12 @@ pub fn scenario_path(module: &str, scenario: &str) -> String {
 }
 
 pub fn rerun_in(module: &str, scenario: &str) -> std::process::Output {
+    rerun_from(&std::env::current_exe().unwrap(), module, scenario)
+}
+
+pub fn rerun_from(program: &Path, module: &str, scenario: &str) -> std::process::Output {
     let path = scenario_path(module, scenario);
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let out = std::process::Command::new(program)
         .args([path.as_str(), "--exact", "--nocapture", "--test-threads=1"])
         .env(CHILD, "1")
         .env("NO_COLOR", "1")
@@ -167,16 +199,22 @@ pub fn rerun_in(module: &str, scenario: &str) -> std::process::Output {
         String::from_utf8_lossy(&out.stdout).contains("running 1 test"),
         "no test is named {path}"
     );
+    assert_ne!(
+        out.status.code(),
+        Some(101),
+        "{path} failed: {}",
+        all_of(&out)
+    );
     out
 }
 
+fn all_of(out: &std::process::Output) -> String {
+    let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+    text(&out.stdout) + &text(&out.stderr)
+}
+
 pub fn printed_in(module: &str, scenario: &str) -> String {
-    let out = rerun_in(module, scenario);
-    format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    )
+    all_of(&rerun_in(module, scenario))
 }
 
 macro_rules! scenario {

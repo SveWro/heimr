@@ -1,0 +1,31 @@
+[packages]
+formulae = ["jq", "redis", "ripgrep"]
+casks = ["firefox", "stats"]
+ignore = ["3dxware"]
+
+[services]
+brew = ["redis"]
+
+[default_apps]
+browser = "org.mozilla.firefox"
+
+[defaults.NSGlobalDomain]
+AppleShowAllExtensions = true
+
+[defaults."com.apple.finder"]
+ShowPathbar = true
+
+[appearance]
+dark = true
+
+[apps.Stats]
+domain = "eu.exelban.Stats"
+
+[apps.Stats.values]
+setupProcess = true
+
+[menubar]
+hide_extras = ["TimeMachine"]
+
+[dock]
+left = ["/System/Applications/Mail.app", "/Applications/Firefox.app"]

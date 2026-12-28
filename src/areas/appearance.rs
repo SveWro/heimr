@@ -1,4 +1,5 @@
 use crate::areas::defaults::{try_read_domain, UNREADABLE};
+use crate::areas::headless::flag;
 use crate::areas::{self, Area, AreaKind, Done, FollowUp};
 use crate::ctx::Ctx;
 use crate::model::{Entry, EntryId, Unreadable, Val};
@@ -50,6 +51,21 @@ pub fn domain_key(friendly: &str) -> Option<&'static str> {
     KEYS.iter().find(|(f, _)| *f == friendly).map(|(_, k)| *k)
 }
 
+pub fn takes(friendly: &str) -> &'static str {
+    match friendly {
+        "accent" => {
+            "multicolor, graphite, red, orange, yellow, green, blue, purple or pink"
+        }
+        "highlight" => {
+            "default, graphite, red, orange, yellow, green, blue, purple, pink or the raw value of macOS"
+        }
+        "icon_theme" => "default or the name of a style as macOS writes it, such as RegularDark",
+        "icon_tint" => "default or the name of a tint as macOS writes it, such as Purple",
+        "scrollbars" => "WhenScrolling, Automatic, Always or default",
+        _ => "true or false",
+    }
+}
+
 pub fn to_plist(friendly: &str, v: &toml::Value) -> Result<Val> {
     Ok(match (friendly, v) {
         ("highlight" | "icon_theme" | "icon_tint" | "scrollbars", toml::Value::String(s))
@@ -98,7 +114,10 @@ pub fn to_plist(friendly: &str, v: &toml::Value) -> Result<Val> {
         ("icon_theme" | "icon_tint", toml::Value::String(s)) => {
             Val::Plist(Value::String(s.clone()))
         }
-        (k, other) => anyhow::bail!("appearance {k}: unexpected value {other}"),
+        (k, other) => anyhow::bail!(
+            "appearance {k}: unexpected value {}",
+            plistutil::shown_toml(other)
+        ),
     })
 }
 
@@ -106,8 +125,8 @@ pub fn to_friendly(friendly: &str, v: Option<&Value>) -> Option<toml_edit::Value
     match (friendly, v) {
         ("dark", Some(Value::String(s))) => Some(toml_edit::Value::from(s == "Dark")),
         ("dark", _) => Some(toml_edit::Value::from(false)),
-        ("auto_switch", Some(Value::Boolean(b))) => Some(toml_edit::Value::from(*b)),
-        ("auto_switch", _) => Some(toml_edit::Value::from(false)),
+        ("auto_switch", None) => Some(toml_edit::Value::from(false)),
+        ("auto_switch", v) => flag(v).map(toml_edit::Value::from),
         ("accent", Some(Value::Integer(i))) => {
             let n = i.as_signed()?;
             Some(match ACCENTS.iter().find(|(_, x)| *x == n) {
@@ -132,9 +151,10 @@ pub fn to_friendly(friendly: &str, v: Option<&Value>) -> Option<toml_edit::Value
 
 fn on_mac(friendly: &str, dict: &plist::Dictionary) -> Option<Val> {
     let key = domain_key(friendly)?;
-    match (friendly, dict.get(key)) {
-        ("auto_switch", Some(Value::Boolean(false))) => None,
-        (_, v) => v.cloned().map(Val::Plist),
+    let v = dict.get(key);
+    match (friendly, flag(v)) {
+        ("auto_switch", Some(on)) => on.then_some(Val::Plist(Value::Boolean(true))),
+        _ => v.cloned().map(Val::Plist),
     }
 }
 
@@ -323,6 +343,9 @@ impl Area for Appearance {
             let at = tomlutil::nested_mut(lt, &["appearance"], true)
                 .ok_or_else(|| anyhow!("[appearance] is not a table"))?;
             tomlutil::put(at, friendly, toml_edit::Item::Value(v));
+            let gone = mac.and(domain_key(friendly));
+            let gone = gone.and_then(|key| areas::end_reset(lt, &layer, (DOMAIN, key)));
+            done.notes.extend(gone);
             let cleared = areas::clear_above(ctx, doc, &layer, &e.id, &|t| {
                 tomlutil::remove_key(t, &["appearance"], friendly)
             });

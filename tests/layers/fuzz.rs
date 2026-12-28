@@ -1,7 +1,7 @@
 use crate::support::committed;
 use heimr::areas::{self, Area, AreaKind};
 use heimr::commands;
-use heimr::commands::{ApplyOptions, CaptureOptions, Side};
+use heimr::commands::{ApplyOptions, CaptureOptions, Side, UndoOptions};
 use heimr::config::{Config, RawLayer};
 use heimr::ctx::Ctx;
 use heimr::edit::DockPlace;
@@ -20,6 +20,33 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use toml_edit::{DocumentMut, Item, TableLike};
+
+thread_local! {
+    static BASE: std::cell::RefCell<heimr::base::Shared> = const { std::cell::RefCell::new(None) };
+}
+
+fn cfgp(text: &str) -> anyhow::Result<Config> {
+    Ok(Config::parse(text)?.with_base(BASE.with(|b| b.borrow().clone())))
+}
+
+fn use_base(cfg: &ConfigSpec) -> Option<String> {
+    let text = cfg.base.as_ref().map(|l| {
+        let mut cm = Comments::default();
+        let mut r = Render {
+            out: String::new(),
+            seed: 7,
+            with: false,
+            cm: &mut cm,
+        };
+        r.layer(cfg, "base", "", l);
+        heimr::base::stamped(&"a".repeat(40), &r.out)
+    });
+    let b = text.as_ref().map(|t| {
+        std::sync::Arc::new(heimr::base::Base::parse(t).unwrap_or_else(|e| panic!("{e:#}\n{t}")))
+    });
+    BASE.with(|x| *x.borrow_mut() = b);
+    text
+}
 
 struct Rng(u64);
 
@@ -139,6 +166,8 @@ enum TVal {
     Int(i64),
     Bool(bool),
     Str(String),
+    Date(String),
+    Data(Vec<u8>),
 }
 
 impl TVal {
@@ -147,13 +176,16 @@ impl TVal {
             TVal::Int(i) => i.to_string(),
             TVal::Bool(b) => b.to_string(),
             TVal::Str(s) => format!("{s:?}"),
+            TVal::Date(d) => d.clone(),
+            TVal::Data(d) => format!("{{ base64 = {:?} }}", heimr::values::encode(d)),
         }
     }
     fn text(&self) -> String {
         match self {
             TVal::Int(i) => i.to_string(),
             TVal::Bool(b) => b.to_string(),
-            TVal::Str(s) => s.clone(),
+            TVal::Str(s) | TVal::Date(s) => s.clone(),
+            TVal::Data(d) => heimr::values::encode(d),
         }
     }
     fn plist(&self) -> Value {
@@ -165,6 +197,8 @@ impl TVal {
             } else {
                 s.clone()
             }),
+            TVal::Date(d) => Value::Date(plist::Date::from_xml_format(d).unwrap()),
+            TVal::Data(d) => Value::Data(d.clone()),
         }
     }
     fn from_plist_home(v: Value) -> Value {
@@ -178,6 +212,10 @@ impl TVal {
             toml::Value::Integer(i) => TVal::Int(*i),
             toml::Value::Boolean(b) => TVal::Bool(*b),
             toml::Value::String(s) => TVal::Str(s.clone()),
+            toml::Value::Datetime(d) => TVal::Date(d.to_string()),
+            toml::Value::Table(t) => heimr::values::data_text(t)
+                .and_then(heimr::values::decode)
+                .map_or(TVal::Int(0), TVal::Data),
             _ => TVal::Int(0),
         }
     }
@@ -222,6 +260,7 @@ struct TermSpec {
 
 #[derive(Clone, Debug, Default)]
 struct ConfigSpec {
+    base: Option<LayerSpec>,
     machines: Vec<(String, Vec<String>)>,
     profiles: Vec<String>,
     shared: LayerSpec,
@@ -229,6 +268,7 @@ struct ConfigSpec {
     machine_layers: BTreeMap<String, LayerSpec>,
     app_name: String,
     app_domain: String,
+    app_keys: Vec<String>,
     with_comments: bool,
     max_repo_size: Option<u64>,
     term_files: BTreeMap<String, TermSpec>,
@@ -319,7 +359,11 @@ fn gen_value(rng: &mut Rng, key: &str) -> TVal {
         "tilesize" => TVal::Int([36, 40, 48, 64][rng.below(4)]),
         "idleTime" => TVal::Int([60, 300, 600][rng.below(3)]),
         "autohide" | "ShowPathbar" | "askForPassword" => TVal::Bool(rng.chance(50)),
-        "label" => TVal::Str(["one", "two", "x y"][rng.below(3)].to_string()),
+        "label" => match rng.below(5) {
+            3 => TVal::Date(["1999-01-01T00:00:00Z", "2026-12-24T08:30:00Z"][rng.below(2)].into()),
+            4 => TVal::Data([vec![], vec![0, 255, 16]][rng.below(2)].clone()),
+            n => TVal::Str(["one", "two", "x y"][n].to_string()),
+        },
         "moduleName" => TVal::Str(["Flurry", "Arabesque"][rng.below(2)].to_string()),
         _ => TVal::Str(["~/Documents", "~/Music", "/tmp"][rng.below(3)].to_string()),
     }
@@ -555,7 +599,48 @@ fn gen_layer(rng: &mut Rng, cfg: &ConfigSpec, top: bool) -> LayerSpec {
     l
 }
 
-fn gen_config(rng: &mut Rng) -> ConfigSpec {
+fn keep_one_section(l: &mut LayerSpec, app_domain: &str, app_keys: &[String]) {
+    let theirs = |k: &str| app_keys.iter().any(|a| a == k.trim_start_matches('-'));
+    l.app_values.retain(|(k, _)| theirs(k));
+    if let Some(values) = l.defaults.get_mut(app_domain) {
+        values.retain(|(k, _)| !theirs(k));
+    }
+    if let Some(keys) = l.resets.get_mut(app_domain) {
+        keys.retain(|k| !theirs(k));
+    }
+    l.defaults.retain(|_, values| !values.is_empty());
+    l.resets.retain(|_, keys| !keys.is_empty());
+}
+
+fn share_a_domain(rng: &mut Rng, cfg: &mut ConfigSpec) {
+    cfg.app_domain = rng.pick(&DOMAINS[1..]).to_string();
+    let mut some = || -> Vec<String> {
+        let keys = KEYS[..3].iter().filter(|_| rng.chance(50));
+        keys.map(|k| k.to_string()).collect()
+    };
+    let (own, shared) = (some(), some());
+    let layers = std::iter::once(&mut cfg.shared)
+        .chain(cfg.profile_layers.values_mut())
+        .chain(cfg.machine_layers.values_mut());
+    for l in layers {
+        keep_one_section(l, &cfg.app_domain, &own);
+    }
+    if let Some(base) = &mut cfg.base {
+        keep_one_section(base, &cfg.app_domain, &shared);
+    }
+    cfg.app_keys = own;
+}
+
+fn gen_base(rng: &mut Rng, cfg: &ConfigSpec) -> LayerSpec {
+    let top = rng.chance(50);
+    let mut l = gen_layer(rng, cfg, top);
+    l.files_mode.clear();
+    l.wallpaper = None;
+    l.terminal = None;
+    l
+}
+
+fn gen_config(rng: &mut Rng, with_base: bool) -> ConfigSpec {
     let mut cfg = ConfigSpec::default();
     let wide = rng.chance(35);
     let n_machines = if wide {
@@ -604,15 +689,36 @@ fn gen_config(rng: &mut Rng) -> ConfigSpec {
         let l = gen_layer(rng, &cfg, false);
         cfg.machine_layers.insert(m, l);
     }
+    cfg.app_keys = KEYS[..3].iter().map(|k| k.to_string()).collect();
+    if with_base {
+        cfg.base = Some(gen_base(rng, &cfg));
+        if !cfg.app_name.is_empty() && rng.chance(70) {
+            share_a_domain(rng, &mut cfg);
+        }
+    }
     if !cfg.app_name.is_empty() {
         let any_values = std::iter::once(&cfg.shared)
+            .chain(cfg.base.iter())
             .chain(cfg.profile_layers.values())
             .chain(cfg.machine_layers.values())
             .any(|l| !l.app_values.is_empty() || l.app_process.is_some());
         if any_values {
-            cfg.shared.app_domain = true;
+            match cfg.base.as_mut() {
+                Some(b) if rng.chance(50) => {
+                    b.app_domain = true;
+                    cfg.shared.app_domain = rng.chance(30);
+                }
+                _ => cfg.shared.app_domain = true,
+            }
         } else {
             cfg.app_name.clear();
+            cfg.shared.app_domain = false;
+            for l in cfg.base.iter_mut().chain(cfg.profile_layers.values_mut()) {
+                l.app_domain = false;
+            }
+            for l in cfg.machine_layers.values_mut() {
+                l.app_domain = false;
+            }
         }
     }
     for f in TERMINAL_FILES {
@@ -629,6 +735,7 @@ fn gen_config(rng: &mut Rng) -> ConfigSpec {
 
 fn all_layers(cfg: &ConfigSpec) -> Vec<&LayerSpec> {
     let mut v = vec![&cfg.shared];
+    v.extend(cfg.base.iter());
     v.extend(cfg.profile_layers.values());
     v.extend(cfg.machine_layers.values());
     v
@@ -1097,7 +1204,8 @@ fn gen_mac(rng: &mut Rng, cfg: &ConfigSpec, machine: &str) -> MacSpec {
         let mut cm = Comments::default();
         render(cfg, 1, &mut cm)
     };
-    let desired = Config::parse(&text).unwrap().desired_for(machine).unwrap();
+    use_base(cfg);
+    let desired = cfgp(&text).unwrap().desired_for(machine).unwrap();
     let mut domains: BTreeSet<String> = BTreeSet::new();
     let mut host_domains: BTreeSet<String> = BTreeSet::new();
     for l in all_layers(cfg) {
@@ -1109,24 +1217,17 @@ fn gen_mac(rng: &mut Rng, cfg: &ConfigSpec, machine: &str) -> MacSpec {
         domains.insert(cfg.app_domain.clone());
     }
     for d in domains {
-        let want: Vec<(String, toml::Value)> = if d == cfg.app_domain {
-            desired
-                .apps
-                .get(&cfg.app_name)
-                .map(|a| {
-                    a.values
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect()
-                })
-                .unwrap_or_default()
-        } else {
-            desired
-                .defaults
-                .get(&(d.clone(), false))
-                .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-                .unwrap_or_default()
-        };
+        let app = desired
+            .apps
+            .get(&cfg.app_name)
+            .filter(|_| d == cfg.app_domain);
+        let single = desired.defaults.get(&(d.clone(), false));
+        let want: Vec<(String, toml::Value)> = app
+            .into_iter()
+            .flat_map(|a| &a.values)
+            .chain(single.into_iter().flatten())
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
         let values = gen_domain_values(rng, want, &KEYS);
         mac.defaults.insert(d, values);
     }
@@ -1425,14 +1526,16 @@ fn all_layers_folders(cfg: &ConfigSpec) -> Vec<String> {
 
 fn install_mac(sys: &FakeSystem, cfg: &ConfigSpec, cfg_text: &str, mac: &MacSpec) {
     sys.add_file(Path::new(CONFIG), cfg_text.as_bytes());
+    if let Some(b) = use_base(cfg) {
+        sys.add_file(Path::new("/repo/base.toml"), b.as_bytes());
+    }
     for name in EXTRAS {
         sys.add_dir(Path::new(&heimr::areas::menubar::extra_path(name)));
     }
-    for folder in all_layers_folders(cfg) {
-        for rel in FILES {
-            committed(sys, &[&format!("{folder}/{rel}")]);
-        }
-    }
+    let folders = all_layers_folders(cfg);
+    let every = |rel: &&str| folders.iter().map(|d| format!("{d}/{rel}")).collect();
+    let copies: Vec<Vec<String>> = FILES.iter().map(every).collect();
+    committed(sys, &copies.concat());
     for (rel, content) in &mac.repo_files {
         sys.add_file(&Path::new("/repo").join(rel), content.as_bytes());
     }
@@ -1686,7 +1789,7 @@ fn pointer_blobs(sys: &FakeSystem, l: &RawLayer, out: &mut BTreeMap<String, Stri
 }
 
 fn resolved_view(sys: &FakeSystem, text: &str, machine: &str) -> String {
-    let c = match Config::parse(text) {
+    let c = match cfgp(text) {
         Ok(c) => c,
         Err(e) => return format!("parse error: {e:#}"),
     };
@@ -1734,7 +1837,7 @@ fn resolved_view(sys: &FakeSystem, text: &str, machine: &str) -> String {
 }
 
 fn desired_exclusive(text: &str, machine: &str, blanked: &[String]) -> String {
-    let Ok(mut c) = Config::parse(text) else {
+    let Ok(mut c) = cfgp(text) else {
         return "parse error".into();
     };
     let blank = |l: &mut RawLayer| {
@@ -1752,6 +1855,11 @@ fn desired_exclusive(text: &str, machine: &str, blanked: &[String]) -> String {
         if let Some(l) = c.root.profile.get_mut(p) {
             blank(&mut l.layer);
         }
+    }
+    if let Some(b) = c.base.clone() {
+        let mut b = (*b).clone();
+        blank(&mut b.layer);
+        c.base = Some(std::sync::Arc::new(b));
     }
     match c.desired_for(machine) {
         Ok(d) => format!("{d:?}"),
@@ -1793,7 +1901,7 @@ fn exclusive_blobs(
             .map(|p| format!("files/profiles/{p}")),
     );
     let mut out = files_snapshot(sys, &dirs);
-    if let Ok(c) = Config::parse(text) {
+    if let Ok(c) = cfgp(text) {
         for (p, l) in &c.root.profile {
             if !chain.contains(p) {
                 pointer_blobs(sys, &l.layer, &mut out, &format!("profile:{p}"));
@@ -1851,7 +1959,7 @@ fn snapshot(sys: &FakeSystem, cfg: &ConfigSpec, me: &str) -> Snapshot {
 }
 
 fn check_parse(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
-    let c = Config::parse(text).map_err(|e| v("a:parse", format!("{e:#}")))?;
+    let c = cfgp(text).map_err(|e| v("a:parse", format!("{e:#}")))?;
     for (m, _) in &cfg.machines {
         c.desired_for(m)
             .map_err(|e| v("a:desired", format!("{m}: {e:#}")))?;
@@ -1859,9 +1967,65 @@ fn check_parse(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
     Ok(())
 }
 
+fn writes_of(cfg: &ConfigSpec, d: &heimr::config::Desired) -> BTreeMap<String, Vec<String>> {
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut add = |domain: &str, key: &str, what: String| {
+        out.entry(format!("{domain} {key}")).or_default().push(what);
+    };
+    for ((domain, host), values) in &d.defaults {
+        for (key, value) in values.iter().filter(|_| !host) {
+            add(domain, key, format!("defaults {value}"));
+        }
+    }
+    for (domain, keys) in &d.defaults_reset {
+        for key in keys {
+            add(domain, key, "reset".into());
+        }
+    }
+    if let Some(app) = d.apps.get(&cfg.app_name) {
+        for (key, value) in &app.values {
+            add(&cfg.app_domain, key, format!("app {value}"));
+        }
+    }
+    out
+}
+
+fn check_precedence(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
+    if cfg.base.is_none() {
+        return Ok(());
+    }
+    let whole = cfgp(text).map_err(|e| v("p:parse", format!("{e:#}")))?;
+    for (m, _) in &cfg.machines {
+        let Some(own) = whole.without_base(m) else {
+            continue;
+        };
+        let all = whole
+            .desired_for(m)
+            .map_err(|e| v("p:desired", format!("{m}: {e:#}")))?;
+        let all = writes_of(cfg, &all);
+        let own = writes_of(cfg, &own);
+        for (at, wanted) in &own {
+            if all.get(at) != Some(wanted) {
+                return Err(v(
+                    "p:base-over-project",
+                    format!(
+                        "{m}: heimr.toml says {wanted:?} for {at}, this Mac gets {:?}",
+                        all.get(at)
+                    ),
+                ));
+            }
+        }
+        let mut of_the_base = all.iter().filter(|(at, _)| !own.contains_key(*at));
+        if let Some((at, both)) = of_the_base.find(|(_, w)| w.len() > 1) {
+            return Err(v("p:twice", format!("{m}: {at} is written by {both:?}")));
+        }
+    }
+    Ok(())
+}
+
 fn check_slices(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
     let doc: DocumentMut = text.parse().map_err(|e| v("s:parse", format!("{e}")))?;
-    let c = Config::parse(text).map_err(|e| v("s:parse", format!("{e:#}")))?;
+    let c = cfgp(text).map_err(|e| v("s:parse", format!("{e:#}")))?;
     let machines: Vec<String> = cfg.machines.iter().map(|(m, _)| m.clone()).collect();
     let full: Vec<Option<heimr::config::Desired>> =
         machines.iter().map(|m| c.desired_for(m).ok()).collect();
@@ -1873,7 +2037,7 @@ fn check_slices(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
             let kind = AreaKind::parse(area).unwrap();
             let eid = EntryId::parse(kind, &id)
                 .ok_or_else(|| v("s:slice", format!("{area} {id} is not an entry id")))?;
-            let sliced = areas::resolved_values(&doc, &machines, &eid)
+            let sliced = areas::resolved_values(&c, &doc, &machines, &eid)
                 .ok_or_else(|| v("s:slice", format!("{area} {id}: the slice does not load")))?;
             for (i, m) in machines.iter().enumerate() {
                 let same = match &full[i] {
@@ -1970,7 +2134,6 @@ fn left_alone(r: &commands::Row) -> Option<&'static str> {
         (AreaKind::Defaults, None) if matches!(e.id, EntryId::Default { host: true, .. }) => {
             Some("host key absent on the Mac, set below")
         }
-        (AreaKind::Terminal, None) => Some("terminal entry absent on the Mac"),
         (AreaKind::Wallpaper, Some(heimr::model::Val::List(l))) if l.len() > 1 => {
             Some("wallpaper differs between screens")
         }
@@ -2064,6 +2227,7 @@ fn check_capture_sync(
     };
     let (area, filter, to, all, mv) = (*area, filter.as_deref(), to.as_deref(), *all, *mv);
     let rows = rows_of(sys, me, area, filter)?;
+    let named_by_filter = commands::named(&rows, filter);
     let mut checked = 0;
     let mut bad: Vec<&commands::Row> = Vec::new();
     for r in &rows {
@@ -2078,9 +2242,7 @@ fn check_capture_sync(
             *exempt.entry(why.to_string()).or_default() += 1;
             continue;
         }
-        let named = filter
-            .map(|f| commands::names_entry(&r.entry, f))
-            .unwrap_or(false);
+        let named = named_by_filter(r);
         if !all && !named && matches!(r.status, Status::Apply | Status::Conflict | Status::New) {
             *exempt
                 .entry("the other direction needs the entry named".to_string())
@@ -2123,14 +2285,12 @@ fn check_apply_sync(
     all: bool,
 ) -> Result<usize, Violation> {
     let rows = rows_of(sys, me, area, filter)?;
+    let named = commands::named(&rows, filter);
     let relevant: Vec<&commands::Row> = rows
         .iter()
         .filter(|r| r.status != Status::Unmanaged)
         .filter(|r| {
-            all || filter
-                .map(|f| commands::names_entry(&r.entry, f))
-                .unwrap_or(false)
-                || !matches!(r.status, Status::Capture | Status::Conflict | Status::New)
+            all || named(r) || !matches!(r.status, Status::Capture | Status::Conflict | Status::New)
         })
         .collect();
     let bad: Vec<&commands::Row> = relevant
@@ -2147,6 +2307,41 @@ fn check_apply_sync(
             describe_rows(&bad),
         ))
     }
+}
+
+fn rows_with(sys: &FakeSystem, me: &str, config: &str) -> Result<Vec<commands::Row>, Violation> {
+    let now = text_of(sys);
+    let path = Path::new("/repo/heimr.toml");
+    sys.add_file(path, config.as_bytes());
+    let rows = rows_of(sys, me, None, None);
+    sys.add_file(path, now.as_bytes());
+    rows
+}
+
+type MacValues = BTreeMap<String, String>;
+
+fn mac_values(sys: &FakeSystem, me: &str, config: &str) -> Result<MacValues, Violation> {
+    let rows = rows_with(sys, me, config)?;
+    let value = |r: &commands::Row| (r.entry.key(), r.entry.mac_canon());
+    Ok(rows.iter().map(value).collect())
+}
+
+fn check_undo(sys: &FakeSystem, me: &str, had: &[(String, MacValues)]) -> Result<usize, Violation> {
+    let mut back = 0;
+    for (config, had) in had {
+        let rows = rows_with(sys, me, config)?;
+        let changed = |r: &&commands::Row| had.get(&r.entry.key()) != Some(&r.entry.mac_canon());
+        let taken: Vec<&commands::Row> = rows.iter().filter(changed).collect();
+        back += taken.len();
+        let lost: Vec<&commands::Row> = taken
+            .into_iter()
+            .filter(|r| r.status == Status::Apply)
+            .collect();
+        if !lost.is_empty() {
+            return Err(v("u:applied-again", describe_rows(&lost)));
+        }
+    }
+    Ok(back)
 }
 
 fn layer_tables(doc: &DocumentMut) -> Vec<(String, &dyn TableLike)> {
@@ -2193,7 +2388,7 @@ fn check_lists(text: &str) -> Result<(), Violation> {
             ),
             ("dock", vec!["left", "right"]),
             ("menubar", vec!["hide_extras", "show_extras"]),
-            ("files", vec!["early"]),
+            ("files", vec!["early", "secrets"]),
         ] {
             if let Some(sub) = tomlutil::nested_ref(t, &[path]) {
                 for k in keys {
@@ -2419,7 +2614,7 @@ fn check_headers(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
             }
         }
     }
-    if let Ok(c) = Config::parse(text) {
+    if let Ok(c) = cfgp(text) {
         for m in c.machine_names() {
             if !known.contains(m.as_str()) {
                 bad.push(format!("parsed config has unknown machine {m}"));
@@ -2493,6 +2688,7 @@ enum Op {
         mode: Option<String>,
         to: Option<String>,
     },
+    Undo,
     Drift(u64),
 }
 
@@ -2508,6 +2704,7 @@ impl Op {
             Op::DockAdd { .. } => "dock add",
             Op::DockRemove { .. } => "dock remove",
             Op::FilesAdd { .. } => "files add",
+            Op::Undo => "undo",
             Op::Drift(_) => "drift",
         }
     }
@@ -2678,6 +2875,10 @@ fn gen_ops(rng: &mut Rng, cfg: &ConfigSpec, me: &str) -> Vec<Op> {
             let to = edit_target(rng, cfg, me);
             if !cfg.app_name.is_empty() && rng.chance(20) {
                 let key = rng.pick(&KEYS[..3]).to_string();
+                let key = match cfg.app_keys.first() {
+                    Some(own) if !cfg.app_keys.contains(&key) => own.clone(),
+                    _ => key,
+                };
                 let text = gen_value(rng, &key).text();
                 Op::Set {
                     domain: cfg.app_name.clone(),
@@ -3063,12 +3264,20 @@ fn apply_refusal(err: &str) -> Option<String> {
 }
 
 fn edit_refusal(err: &str) -> Option<String> {
-    const EXPECTED: [&str; 12] = [
+    const EXPECTED: [&str; 20] = [
+        "heimr.toml holds a ",
+        "so heimr apply would delete the key and write it again in turn",
+        "holds a data value",
+        "holds a date value",
+        "binary data is written as Base64",
+        "write it in UTC",
         "is not a boolean",
         "is not an integer",
         "is not a number",
         "is not in the Dock list",
         "is not in this Mac's Dock list",
+        "has no Dock list on ",
+        "side of the Dock on ",
         "is not on the",
         "does not exist",
         "is not a preference domain",
@@ -3233,10 +3442,13 @@ fn run_op(
         } => edit(
             heimr::edit::unset(
                 &ctx,
-                domain,
-                key,
-                *host,
-                if *app { Some(domain.as_str()) } else { None },
+                &mut state,
+                heimr::edit::Unsetting {
+                    domain,
+                    key,
+                    host: *host,
+                    app: if *app { Some(domain.as_str()) } else { None },
+                },
             ),
             format!("{op:?}"),
         ),
@@ -3279,6 +3491,16 @@ fn run_op(
             ),
             format!("{op:?}"),
         ),
+        Op::Undo => match commands::undo(
+            &ctx,
+            &mut state,
+            None,
+            None,
+            UndoOptions::default().yes(true),
+        ) {
+            Ok(_) => Ok(OpResult::Ran),
+            Err(e) => Err(v("op:undo-error", format!("{e:#}"))),
+        },
         Op::Drift(_) => Ok(OpResult::Ran),
     }
 }
@@ -3293,6 +3515,7 @@ fn target_layer(to: Option<&str>, me: &str) -> Option<Layer> {
 
 fn in_chain(layer: &Layer, cfg: &ConfigSpec, me: &str) -> bool {
     match layer {
+        Layer::Base => false,
         Layer::Shared => true,
         Layer::Profile(p) => chain_profiles(cfg, me).contains(p),
         Layer::Machine(m) => m == me,
@@ -3318,6 +3541,7 @@ fn layers_above(cfg: &ConfigSpec, me: &str, layer: &Layer) -> Vec<Layer> {
 
 fn raw_layer<'a>(c: &'a Config, layer: &Layer) -> Option<&'a RawLayer> {
     match layer {
+        Layer::Base => c.base.as_ref().map(|b| &b.layer),
         Layer::Shared => Some(&c.root.shared),
         Layer::Profile(p) => c.root.profile.get(p).map(|r| &r.layer),
         Layer::Machine(m) => c.root.machine.get(m).map(|r| &r.layer),
@@ -3370,7 +3594,7 @@ fn check_third_value(
     let Some(target) = target_layer(Some(to.as_str()), me) else {
         return Ok(());
     };
-    let (Ok(b), Ok(a)) = (Config::parse(&before.text), Config::parse(&after.text)) else {
+    let (Ok(b), Ok(a)) = (cfgp(&before.text), cfgp(&after.text)) else {
         return Ok(());
     };
     let Some(t) = raw_layer(&a, &target) else {
@@ -3379,6 +3603,7 @@ fn check_third_value(
     let mut bad = Vec::new();
     for (m, raw) in &a.root.machine {
         let uses = match &target {
+            Layer::Base => false,
             Layer::Shared => true,
             Layer::Profile(p) => raw.profiles.contains(p),
             Layer::Machine(x) => x == m,
@@ -3505,7 +3730,7 @@ fn check_others(
     if !changed.is_empty() {
         let mut cause = String::new();
         if let Some(Layer::Profile(p)) = &target {
-            if let (Ok(a), Ok(b)) = (Config::parse(&before.text), Config::parse(&after.text)) {
+            if let (Ok(a), Ok(b)) = (cfgp(&before.text), cfgp(&after.text)) {
                 let files_changed = |q: &str| {
                     let prefix = format!("files/profiles/{q}/");
                     before
@@ -3558,7 +3783,12 @@ fn first_contact_only(sys: &FakeSystem, me: &str, op: &Op) -> Result<bool, Viola
     else {
         return Ok(false);
     };
-    let rows = rows_of(sys, me, *area, filter.as_deref())?;
+    let mut rows = rows_of(sys, me, *area, filter.as_deref())?;
+    if filter.is_some() {
+        let (ctx, _) = load(sys, me).map_err(|e| v("rows:load", e))?;
+        let more = commands::undeclared(&ctx, &rows, *area, filter.as_deref());
+        rows.extend(more);
+    }
     let mut sel = commands::selection(&rows, Side::Mac, *all, filter.as_deref());
     if area.is_some() {
         sel.extend(rows.iter().filter(|r| r.status == Status::Unmanaged));
@@ -3715,7 +3945,7 @@ fn raw_mentions_reset(l: &RawLayer, domain: &str, key: &str) -> bool {
 }
 
 fn changed_layers(before: &str, after: &str) -> Vec<String> {
-    let (Ok(a), Ok(b)) = (Config::parse(before), Config::parse(after)) else {
+    let (Ok(a), Ok(b)) = (cfgp(before), cfgp(after)) else {
         return vec![];
     };
     let mut labels: Vec<Layer> = vec![Layer::Shared];
@@ -3729,7 +3959,7 @@ fn changed_layers(before: &str, after: &str) -> Vec<String> {
 }
 
 fn check_set(
-    before_mac: Option<Value>,
+    typed_like: Option<Value>,
     before_text: &str,
     after_text: &str,
     step: &Step,
@@ -3752,11 +3982,11 @@ fn check_set(
             return Ok(());
         }
     }
-    let Ok(parsed) = heimr::edit::parse_value(text, None, before_mac.as_ref()) else {
+    let Ok(parsed) = heimr::edit::parse_value(text, None, typed_like.as_ref()) else {
         return Ok(());
     };
     let want = heimr::plistutil::canon(&TVal::from_plist_home(parsed));
-    let c = Config::parse(after_text).map_err(|e| v("l:set", format!("{e:#}")))?;
+    let c = cfgp(after_text).map_err(|e| v("l:set", format!("{e:#}")))?;
     let d = c
         .desired_for(me)
         .map_err(|e| v("l:set", format!("{e:#}")))?;
@@ -3844,7 +4074,7 @@ fn first_listed_owner(
     me: &str,
     pref: Pref,
 ) -> Option<(Layer, Vec<Layer>)> {
-    let c = Config::parse(text).ok()?;
+    let c = cfgp(text).ok()?;
     let mut order = vec![Layer::Machine(me.to_string())];
     order.extend(chain_profiles(cfg, me).into_iter().map(Layer::Profile));
     order.push(Layer::Shared);
@@ -3864,6 +4094,15 @@ fn first_listed_owner(
     Some((picked, above))
 }
 
+fn chain_profiles_of(c: &Config, me: &str) -> Vec<Layer> {
+    let mut v = vec![Layer::Shared];
+    if let Some(m) = c.root.machine.get(me) {
+        v.extend(m.profiles.iter().cloned().map(Layer::Profile));
+    }
+    v.push(Layer::Machine(me.to_string()));
+    v
+}
+
 fn check_unset(after_text: &str, me: &str, op: &Op) -> Result<(), Violation> {
     let Op::Unset {
         domain,
@@ -3874,7 +4113,7 @@ fn check_unset(after_text: &str, me: &str, op: &Op) -> Result<(), Violation> {
     else {
         return Ok(());
     };
-    let c = Config::parse(after_text).map_err(|e| v("l:unset", format!("{e:#}")))?;
+    let c = cfgp(after_text).map_err(|e| v("l:unset", format!("{e:#}")))?;
     let d = c
         .desired_for(me)
         .map_err(|e| v("l:unset", format!("{e:#}")))?;
@@ -3893,6 +4132,37 @@ fn check_unset(after_text: &str, me: &str, op: &Op) -> Result<(), Violation> {
             .get(domain.as_str())
             .map(|r| r.contains(key))
             .unwrap_or(false);
+    let from_base = c.base.as_ref().is_some_and(|b| {
+        raw_has_value(
+            &b.layer,
+            Pref {
+                domain,
+                key,
+                host: *host,
+                app: *app,
+            },
+        ) || raw_mentions_reset(&b.layer, domain, key)
+    });
+    let only = |text: &str| -> bool {
+        let c2 = cfgp(text).unwrap();
+        chain_profiles_of(&c2, me)
+            .iter()
+            .filter_map(|l| raw_layer(&c2, l))
+            .any(|l| {
+                raw_has_value(
+                    l,
+                    Pref {
+                        domain,
+                        key,
+                        host: *host,
+                        app: *app,
+                    },
+                ) || (!*host && !*app && raw_mentions_reset(l, domain, key))
+            })
+    };
+    if from_base && !only(after_text) {
+        return Ok(());
+    }
     if value.is_some() || reset {
         return Err(v(
             "l:unset",
@@ -3920,7 +4190,7 @@ fn check_reset(
             return Ok(());
         }
     }
-    let c = Config::parse(after_text).map_err(|e| v("l:reset", format!("{e:#}")))?;
+    let c = cfgp(after_text).map_err(|e| v("l:reset", format!("{e:#}")))?;
     let d = c
         .desired_for(me)
         .map_err(|e| v("l:reset", format!("{e:#}")))?;
@@ -4010,7 +4280,7 @@ fn check_reset(
 }
 
 fn dock_view(text: &str, layer: &Layer, side: &str) -> Vec<String> {
-    let Ok(c) = Config::parse(text) else {
+    let Ok(c) = cfgp(text) else {
         return vec![];
     };
     let side_of = |l: &RawLayer| -> Option<Vec<String>> {
@@ -4023,13 +4293,17 @@ fn dock_view(text: &str, layer: &Layer, side: &str) -> Vec<String> {
         })
     };
     let got = match layer {
-        Layer::Shared => side_of(&c.root.shared),
+        Layer::Base => None,
+        Layer::Shared => {
+            side_of(&c.root.shared).or_else(|| c.base.as_ref().and_then(|b| side_of(&b.layer)))
+        }
         Layer::Profile(p) => c
             .root
             .profile
             .get(p)
             .and_then(|p| side_of(&p.layer))
-            .or_else(|| side_of(&c.root.shared)),
+            .or_else(|| side_of(&c.root.shared))
+            .or_else(|| c.base.as_ref().and_then(|b| side_of(&b.layer))),
         Layer::Machine(m) => c.desired_for(m).ok().and_then(|d| d.dock).and_then(|d| {
             if side == "left" {
                 d.left
@@ -4155,7 +4429,7 @@ fn check_dock_edit(
 }
 
 fn default_dock_layer(text: &str, me: &str, op: &Op) -> Layer {
-    let (Ok(doc), Ok(c)) = (text.parse::<DocumentMut>(), Config::parse(text)) else {
+    let (Ok(doc), Ok(c)) = (text.parse::<DocumentMut>(), cfgp(text)) else {
         return Layer::Shared;
     };
     let side = match op {
@@ -4194,6 +4468,7 @@ fn default_dock_layer(text: &str, me: &str, op: &Op) -> Layer {
 
 fn layer_dir_rel(layer: &Layer) -> String {
     match layer {
+        Layer::Base => unreachable!(),
         Layer::Shared => "files/home".into(),
         Layer::Profile(p) => format!("files/profiles/{p}"),
         Layer::Machine(m) => format!("files/machines/{m}"),
@@ -4226,7 +4501,7 @@ fn check_files_add(
         ));
     }
     if let Some(m) = mode {
-        let c = Config::parse(after_text).map_err(|e| v("l:files", format!("{e:#}")))?;
+        let c = cfgp(after_text).map_err(|e| v("l:files", format!("{e:#}")))?;
         let got = raw_layer(&c, &layer)
             .and_then(|l| l.files.as_ref())
             .and_then(|f| f.mode.get(rel))
@@ -4413,12 +4688,42 @@ struct Case {
     ops: Vec<Op>,
 }
 
-fn gen_case(seed: u64) -> Case {
+fn doubles_a_key(cfg: &ConfigSpec, op: &Op) -> bool {
+    let Op::Set {
+        domain, key, app, ..
+    } = op
+    else {
+        return false;
+    };
+    let by_app = cfg.app_keys.contains(key);
+    match app {
+        true => !by_app,
+        false => *domain == cfg.app_domain && !cfg.app_name.is_empty() && by_app,
+    }
+}
+
+fn with_undos(ops: Vec<Op>, seed: u64) -> Vec<Op> {
+    let mut rng = Rng::new(!seed);
+    let mut applied = false;
+    let mut out = Vec::new();
+    for op in ops {
+        applied |= matches!(op, Op::Apply { .. });
+        out.push(op);
+        if applied && rng.chance(20) {
+            out.push(Op::Undo);
+        }
+    }
+    out
+}
+
+fn gen_case(seed: u64, with_base: bool) -> Case {
     let mut rng = Rng::new(seed);
-    let cfg = gen_config(&mut rng);
+    let cfg = gen_config(&mut rng, with_base);
     let me = rng.pick(&cfg.machines).0.clone();
     let mac = gen_mac(&mut rng, &cfg, &me);
-    let ops = gen_ops(&mut rng, &cfg, &me);
+    let mut ops = gen_ops(&mut rng, &cfg, &me);
+    ops.retain(|op| !doubles_a_key(&cfg, op));
+    let ops = with_undos(ops, seed);
     Case {
         seed,
         cfg,
@@ -4474,7 +4779,7 @@ enum Outcome {
     Fail(Violation, usize, String, String),
 }
 
-fn mac_value_for(sys: &FakeSystem, text: &str, me: &str, op: &Op) -> Option<Value> {
+fn typing_value(sys: &FakeSystem, text: &str, me: &str, op: &Op) -> Option<Value> {
     let Op::Set {
         domain,
         key,
@@ -4485,21 +4790,23 @@ fn mac_value_for(sys: &FakeSystem, text: &str, me: &str, op: &Op) -> Option<Valu
     else {
         return None;
     };
+    let desired = cfgp(text).ok()?.desired_for(me).ok()?;
     let read_dom = if *app {
-        Config::parse(text)
-            .ok()?
-            .desired_for(me)
-            .ok()?
-            .apps
-            .get(domain)?
-            .domain
-            .clone()
+        desired.apps.get(domain)?.domain.clone()
     } else {
         domain.clone()
     };
+    let pref = Pref {
+        domain,
+        key,
+        host: *host,
+        app: *app,
+    };
+    let in_repo = || heimr::plistutil::toml_to_plist(&value_in(&desired, pref)?);
     heimr::areas::defaults::read_domain(sys, &read_dom, *host)
         .get(key)
         .cloned()
+        .or_else(in_repo)
 }
 
 fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -> Outcome {
@@ -4510,6 +4817,7 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
     install_mac(&sys, &case.cfg, &text0, &mac);
     for check in [
         check_parse(&text0, &case.cfg),
+        check_precedence(&text0, &case.cfg),
         check_unknown(&text0),
         check_problems(&sys, &case.me),
     ] {
@@ -4517,13 +4825,14 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
             return Outcome::Filtered(format!("{}: {}", e.class, e.detail));
         }
     }
+    let base0 = sys.file_text(Path::new("/repo/base.toml"));
     let mut markers = markers_in(&text0, &cm);
     let mut orphans: BTreeSet<String> = BTreeSet::new();
     for (i, op) in case.ops.iter().enumerate() {
         tally.add("steps", 1);
         tally.add(&format!("op {}", op.kind()), 1);
         let before = snapshot(&sys, &case.cfg, &case.me);
-        let before_mac = mac_value_for(&sys, &before.text, &case.me, op);
+        let typed_like = typing_value(&sys, &before.text, &case.me, op);
         let candidates = match move_candidates(&sys, &case.me, op) {
             Ok(c) => c,
             Err(e) => return Outcome::Fail(e, i, before.text.clone(), before.text.clone()),
@@ -4536,6 +4845,15 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
             Ok(k) => k,
             Err(e) => return Outcome::Fail(e, i, before.text.clone(), before.text.clone()),
         };
+        let mut had = Vec::new();
+        if *op == Op::Undo {
+            for config in [&before.text, &text0] {
+                match mac_values(&sys, &case.me, config) {
+                    Ok(values) => had.push((config.clone(), values)),
+                    Err(e) => return Outcome::Fail(e, i, before.text.clone(), before.text.clone()),
+                }
+            }
+        }
         let calls0 = sys.calls().len();
         let result = run_op(&sys, &mut mac, &case.cfg, &case.me, op);
         let calls: Vec<String> = sys.calls()[calls0..].to_vec();
@@ -4593,7 +4911,11 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
         let after = snapshot(&sys, &case.cfg, &case.me);
         let mut allowed = 0;
         let checks: Result<(), Violation> = (|| {
+            if sys.file_text(Path::new("/repo/base.toml")) != base0 {
+                return Err(v("z:base", format!("{op:?} changed base.toml")));
+            }
             check_parse(&after_text, &case.cfg)?;
+            check_precedence(&after_text, &case.cfg)?;
             check_slices(&after_text, &case.cfg)?;
             check_problems(&sys, &case.me)?;
             check_unknown(&after_text)?;
@@ -4687,7 +5009,7 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
                         me: &case.me,
                         op,
                     };
-                    check_set(before_mac.clone(), &before.text, &after_text, &step)?;
+                    check_set(typed_like.clone(), &before.text, &after_text, &step)?;
                 }
                 Op::Unset { .. } => {
                     check_others(&before, &after, op, &case.cfg, &case.me)?;
@@ -4709,6 +5031,10 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
                         op,
                     };
                     check_files_add(&sys, &before.repo, &after_text, &step)?;
+                }
+                Op::Undo => {
+                    let n = check_undo(&sys, &case.me, &had)?;
+                    tally.add("rows taken back", n);
                 }
                 Op::BadProfile(_) | Op::Drift(_) => {}
             }
@@ -5104,6 +5430,7 @@ fn variants(case: &Case, step: usize) -> Vec<Case> {
         let mut c = case.clone();
         c.cfg.app_name.clear();
         for l in std::iter::once(&mut c.cfg.shared)
+            .chain(c.cfg.base.iter_mut())
             .chain(c.cfg.profile_layers.values_mut())
             .chain(c.cfg.machine_layers.values_mut())
         {
@@ -5112,6 +5439,17 @@ fn variants(case: &Case, step: usize) -> Vec<Case> {
             l.app_process = None;
         }
         out.push(c);
+    }
+    if let Some(b) = &case.cfg.base {
+        let mut c = case.clone();
+        c.cfg.base = None;
+        out.push(c);
+        for f in layer_mutators(b) {
+            let mut c = case.clone();
+            f(c.cfg.base.as_mut().unwrap());
+            c.cfg.base.as_mut().unwrap().files_mode.clear();
+            out.push(c);
+        }
     }
     for f in layer_mutators(&case.cfg.shared) {
         let mut c = case.clone();
@@ -5259,6 +5597,12 @@ fn describe_case(case: &Case, outcome: &Outcome) -> String {
     let mut s = String::new();
     writeln!(s, "seed {} machine {}", case.seed, case.me).unwrap();
     writeln!(s, "--- heimr.toml ---\n{text}--- end ---").unwrap();
+    writeln!(
+        s,
+        "--- base.toml ---\n{}--- end ---",
+        use_base(&case.cfg).unwrap_or_default()
+    )
+    .unwrap();
     let used: BTreeSet<String> = all_layers(&case.cfg)
         .iter()
         .filter_map(|l| l.terminal.as_ref().map(|(r, _)| r.clone()))
@@ -5415,6 +5759,15 @@ const DEFAULT_CASES: u64 = if cfg!(debug_assertions) { 120 } else { 500 };
 
 #[test]
 fn layering_and_capture_hold_under_random_sequences() {
+    hold_under_random_sequences(false);
+}
+
+#[test]
+fn layering_and_capture_hold_with_a_base() {
+    hold_under_random_sequences(true);
+}
+
+fn hold_under_random_sequences(with_base: bool) {
     let started = std::time::Instant::now();
     let single = env_u64("FUZZ_SEED");
     let (base, count) = match single {
@@ -5446,7 +5799,7 @@ fn layering_and_capture_hold_under_random_sequences() {
                         break;
                     }
                     let seed = base + i;
-                    let case = gen_case(seed);
+                    let case = gen_case(seed, with_base);
                     let halt = |e: &Violation| match &wanted {
                         Some(c) => e.class.starts_with(c.as_str()),
                         None => strict || known_of(e).is_none(),
@@ -5493,7 +5846,7 @@ fn layering_and_capture_hold_under_random_sequences() {
     );
     eprintln!("{summary}");
     if single.is_some() && failures.is_empty() {
-        let case = gen_case(base);
+        let case = gen_case(base, with_base);
         eprintln!("{}", describe_case(&case, &Outcome::Ok));
     }
     let mut messages = Vec::new();
@@ -5515,8 +5868,9 @@ fn layering_and_capture_hold_under_random_sequences() {
             "=== {class}: reduced reproducer of seed {seed} after {runs} runs (reproduces: {confirmed}) ===\n{}",
             describe_case(&reduced, &outcome)
         );
+        let of = if with_base { "with-base-" } else { "" };
         let saved =
-            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fuzz_layers-seed{seed}.txt"));
+            Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("fuzz_layers-{of}seed{seed}.txt"));
         let text = format!("{}\n{}", e.detail, describe_case(&reduced, &outcome));
         let at = match std::fs::write(&saved, text) {
             Ok(()) => format!(", reproducer in {}", saved.display()),
@@ -5535,6 +5889,17 @@ fn layering_and_capture_hold_under_random_sequences() {
         tally.n.get("cases ok").copied().unwrap_or(0) > 0,
         "no case ran"
     );
+}
+
+#[test]
+fn sequences_that_misled_the_model_hold() {
+    for seed in [6002, 9082, 9527] {
+        let mut tally = Tally::default();
+        let outcome = run_case(&gen_case(seed, false), &mut tally, &|_| true);
+        if let Outcome::Fail(e, step, ..) = outcome {
+            panic!("seed {seed}, step {}: {} {}", step + 1, e.class, e.detail);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

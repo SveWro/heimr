@@ -39,17 +39,32 @@ fn tokens(text: &str) -> impl Iterator<Item = &str> {
     text.split(',').map(str::trim).filter(|t| !t.is_empty())
 }
 
+pub fn with_profiles(machines: Option<&str>, profiles: &[String]) -> Option<String> {
+    let named = profiles
+        .iter()
+        .map(|p| format!("@{}", p.trim().trim_start_matches('@')));
+    let all: Vec<String> = machines
+        .map(String::from)
+        .into_iter()
+        .chain(named)
+        .collect();
+    (!all.is_empty()).then(|| all.join(","))
+}
+
 fn members(cfg: &Config, profile: &str) -> Vec<String> {
     cfg.root
         .machine
         .iter()
-        .filter(|(_, raw)| raw.profiles.iter().any(|p| p == profile))
+        .filter(|(_, raw)| !raw.control && raw.profiles.iter().any(|p| p == profile))
         .map(|(m, _)| m.clone())
         .collect()
 }
 
 fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String> {
     if let Some(profile) = token.strip_prefix('@') {
+        if profile.is_empty() {
+            return Err("a profile is given without its name".into());
+        }
         if !cfg.root.profile.contains_key(profile) {
             let known: Vec<String> = cfg.root.profile.keys().map(|p| format!("@{p}")).collect();
             return Err(if known.is_empty() {
@@ -69,7 +84,7 @@ fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String
     }
     if token.contains(['*', '?']) {
         let found: Vec<String> = cfg
-            .machine_names()
+            .managed_machines()
             .into_iter()
             .filter(|m| matches(token, m))
             .collect();
@@ -77,7 +92,7 @@ fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String
             return Err(format!(
                 "{} matches no machine; {CONFIG_FILE} knows {}",
                 shell_quote(token),
-                cfg.machine_names().join(", ")
+                cfg.managed_machines().join(", ")
             ));
         }
         return Ok(found);
@@ -113,7 +128,7 @@ pub fn resolve(
     }
     let picked = match machines {
         Some(text) => expand_all(cfg, text, false)?,
-        None => cfg.machine_names(),
+        None => cfg.managed_machines(),
     };
     let left_out = match except {
         Some(text) => expand_all(cfg, text, true)?,

@@ -1,4 +1,4 @@
-use crate::support::{load, ONLY_PACKAGES};
+use crate::support::{child, load, printed, ONLY_PACKAGES};
 use heimr::commands;
 use heimr::commands::UpgradeOptions;
 use heimr::doctor::{interfaces, Level};
@@ -239,6 +239,156 @@ fn a_git_rule_that_sends_the_address_elsewhere_stops_the_build() {
     assert!(sys.called("cargo install"), "{:?}", sys.calls());
 }
 
+const LOGIN_URL: &str = "https://me:s3cret@git.example.com/me/heimr.git";
+
+fn login_mac() -> FakeSystem {
+    let sys = mac_with(&format!("heimr 0.2.0 (git+{LOGIN_URL}?tag=v0.2.0#{OLD})"));
+    let tag = "refs/tags/v0.2.1";
+    trusted(&sys);
+    sys.set_output(
+        &format!("git ls-remote --tags --refs {LOGIN_URL}"),
+        0,
+        format!("{OLD}\trefs/tags/v0.2.0\n{NEW}\t{tag}\n"),
+    );
+    sys.set_output(MKTEMP, 0, format!("{CHECKED}\n"));
+    sys.set_output(&format!("git init --quiet --bare {CHECKED}"), 0, "");
+    sys.set_output(
+        &format!("git --git-dir={CHECKED} fetch --quiet --no-tags -- {LOGIN_URL} +{tag}:{tag}"),
+        0,
+        "",
+    );
+    sys.set_output(&verify("verify-tag", tag), 0, "");
+    sys.set_output(
+        &format!("git --git-dir={CHECKED} cat-file tag {tag}"),
+        0,
+        format!("object {NEW}\ntype commit\ntag v0.2.1\ntagger R <r@test> 0 +0000\n\nv0.2.1\n"),
+    );
+    sys.set_output(
+        &format!("git --git-dir={CHECKED} merge-base --is-ancestor {OLD} {tag}^{{commit}}"),
+        0,
+        "",
+    );
+    sys.set_output(
+        &format!("git ls-remote --get-url -- {LOGIN_URL}"),
+        0,
+        format!("file://{CHECKED}\n"),
+    );
+    sys.set_output(
+        &format!("cargo install --git {LOGIN_URL} --tag v0.2.1 --locked heimr"),
+        101,
+        format!("    Updating git repository `{LOGIN_URL}`\nerror: failed to load source at {LOGIN_URL}\n"),
+    );
+    sys
+}
+
+#[test]
+fn login_scenario() {
+    if !child() {
+        return;
+    }
+    let tag = "refs/tags/v0.2.1";
+    let failing = [
+        format!("git ls-remote --tags --refs {LOGIN_URL}"),
+        format!("git --git-dir={CHECKED} fetch --quiet --no-tags -- {LOGIN_URL} +{tag}:{tag}"),
+        verify("verify-tag", tag),
+        format!("git --git-dir={CHECKED} cat-file tag {tag}"),
+        format!("git --git-dir={CHECKED} merge-base --is-ancestor {OLD} {tag}^{{commit}}"),
+        format!("git ls-remote --get-url -- {LOGIN_URL}"),
+        "none".to_string(),
+    ];
+    for command in failing {
+        let sys = login_mac();
+        if command.contains("--get-url") {
+            sys.set_output(&command, 0, format!("{LOGIN_URL}\n"));
+        } else {
+            sys.set_output_full(
+                &command,
+                128,
+                "",
+                &format!("fatal: cannot read {LOGIN_URL}"),
+            );
+        }
+        println!("failing");
+        upgrade(&sys);
+        let logs = Path::new("/Users/test/Library/Logs/heimr");
+        for log in heimr::system::System::list_dir(&sys, logs).unwrap_or_default() {
+            println!("{}", sys.file_text(&log).unwrap());
+        }
+    }
+    let gone = login_mac();
+    let tags = format!("{OLD}\trefs/tags/v0.2.0\n{NEW}\t{tag}\n").into_bytes();
+    gone.set_outputs_in_order(
+        &format!("git ls-remote --tags --refs {LOGIN_URL}"),
+        &[(0, tags), (0, Vec::new())],
+    );
+    upgrade(&gone);
+    let other = mac_with("heimr 0.2.0 (registry+https://me:s3cret@crates.example.com/index)");
+    let (ctx, mut state) = load(&other);
+    let _ = commands::upgrade(
+        &ctx,
+        &mut state,
+        Some("heimr"),
+        UpgradeOptions::default().yes(true),
+    );
+    let crates = mac_with(&format!("tool 0.2.0 (git+{LOGIN_URL}#{OLD})"));
+    let (ctx, mut state) = load(&crates);
+    let all = commands::StatusOptions::default().show_all(true);
+    let _ = commands::status(&ctx, &mut state, Some("packages"), None, all);
+    let _ = commands::capture(&ctx, &mut state, Some("packages"), None, true);
+    let tapped = mac_with("tool 0.2.0 (registry+https://github.com/rust-lang/crates.io-index)");
+    let listed = format!("{{ name = \"me/tools\", url = \"{LOGIN_URL}\" }}");
+    tapped.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n\n[packages]\ntaps = [{listed}] # heimr: not a secret\n")
+            .as_bytes(),
+    );
+    tapped.set_output("brew tap", 0, "");
+    let place = "/opt/homebrew/Library/Taps/me/homebrew-mac";
+    tapped.set_output("brew --repository", 0, "/opt/homebrew\n");
+    tapped.add_dir(Path::new(place));
+    tapped.set_output(
+        &format!("git -C {place} remote get-url origin"),
+        0,
+        format!("{LOGIN_URL}\n"),
+    );
+    tapped.set_output(
+        &format!("git -C {place} remote set-url origin /repo"),
+        1,
+        "",
+    );
+    let (ctx, mut state) = load(&tapped);
+    let _ = commands::apply(
+        &ctx,
+        &mut state,
+        Some("packages"),
+        None,
+        commands::ApplyOptions::default().all(true).yes(true),
+    );
+}
+
+#[test]
+fn an_address_with_a_login_is_never_printed_in_full() {
+    let out = printed!("login_scenario");
+    for said in [
+        "https://***@git.example.com/me/heimr.git did not answer",
+        "from https://***@git.example.com/me/heimr.git failed",
+        "of https://***@git.example.com/me/heimr.git is not signed",
+        "of https://***@git.example.com/me/heimr.git carries the signed tag",
+        "of https://***@git.example.com/me/heimr.git does not build on",
+        "sends https://***@git.example.com/me/heimr.git to https://***@git.example.com",
+        "failed to load source at https://***@git.example.com/me/heimr.git",
+        "$ cargo install --git https://***@git.example.com/me/heimr.git",
+        "the releases of https://***@git.example.com/me/heimr.git changed",
+        "heimr was installed from registry+https://***@crates.example.com/index",
+        "the tap me/mac still takes its casks from https://***@git.example.com/me/heimr.git",
+        "add to Homebrew from https://***@git.example.com/me/heimr.git",
+        "installed from https://***@git.example.com/me/heimr.git; heimr reproduces only",
+    ] {
+        assert!(out.contains(said), "{said}\n{out}");
+    }
+    assert!(!out.contains("s3cret"), "{out}");
+}
+
 #[test]
 fn a_branch_that_no_longer_holds_the_installed_commit_is_not_built() {
     let head = format!("git ls-remote {URL} refs/heads/main");
@@ -361,6 +511,76 @@ fn release_trust_keeps_only_public_keys_and_replaces_the_list() {
 }
 
 #[test]
+fn replaced_release_keys_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = mac_with(&format!("heimr 0.2.0 (git+{URL}?tag=v0.2.0#{OLD})"));
+    let (ctx, _) = load(&sys);
+    let both = [RELEASE_KEY.to_string(), OTHER_KEY.to_string()];
+    for given in [&both[..1], &both[1..], &both[..], &both[1..]] {
+        heimr::release::trust(&ctx, given).unwrap();
+        println!("====");
+    }
+}
+
+#[test]
+fn release_trust_names_the_keys_it_no_longer_takes() {
+    let out = printed!("replaced_release_keys_scenario");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let parts: Vec<&str> = flat.split("====").collect();
+    let gone = "no longer trusted: release@test";
+    for (part, named) in parts.iter().zip([false, true, false, true]) {
+        assert_eq!(part.contains(gone), named, "{out}");
+        assert_eq!(part.contains("no longer trusted"), named, "{out}");
+    }
+}
+
+#[test]
+fn a_commented_out_release_key_is_not_trusted() {
+    let sys = release_mac();
+    trusted(&sys);
+    let file = Path::new("/release-signers");
+    let text = sys.file_text(file).unwrap();
+    for mark in ["#", "# ", "  #"] {
+        let off = text.replace("release0 ", &format!("{mark}release0 "));
+        assert_ne!(off, text);
+        sys.add_file(file, off.as_bytes());
+        let (ctx, _) = load(&sys);
+        assert!(heimr::release::signers(&ctx).is_empty(), "{mark:?}");
+    }
+}
+
+#[test]
+fn doctor_names_a_repository_address_that_works_for_a_heimr_built_from_a_folder() {
+    let sys = mac_with("heimr 0.2.0 (path+file:///Users/test/source)");
+    let origin = "git -C /Users/test/source remote get-url origin";
+    sys.set_output(origin, 0, "git@git.example.com:me/heimr.git\n");
+    let commands = || {
+        let (ctx, _) = load(&sys);
+        let found = interfaces(&ctx)
+            .into_iter()
+            .find(|x| x.text.contains("heimr is built from"))
+            .expect("the folder is named");
+        format!("{:?}", found.commands)
+    };
+    assert!(!commands().contains("--git"), "{}", commands());
+    sys.add_file(Path::new("/Users/test/source/.git/HEAD"), b"");
+    let shown = commands();
+    assert!(
+        shown.contains("--git ssh://git@git.example.com/me/heimr.git --locked"),
+        "{shown}"
+    );
+    sys.set_output(
+        origin,
+        0,
+        "https://me:s3cret@git.example.com/me/heimr.git\n",
+    );
+    let shown = commands();
+    assert!(!shown.contains("s3cret"), "{shown}");
+}
+
+#[test]
 fn doctor_names_the_missing_release_key_for_an_install_from_git() {
     let sys = release_mac();
     let (ctx, _) = load(&sys);
@@ -404,6 +624,7 @@ fn remote_upgrade(sys: &FakeSystem) -> heimr::agent::Answer {
     let now = heimr::agent::now();
     let request = heimr::remote::Incoming::Accepted {
         req: heimr::remote::Request {
+            runs: Default::default(),
             heimr: 1,
             machines: vec!["TestMac".into()],
             command: "upgrade".into(),
@@ -424,8 +645,9 @@ fn remote_upgrade(sys: &FakeSystem) -> heimr::agent::Answer {
         policy: &policy,
         trusted: true,
         signed: true,
-        uncommitted: &[],
+        unfinished: None,
         may_apply: true,
+        rows: None,
     };
     let grant = heimr::remote::Grant {
         mode: "manage".into(),
@@ -602,4 +824,100 @@ fn a_newer_tag_that_fails_the_check_leaves_the_newest_signed_release() {
         "{:?}",
         sys.calls()
     );
+}
+
+#[test]
+fn a_remote_upgrade_brings_npm_packages_along_without_root() {
+    let sys = FakeSystem::new("TestMac");
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[packages]\nnpm = [\"typescript\"]\n").as_bytes(),
+    );
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[]}"#,
+    );
+    sys.set_output("brew --version", 0, "Homebrew 7.0.7\n");
+    sys.set_output("brew update --quiet", 0, "");
+    let list = "npm ls -g --json --depth=0";
+    let at = |version: &str| {
+        format!("{{\"dependencies\":{{\"typescript\":{{\"version\":\"{version}\"}}}}}}")
+    };
+    sys.set_output(list, 0, at("5.8.2"));
+    sys.set_output(
+        "npm outdated -g --json --fetch-retries=0 --fetch-timeout=10000 --no-update-notifier",
+        1,
+        r#"{"typescript":{"latest":"5.9.3"}}"#,
+    );
+    for version in ["5.8.2", "5.9.3"] {
+        sys.set_output(
+            &format!("npm view typescript@{version} version --json --fetch-retries=0 --fetch-timeout=10000 --no-update-notifier"),
+            0,
+            format!("\"{version}\"\n"),
+        );
+    }
+    let put = "npm install -g --no-fund --no-audit --no-update-notifier typescript@5.9.3";
+    sys.set_output(put, 0, "");
+    sys.set_output_after(put, list, 0, at("5.9.3"));
+    let a = remote_upgrade(&sys);
+    assert_eq!(a.applied, ["npm typescript 5.9.3"], "{a:?}");
+    assert!(a.left.is_empty(), "{a:?}");
+    let mut root = sys.calls();
+    root.retain(|c| c.contains("sudo") && c != "/usr/bin/sudo -k");
+    assert!(root.is_empty(), "{root:?}");
+}
+
+#[test]
+fn homebrew_heimr_stays_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = FakeSystem::new("TestMac");
+    let config = "[manage]\npackages = false\n";
+    sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+    let a = remote_upgrade(&sys);
+    println!("\nanswer {} {:?} {:?}", a.outcome, a.applied, a.lines);
+}
+
+#[test]
+fn a_remote_upgrade_says_that_homebrew_keeps_heimr_when_packages_are_off() {
+    let dir = std::env::temp_dir().join(format!("heimr-cellar-{}", std::process::id()));
+    let exe = dir.join("Cellar/heimr/1.0/bin/heimr");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    let out = crate::support::rerun_from(&exe, module_path!(), "homebrew_heimr_stays_scenario");
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let line = out.lines().find(|l| l.starts_with("answer "));
+    let line = line.unwrap_or_else(|| panic!("{out}"));
+    assert!(line.starts_with("answer done [] "), "{line}");
+    let why = "heimr itself was not updated: heimr comes from Homebrew, and packages are off";
+    assert!(line.contains(why), "{line}");
+    let how = "brew update && brew upgrade heimr updates it";
+    assert!(line.contains(how), "{line}");
+}
+
+#[test]
+fn a_remote_upgrade_that_fails_is_answered_as_a_failure() {
+    let sys = FakeSystem::new("TestMac");
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[packages]\nformulae = [\"jq\"]\n").as_bytes(),
+    );
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[{"name":"jq","full_name":"jq","versions":{"stable":"1.8"},"revision":0,"outdated":true,"pinned":false,"linked_keg":"1.7","installed":[{"version":"1.7","installed_on_request":true,"runtime_dependencies":[]}]}],"casks":[]}"#,
+    );
+    sys.set_output("brew --version", 0, "Homebrew 7.0.7\n");
+    sys.set_output("brew update --quiet", 0, "");
+    let a = remote_upgrade(&sys);
+    assert!(
+        sys.calls().iter().any(|c| c.starts_with("brew upgrade")),
+        "{:?}",
+        sys.calls()
+    );
+    assert_eq!(a.outcome, "failed", "{a:?}");
+    assert!(a.applied.is_empty(), "{a:?}");
 }

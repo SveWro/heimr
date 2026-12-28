@@ -3,7 +3,7 @@ use heimr::commands;
 use heimr::commands::{ApplyOptions, CaptureOptions};
 use heimr::ctx::Ctx;
 use heimr::fake::FakeSystem;
-use heimr::model::Val;
+use heimr::model::{Status, Val};
 use heimr::state::State;
 use std::path::{Path, PathBuf};
 
@@ -393,6 +393,36 @@ fn a_listed_formula_or_cask_in_another_spelling_still_shows_its_update() {
         let row = rows.iter().find(|r| r.entry.id == id).unwrap();
         let newer = row.entry.versions.as_ref().and_then(|v| v.newer());
         assert!(newer.is_some(), "{id}: {:?}", row.entry.versions);
+    }
+}
+
+#[test]
+fn an_added_cask_is_applied_next_to_an_app_store_copy_or_a_leftover_folder() {
+    let listed = r#"[\"/Applications/OneDrive.app\"]"#;
+    let with_suite = index().replace(
+        listed,
+        r#"[\"/Applications/OneDrive.app\",\"/Applications/Suite\"]"#,
+    );
+    assert!(with_suite.contains("/Applications/Suite"), "{with_suite}");
+    for (path, first) in [
+        (
+            "/Applications/OneDrive.app/Contents/_MASReceipt",
+            "<absent>",
+        ),
+        ("/Applications/Suite/Fonts", "<absent>"),
+        ("/Applications/OneDrive.app/Contents/MacOS", "by-hand"),
+        ("/Applications/Suite/Helper.app", "by-hand"),
+    ] {
+        let sys = mac("[machine.TestMac]\n");
+        sys.add_file(Path::new(INDEX), with_suite.as_bytes());
+        sys.add_dir(Path::new(path));
+        let (ctx, mut state) = load(&sys);
+        heimr::search::add(&ctx, &mut state, "onedrive", Default::default(), "shared").unwrap();
+        assert_eq!(state.get("packages/cask/onedrive"), Some(first), "{path}");
+        let (ctx, state) = load(&sys);
+        let rows =
+            commands::collect(&ctx, &state, Some("packages"), Some("cask/onedrive")).unwrap();
+        assert_eq!(rows[0].status, Status::Apply, "{path}: {:?}", rows[0].entry);
     }
 }
 

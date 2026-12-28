@@ -1,4 +1,4 @@
-use crate::support::{child, dict, int, load, rerun, setup_as};
+use crate::support::{child, dict, int, load, printed, rerun, setup_as};
 use heimr::agent::{self, Policy};
 use heimr::commands::UpgradeOptions;
 use heimr::commands::{ApplyOptions, PlanOptions, StatusOptions};
@@ -26,7 +26,7 @@ fn fleet_in_sync_here() -> FakeSystem {
 
 fn ssh(ctx: &Ctx, machine: &str, target: &str, args: &str) -> String {
     format!(
-        "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes {target} -- {}",
+        "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes {target} -- {}",
         fleet::remote_command(ctx, machine, args)
     )
 }
@@ -628,7 +628,7 @@ fn heimr_never_restarts_the_terminal_it_runs_in() {
         assert!(!sys.called(&format!("killall {app}")), "{:?}", sys.calls());
         assert!(!sys.called(&format!("open -a {app}")), "{:?}", sys.calls());
         assert!(
-            sys.called("killall Stats") && sys.called("open -a Stats"),
+            sys.called("killall Stats") && sys.called("open /Applications/Stats.app"),
             "{:?}",
             sys.calls()
         );
@@ -689,6 +689,25 @@ fn fleet_plan_exits_1_when_a_machine_does_not_answer() {
 }
 
 #[test]
+fn fleet_plan_exits_1_although_another_mac_answers() {
+    let sys = fleet_in_sync_here();
+    let (ctx, mut state) = load(&sys);
+    sys.set_output(&ssh(&ctx, "B", "me@b", "status --json"), 0, "[]");
+    sys.set_output_full(
+        &ssh(&ctx, "C", "me@c", "status --json"),
+        255,
+        "",
+        "ssh: connect to host c port 22: Operation timed out\n",
+    );
+    for only in [None, Some("B,C")] {
+        let code = fleet::status_ssh(&ctx, &mut state, only, true, Rollout::default()).unwrap();
+        assert_eq!(code, 1, "{only:?}");
+    }
+    let code = fleet::status_ssh(&ctx, &mut state, Some("B"), true, Rollout::default()).unwrap();
+    assert_eq!(code, 0);
+}
+
+#[test]
 fn fleet_counts_over_ssh() {
     use heimr::fleet::{summarize_json, Counts};
     let c = summarize_json(
@@ -715,7 +734,7 @@ fn fleet_counts_over_ssh() {
     );
     sys.set_output(
         &format!(
-            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes me@b -- {}",
+            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes me@b -- {}",
             heimr::fleet::remote_command(&load(&sys).0, "B", "status --json")
         ),
         0,
@@ -723,7 +742,7 @@ fn fleet_counts_over_ssh() {
     );
     sys.set_output(
         &format!(
-            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes me@b -- {}",
+            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes me@b -- {}",
             heimr::fleet::remote_command(&load(&sys).0, "B", "plan --json")
         ),
         0,
@@ -736,7 +755,7 @@ fn fleet_counts_over_ssh() {
     );
     assert!(
         sys.called(&format!(
-            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes me@b -- {}",
+            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes me@b -- {}",
             heimr::fleet::remote_command(&load(&sys).0, "B", "status --json")
         )),
         "{:?}",
@@ -814,6 +833,196 @@ fn fleet_apply_does_not_call_a_mac_failed_where_entries_wait_for_a_person() {
 }
 
 #[test]
+fn quiet_fleet_scenario() {
+    if !child() {
+        return;
+    }
+    crate::support::quiet();
+    let config = format!("{FLEET}[machine.D]\n\n{ONLY_DEFAULTS}[defaults.\"dev.test\"]\na = 1\n");
+    let sys = setup_as("TestMac", &config);
+    let (ctx, _) = load(&sys);
+    sys.set_output(
+        &ssh(&ctx, "B", "me@b", "apply --yes"),
+        2,
+        "SKIP  Nothing applied; 2 entries are new or in conflict and wait for a decision.\n",
+    );
+    sys.set_output(
+        &ssh(&ctx, "C", "me@c", "apply --yes"),
+        0,
+        "Applied 1 of 1.\n",
+    );
+    sys.set_output(
+        &ssh(&ctx, "B", "me@b", "upgrade --yes"),
+        2,
+        "Nothing upgraded; 1 package needs a password.\n",
+    );
+    sys.set_output(
+        &ssh(&ctx, "C", "me@c", "upgrade --yes"),
+        0,
+        "warning: left out: docker\n\nUpgraded 1 package; heimr itself left out.\n",
+    );
+    let plain = fleet::Root::Plain;
+    let code = fleet::apply_with(&ctx, None, true, Rollout::default(), &plain).unwrap();
+    println!("exit {code}\n---");
+    let yes = UpgradeOptions::default().yes(true);
+    let code = fleet::upgrade_ssh(&ctx, None, yes, Rollout::default()).unwrap();
+    println!("exit {code}");
+}
+
+#[test]
+fn quiet_names_the_macs_where_something_was_left_out() {
+    let text = printed_ok("quiet_fleet_scenario");
+    let (apply, upgrade) = text.split_once("---").unwrap();
+    for part in [apply, upgrade] {
+        assert!(part.contains("warning: D  no SSH address"), "{text}");
+        assert!(part.contains("exit 0"), "{text}");
+        assert!(!part.contains("me@"), "{text}");
+    }
+    assert!(apply.contains("warning: B  nothing applied"), "{text}");
+    assert!(!apply.contains("C  "), "{text}");
+    assert!(upgrade.contains("warning: B  Nothing upgraded"), "{text}");
+    assert!(upgrade.contains("C  warning: left out: docker"), "{text}");
+}
+
+#[test]
+fn a_dropped_connection_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = fleet_in_sync_here();
+    let (mut ctx, _) = load(&sys);
+    ctx.terminal = true;
+    let command = fleet::terminal_command(&ctx, "B", "apply --yes");
+    let call = format!("ssh -t -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes me@b -- {command}");
+    sys.set_output(&call, 255, "");
+    let each = fleet::Root::Each;
+    let code = fleet::apply_with(&ctx, Some("B"), true, Rollout::default(), &each).unwrap();
+    println!("exit {code}");
+}
+
+#[test]
+fn a_connection_that_drops_without_a_word_is_only_unreachable() {
+    let text = printed_ok("a_dropped_connection_scenario");
+    assert!(text.contains("B  unreachable\n"), "{text}");
+    assert!(text.contains("exit 1"), "{text}");
+}
+
+#[test]
+fn a_mac_that_may_wait_for_filevault_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = fleet_in_sync_here();
+    let (ctx, mut state) = load(&sys);
+    let refused = "Permission denied (publickey,password,keyboard-interactive).\n";
+    let locked = format!("This system is locked. To unlock it, use a local\naccount name and password.\nme@b: {refused}");
+    for (machine, target, said) in [
+        ("B", "me@b", locked.as_str()),
+        ("C", "me@c", &format!("me@c: {refused}")),
+    ] {
+        for args in ["apply --yes", "status --json"] {
+            sys.set_output_full(&ssh(&ctx, machine, target, args), 255, "", said);
+        }
+    }
+    let plain = fleet::Root::Plain;
+    fleet::apply_with(&ctx, None, true, Rollout::default(), &plain).unwrap();
+    println!("---");
+    fleet::status_ssh(&ctx, &mut state, None, false, Rollout::default()).unwrap();
+}
+
+#[test]
+fn a_mac_that_may_wait_for_filevault_is_told_from_one_that_is_away() {
+    let text = printed_ok("a_mac_that_may_wait_for_filevault_scenario");
+    for part in text.split("---\n") {
+        let flat = part.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("it waits for its FileVault password; heimr fleet unlock opens it"),
+            "{part}"
+        );
+        assert!(
+            flat.contains("unreachable: me@c: Permission denied (publickey,password,keyboard-interactive).; a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it"),
+            "{part}"
+        );
+    }
+}
+
+pub(super) const TOO_MANY: &str =
+    "Received disconnect from 10.0.0.2 port 22:2: Too many authentication failures\r\nDisconnected from 10.0.0.2 port 22\r\n";
+
+pub(super) const TOO_MANY_WHY: &str = "unreachable: it ends the login after too many SSH keys from this Mac; IdentityFile and IdentitiesOnly for me@c in ~/.ssh/config name the one key to offer; a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it";
+
+#[test]
+fn a_mac_that_gets_too_many_keys_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = fleet_in_sync_here();
+    let (ctx, mut state) = load(&sys);
+    for args in ["apply --yes", "status --json", "plan --json"] {
+        sys.set_output_full(&ssh(&ctx, "C", "me@c", args), 255, "", TOO_MANY);
+    }
+    let plain = fleet::Root::Plain;
+    fleet::apply_with(&ctx, Some("C"), true, Rollout::default(), &plain).unwrap();
+    println!("---");
+    fleet::status_ssh(&ctx, &mut state, Some("C"), false, Rollout::default()).unwrap();
+    println!("---");
+    fleet::status_ssh(&ctx, &mut state, Some("C"), true, Rollout::default()).unwrap();
+}
+
+#[test]
+fn a_mac_that_gets_too_many_keys_is_told_which_one_to_offer() {
+    let text = printed_ok("a_mac_that_gets_too_many_keys_scenario");
+    for part in text.split("---\n") {
+        let flat = part.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(TOO_MANY_WHY), "{part}");
+    }
+}
+
+#[test]
+fn an_unreadable_entry_here_scenario() {
+    if child() {
+        unreadable_here();
+    }
+}
+
+#[test]
+fn quiet_unreadable_entry_here_scenario() {
+    if child() {
+        crate::support::quiet();
+        unreadable_here();
+    }
+}
+
+fn unreadable_here() {
+    let sys = fleet_in_sync_here();
+    sys.set_output("defaults export dev.test -", 1, "");
+    let (ctx, mut state) = load(&sys);
+    let code = fleet::status_pull(&ctx, &mut state, Some("TestMac")).unwrap();
+    println!("exit {code}");
+}
+
+#[test]
+fn fleet_status_names_what_could_not_be_read_on_this_mac() {
+    let text = printed_ok("an_unreadable_entry_here_scenario");
+    assert!(
+        text.contains("TestMac: dev.test a could not be read, so the numbers leave it out"),
+        "{text}"
+    );
+    assert!(text.contains("exit 0"), "{text}");
+}
+
+#[test]
+fn a_quiet_fleet_status_names_what_could_not_be_read_on_this_mac() {
+    let text = printed_ok("quiet_unreadable_entry_here_scenario");
+    assert!(
+        text.contains(
+            "warning: TestMac: dev.test a could not be read, so the numbers leave it out\nexit 0"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn fleet_and_setup_look_for_the_repository_where_init_puts_it() {
     let sys = fleet_in_sync_here();
     let (ctx, _) = load(&sys);
@@ -876,8 +1085,99 @@ fn a_report_of_a_failed_run_is_not_shown_as_a_clean_mac() {
         ..failed.clone()
     };
     assert_eq!(heimr::fleet::reported_row("Mini", &fine, 160)[3], "4");
-    assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 1), 1);
-    assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 0), 0);
+    assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 1, 0), 1);
+    assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 0, 0), 0);
+    assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 0, 1), 1);
+}
+
+fn failed_report(more: &str) -> heimr::agent::Report {
+    let text = format!(
+        r#"{{"machine":"Mini","at":100,"commit":null,"in_sync":0,"to_apply":0,"to_capture":0,"conflicts":0,"new":0,"unmanaged":0,"applied":[],"skipped_root":[],"ok":false,{more}}}"#
+    );
+    serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_failed_run_is_shown_with_the_reason_it_names() {
+    let r = failed_report(
+        r#""why":"dev.test k: defaults failed","notes":["dev.test k: defaults failed","1 entry could not be applied; the notes above say why"]"#,
+    );
+    let row = heimr::fleet::reported_row("Mini", &r, 160);
+    assert_eq!(row[8], "failed: dev.test k: defaults failed", "{row:?}");
+}
+
+#[test]
+fn a_report_of_an_older_heimr_is_shown_with_the_note_that_stopped_it() {
+    let r = failed_report(
+        r#""notes":["git fetch failed: no route","commit 1234 on origin/main is not signed by an allowed key; not merged, nothing applied","the header file /x is missing"]"#,
+    );
+    let row = heimr::fleet::reported_row("Mini", &r, 160);
+    assert!(row[8].starts_with("failed: commit 1234 "), "{row:?}");
+    let r = failed_report(r#""notes":["one","two"]"#);
+    let row = heimr::fleet::reported_row("Mini", &r, 160);
+    assert_eq!(row[8], "failed: two", "{row:?}");
+}
+
+#[test]
+fn a_signed_last_report_shows_as_stopped_and_never_as_stale() {
+    let r = heimr::agent::Report {
+        machine: "Mini".into(),
+        at: 1_000,
+        ok: true,
+        mode: Some("off".into()),
+        ..Default::default()
+    };
+    let row = heimr::fleet::reported_row("Mini", &r, 1_000 + heimr::remote::STALE_SECS + 1);
+    assert_eq!(row[1], "off", "{row:?}");
+    assert!(!row[2].contains("stale"), "{row:?}");
+    assert_eq!(row[8], "stopped reporting", "{row:?}");
+    let answered = heimr::agent::Report {
+        answer: Some(heimr::agent::Answer {
+            command: "apply".into(),
+            outcome: "done".into(),
+            ..Default::default()
+        }),
+        ..r
+    };
+    let row = heimr::fleet::reported_row("Mini", &answered, 1_001);
+    assert!(
+        row[8].starts_with("stopped reporting; last request apply done, "),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn a_report_not_updated_for_long_shows_as_stale() {
+    let r = heimr::agent::Report {
+        machine: "Mini".into(),
+        at: 1_000,
+        ok: true,
+        in_sync: 4,
+        ..Default::default()
+    };
+    let fresh = heimr::fleet::reported_row("Mini", &r, 1_000 + 3600);
+    assert!(!fresh[2].contains("stale"), "{fresh:?}");
+    let old = heimr::fleet::reported_row("Mini", &r, 1_000 + heimr::remote::STALE_SECS + 1);
+    assert!(old[2].contains("(stale)"), "{old:?}");
+}
+
+#[test]
+fn an_agent_that_runs_rarely_gets_more_time_but_not_without_end() {
+    let shown = |every: u64, age: u64| {
+        let said = serde_json::json!({
+            "machine": "Mini", "at": 1_000, "in_sync": 0, "to_apply": 0, "to_capture": 0,
+            "conflicts": 0, "new": 0, "unmanaged": 0, "applied": [], "skipped_root": [],
+            "notes": [], "ok": true, "every": every
+        });
+        let r: heimr::agent::Report = serde_json::from_value(said).unwrap();
+        heimr::fleet::reported_row("Mini", &r, 1_000 + age)[2].contains("(stale)")
+    };
+    let hour = 3600;
+    assert!(!shown(24 * hour, 25 * hour));
+    assert!(!shown(24 * hour, 53 * hour));
+    assert!(shown(24 * hour, 55 * hour));
+    assert!(shown(900, 13 * hour));
+    assert!(shown(u64::MAX, 73 * hour));
 }
 
 #[test]
@@ -926,5 +1226,93 @@ fn this_mac_with_an_unreadable_entry_is_not_in_sync_either() {
     assert_eq!(
         fleet::status_ssh(&ctx, &mut state, Some("TestMac"), false, Rollout::default()).unwrap(),
         1
+    );
+}
+
+#[test]
+fn a_sync_that_took_commits_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = fleet_in_sync_here();
+    let (ctx, mut state) = load(&sys);
+    for m in ["B", "C"] {
+        let target = format!("me@{}", m.to_lowercase());
+        let said = "Took 2 new commits from origin/main.\n";
+        let warned = "2026-12-22T10:00:00Z WARN  packages: brew failed (area skipped)\n";
+        let older = "error: unexpected argument '--no-status' found\n";
+        sys.set_output_full(&ssh(&ctx, m, &target, "sync --no-status"), 2, "", older);
+        sys.set_output_full(&ssh(&ctx, m, &target, "sync"), 1, said, warned);
+        sys.set_output(&ssh(&ctx, m, &target, "status --json"), 0, "[]");
+    }
+    let _ = fleet::status_ssh(&ctx, &mut state, None, true, Rollout::default());
+}
+
+#[test]
+fn a_sync_that_took_commits_counts_although_an_area_was_unread() {
+    let text = printed_ok("a_sync_that_took_commits_scenario");
+    assert!(text.contains("Nothing to apply on 3 machines"), "{text}");
+    assert!(!text.contains("heimr sync failed there"), "{text}");
+}
+
+#[test]
+fn an_app_whose_process_has_another_name_is_opened_again() {
+    let sys = restart_case("Code", "/sbin/other", true);
+    let listing = "    1     0 /sbin/launchd\n  700     1 /Applications/Visual Studio Code.app/Contents/MacOS/Code\n";
+    sys.set_output("ps -A -o pid=,ppid=,comm=", 0, listing);
+    sys.set_output("pgrep -x Code", 0, "700\n");
+    let (ctx, _) = load(&sys);
+    let again = vec![heimr::areas::FollowUp::RestartApp("Code".into())];
+    assert!(commands::run_followups(&ctx, again, true).is_empty());
+    assert!(sys.called("killall Code"), "{:?}", sys.calls());
+    assert!(
+        sys.called("open /Applications/Visual Studio Code.app"),
+        "{:?}",
+        sys.calls()
+    );
+}
+
+#[test]
+fn a_fleet_command_that_can_ask_no_other_mac_ends_with_one() {
+    let done = "[ok] Applied 2 entries.\n";
+    let codes = |machines: &str, only: Option<&str>| {
+        let sys = setup_as("TestMac", &format!("{machines}{ONLY_DEFAULTS}"));
+        let (ctx, _) = load(&sys);
+        for args in ["apply --yes", "upgrade --yes", "undo --yes"] {
+            sys.set_output(&ssh(&ctx, "B", "me@b", args), 0, done);
+        }
+        let (once, plain) = (Rollout::default(), fleet::Root::Plain);
+        let yes = UpgradeOptions::default().yes(true);
+        [
+            fleet::apply_with(&ctx, only, true, once, &plain).unwrap(),
+            fleet::upgrade_ssh(&ctx, only, yes, once).unwrap(),
+            fleet::undo::over_ssh(&ctx, only, (false, true), once).unwrap(),
+        ]
+    };
+    let nowhere = "[machine.TestMac]\n\n[machine.B]\n\n[machine.C]\n\n";
+    assert_eq!(codes(nowhere, None), [1, 1, 1]);
+    assert_eq!(codes(nowhere, Some("TestMac,B")), [1, 1, 1]);
+    assert_eq!(codes(nowhere, Some("B")), [1, 1, 1]);
+    assert_eq!(codes(nowhere, Some("TestMac")), [0, 0, 0]);
+    assert_eq!(codes("[machine.TestMac]\n\n", None), [0, 0, 0]);
+    let one = "[machine.TestMac]\n\n[machine.B]\nssh = \"me@b\"\n\n[machine.C]\n\n";
+    assert_eq!(codes(one, None), [0, 0, 0]);
+}
+
+#[test]
+fn stale_reports_scenario() {
+    if child() {
+        assert_eq!(heimr::fleet::pull_summary(3, 0, 0, 0, 1), 1);
+    }
+}
+
+#[test]
+fn a_stale_report_names_the_command_for_a_replaced_mac() {
+    let said = printed!("stale_reports_scenario");
+    let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(said.contains("it may be offline"), "{said}");
+    assert!(
+        said.contains("replaced or got a new logic board needs `heimr agent install` there once"),
+        "{said}"
     );
 }

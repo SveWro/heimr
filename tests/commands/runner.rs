@@ -6,8 +6,11 @@ use heimr::fake::FakeSystem;
 use heimr::output::shell_quote;
 use heimr::prune::PruneOptions;
 use heimr::rollout::Rollout;
-use heimr::runner::{brew_events, mas_events, Event, Item};
+use heimr::runner::{
+    brew_events, keep_output, mas_events, run, run_steps, Event, Item, Job, Step, Tool,
+};
 use heimr::system::System;
+use heimr::ui::Mark;
 use std::path::Path;
 
 fn items(keys: &[&str]) -> Vec<Item> {
@@ -69,6 +72,110 @@ fn homebrew_lines_become_steps_results_and_problems() {
     assert_eq!(ev("curl: (22) The requested URL returned error: 404"), []);
 }
 
+#[test]
+fn the_warning_about_intel_macs_says_what_it_means() {
+    let said = brew_events("Warning: You are using macOS on Intel x86_64.", &[]);
+    let [Event::Warning(text)] = &said[..] else {
+        panic!("{said:?}");
+    };
+    assert_eq!(
+        text,
+        "it no longer makes ready-built packages for Intel Macs, so some are built on this Mac, and that takes longer"
+    );
+}
+
+#[test]
+fn the_warning_about_an_old_macos_says_what_it_means() {
+    for version in ["14", "13"] {
+        let line = format!("Warning: You are using macOS {version}.");
+        let said = brew_events(&line, &[]);
+        let [Event::Warning(text)] = &said[..] else {
+            panic!("{said:?}");
+        };
+        assert_eq!(
+            text,
+            &format!("it does not support macOS {version}, so some packages may be built on this Mac, and that takes longer")
+        );
+    }
+    assert_eq!(
+        brew_events("Warning: You are using macOS and more.", &[]),
+        [Event::Warning("You are using macOS and more.".into())]
+    );
+}
+
+#[test]
+fn a_name_that_ends_in_a_slash_finds_no_package() {
+    let it = items(&["other/", "tool"]);
+    assert_eq!(brew_events("Installing tool/", &it), []);
+    let said = brew_events("Error: /opt/homebrew/Cellar/: Permission denied", &it);
+    let whole = "/opt/homebrew/Cellar/: Permission denied";
+    assert_eq!(said, [Event::Error(whole.into())]);
+}
+
+#[test]
+fn two_npm_packages_with_the_same_last_part_are_told_apart() {
+    let it = items(&["@a/cli@latest", "@b/cli@latest", "hashicorp/tap/cli", "zed"]);
+    let ev = |line: &str| brew_events(line, &it);
+    assert_eq!(
+        ev("Installing @b/cli@latest"),
+        [Event::Working(1, "installing")]
+    );
+    assert_eq!(
+        ev("Installing @b/cli@latest has failed!"),
+        [Event::Failed(1)]
+    );
+    assert_eq!(
+        ev("Installing @a/cli@latest has failed!"),
+        [Event::Failed(0)]
+    );
+    assert_eq!(ev("Using @c/cli@latest"), []);
+    assert_eq!(ev("Using cli"), [Event::Done(2)]);
+    assert_eq!(ev("Using homebrew/cask/zed"), [Event::Done(3)]);
+}
+
+#[test]
+fn a_path_in_a_line_of_homebrew_still_names_the_package_from_a_tap() {
+    let it = items(&["zed", "hashicorp/tap/terraform"]);
+    let said = brew_events("Error: /opt/homebrew/opt/terraform: Permission denied", &it);
+    assert_eq!(said.first(), Some(&Event::Failed(1)), "{said:?}");
+}
+
+#[test]
+fn one_failed_npm_package_scenario() {
+    if !child() {
+        return;
+    }
+    let list = "npm = [\"@a/cli@latest\", \"@b/cli@latest\"]";
+    let sys = setup_as("TestMac", &format!("{ONLY_PACKAGES}[packages]\n{list}\n"));
+    let bundle = "brew bundle install --no-upgrade --verbose --file /tmp/heimr-Brewfile";
+    let global = "npm ls -g --json --depth=0";
+    let there = r#"{"dependencies":{"@a/cli":{"version":"1.0.0"}}}"#;
+    sys.set_output("brew --version", 0, "Homebrew 7.0.7\n");
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[],"casks":[]}"#,
+    );
+    sys.set_output(global, 0, r#"{"dependencies":{}}"#);
+    sys.set_output(
+        bundle,
+        1,
+        "Installing @a/cli@latest\nInstalling @b/cli@latest\nInstalling @b/cli@latest has failed!\n",
+    );
+    sys.set_output_after(bundle, global, 0, there);
+    let (ctx, mut state) = load(&sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    commands::apply(&ctx, &mut state, Some("packages"), None, options).unwrap();
+}
+
+#[test]
+fn a_failed_npm_package_leaves_the_other_one_of_that_name_applied() {
+    let shown = printed!("one_failed_npm_package_scenario");
+    assert!(shown.contains("@b/cli@latest: failed"), "{shown}");
+    assert!(!shown.contains("@a/cli@latest: failed"), "{shown}");
+    assert!(shown.contains("Applied 1 of 2"), "{shown}");
+}
+
 fn download_run(sys: &FakeSystem, output: &str) -> heimr::runner::Outcome {
     sys.set_output("brew bundle", 1, output);
     let (ctx, _) = load(sys);
@@ -119,6 +226,79 @@ fn a_cached_fallback_without_an_error_stays_quiet() {
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
 }
 
+fn who_asked(output: &str) -> Vec<bool> {
+    let sys = setup_as("TestMac", ONLY_PACKAGES);
+    sys.set_output("brew bundle", 1, output);
+    let (ctx, _) = load(&sys);
+    let items = items(&["alpha", "zed"]);
+    let job = heimr::runner::Job {
+        tag: "apply",
+        title: "Installing",
+        tool: heimr::runner::Tool::Brew,
+        cmd: "brew",
+        args: &["bundle"],
+        env: &[],
+        items: &items,
+        keep_root: false,
+    };
+    heimr::runner::run_holding_errors(&ctx, &job).unwrap().asked
+}
+
+#[test]
+fn the_password_belongs_to_the_package_homebrew_works_on() {
+    let password = "sudo: a password is required\n";
+    let bundle = "Installing alpha\nError: alpha: SHA256 mismatch\nInstalling alpha has failed!\n";
+    let upgrade = "==> Upgrading alpha\nError: alpha: SHA256 mismatch\n";
+    let zed = [false, true];
+    for (output, asked) in [
+        (format!("{bundle}Installing zed\n{password}Installing zed has failed!\n"), zed),
+        (format!("{upgrade}==> Upgrading zed\n{password}Error: zed: it failed\n"), zed),
+        (format!("{bundle}Installing zed\n==> Downloading https://x.example/zed.pkg\n{password}Installing zed has failed!\n"), zed),
+        (format!("{bundle}Error: zed: a password is required\n"), zed),
+        (format!("Installing zed\n{password}Installing zed has failed!\n{bundle}"), zed),
+        (format!("{bundle}{password}"), [true, false]),
+    ] {
+        assert_eq!(who_asked(&output), asked, "{output}");
+    }
+}
+
+#[test]
+fn quiet_marks_scenario() {
+    if !crate::support::child() {
+        return;
+    }
+    let flags = heimr::ui::Flags {
+        quiet: true,
+        verbose: true,
+        wide: false,
+    };
+    heimr::ui::init(heimr::ui::Choice::Never, flags);
+    heimr::ui::mark(Mark::Ok, "node 26.10.0");
+    heimr::ui::mark(Mark::Warn, "left out: docker");
+    let progress = heimr::ui::Progress::start("Casks", 2);
+    progress.trace("==> Fetching zed");
+    progress.result(Mark::Ok, "zed 2.0");
+    progress.result(Mark::Warn, "not checked: slack");
+    progress.stop();
+    heimr::ui::done(Mark::Step, "1 to apply.");
+    heimr::ui::done(Mark::Warn, "Upgraded 1 package; 1 package left out.");
+}
+
+#[test]
+fn quiet_shows_what_was_left_out_and_nothing_a_tool_prints() {
+    let out = crate::support::printed!("quiet_marks_scenario");
+    for shown in [
+        "warning: left out: docker\n",
+        "warning: not checked: slack\n",
+        "Upgraded 1 package; 1 package left out.\n",
+    ] {
+        assert!(out.contains(shown), "{shown}: {out}");
+    }
+    for hidden in ["node 26", "zed", "1 to apply"] {
+        assert!(!out.contains(hidden), "{hidden}: {out}");
+    }
+}
+
 #[test]
 fn the_password_prompt_names_the_reason_once() {
     let why = "installing 100% Outlook needs administrator rights";
@@ -139,6 +319,11 @@ fn touch_id_is_promised_only_where_it_can_answer() {
     sys.add_file(pam, b"auth       sufficient     pam_tid.so\n");
     assert_eq!(heimr::runner::answer_with(&sys), touch);
     sys.set_variable("TMUX", "/private/tmp/tmux-501/default,1,0");
+    assert_eq!(heimr::runner::answer_with(&sys), password);
+    sys.add_file(
+        pam,
+        b"auth       sufficient     pam_tid.so\nauth       optional       /opt/homebrew/lib/pam/pam_reattach.so\n",
+    );
     assert_eq!(heimr::runner::answer_with(&sys), password);
     sys.add_file(
         pam,
@@ -164,6 +349,23 @@ fn app_store_lines_follow_the_app_name() {
     assert_eq!(
         mas_events("Error: not signed in", &it),
         [Event::Error("not signed in".into())]
+    );
+}
+
+#[test]
+fn an_app_store_line_belongs_to_the_longest_name_in_it() {
+    let app = |id: &str, name: &str| Item {
+        names: vec![id.into(), name.into()],
+        ..Item::new(id, name, "2.6")
+    };
+    let it = [app("11", "Affinity Photo"), app("12", "Affinity Photo 2")];
+    assert_eq!(
+        mas_events("==> Installed Affinity Photo 2 (2.6)", &it),
+        [Event::Done(1)]
+    );
+    assert_eq!(
+        mas_events("==> Installed Affinity Photo (2.6)", &it),
+        [Event::Done(0)]
     );
 }
 
@@ -319,6 +521,25 @@ fn prune_shows_its_own_preview_and_checks_what_it_removed() {
 }
 
 #[test]
+fn prune_with_an_empty_list_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup_as("TestMac", "[machine.TestMac]\n");
+    sys.set_output("brew info --json=v2 --installed", 0, EMPTY_INFO);
+    sys.set_output(CLEANUP, 1, "Would uninstall casks:\nfoo\n");
+    let (ctx, _) = load(&sys);
+    let options = PruneOptions::default().yes(true).zap(true);
+    assert_eq!(commands::prune(&ctx, options).unwrap(), 2);
+}
+
+#[test]
+fn prune_with_an_empty_list_keeps_zap_in_its_suggestion() {
+    let text = printed!("prune_with_an_empty_list_scenario");
+    assert!(text.contains("heimr prune <name> --zap --yes"), "{text}");
+}
+
+#[test]
 fn fleet_upgrade_needs_yes_and_reports_each_machine() {
     let sys = setup_as(
         "TestMac",
@@ -332,7 +553,7 @@ fn fleet_upgrade_needs_yes_and_reports_each_machine() {
     );
     let call = |m: &str, target: &str| {
         format!(
-            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes {target} -- {}",
+            "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes {target} -- {}",
             heimr::fleet::remote_command(&ctx, m, "upgrade --yes --no-quit")
         )
     };
@@ -408,6 +629,36 @@ fn a_child_left_holding_the_output_does_not_keep_heimr_waiting() {
 }
 
 #[test]
+fn words_in_two_parts_scenario() {
+    if !child() {
+        return;
+    }
+    use heimr::system::RealSystem;
+    let hear = |script: &str| {
+        let args = ["-c", script];
+        let heard = RealSystem.run_heard("/bin/sh", &args, &["it restarts now", "open"]);
+        heard.unwrap()
+    };
+    let slowly =
+        "printf 'Password:'; sleep 0.2; printf 'it rest'; sleep 0.2; echo 'arts now'; exit 255";
+    println!("{:?}", hear(slowly));
+    println!("{:?}", hear("echo 'it restarts'; exit 255"));
+    println!("{:?}", hear("exit 3"));
+    println!("{:?}", hear("printf 'now o' >&2; sleep 0.2; echo pen >&2"));
+    let start = std::time::Instant::now();
+    println!("{:?}", hear("sleep 8 & echo open"));
+    assert!(start.elapsed().as_secs() < 6, "{:?}", start.elapsed());
+}
+
+#[test]
+fn words_a_program_says_are_heard_and_shown_also_when_they_come_in_two_parts() {
+    let out = printed!("words_in_two_parts_scenario");
+    let heard = "Password:it restarts now\n(255, Some(0))\nit restarts\n(255, None)\n(3, None)\n(0, Some(1))\nopen\n(0, Some(1))\n";
+    assert!(out.contains(heard), "{out}");
+    assert!(out.contains("now open\n"), "{out}");
+}
+
+#[test]
 fn one_command_keeps_its_runs_in_one_log() {
     let sys = setup_as("TestMac", ONLY_PACKAGES);
     sys.set_output("brew one", 0, "a\n");
@@ -437,6 +688,46 @@ fn one_command_keeps_its_runs_in_one_log() {
         text.contains("$ brew one") && text.contains("$ brew two"),
         "{text}"
     );
+}
+
+#[test]
+fn the_log_is_private_and_holds_no_password_from_an_address() {
+    let home = Path::new("/Users/test/Library/Logs/heimr");
+    let address = "https://kim:hunter2@git.example/me/tool.git";
+    let said = format!("fatal: unable to access '{address}'\n");
+    for tag in ["bundle", "steps", "kept"] {
+        let sys = FakeSystem::new("TestMac");
+        sys.add_file(Path::new("/repo/heimr.toml"), b"[machine.TestMac]\n");
+        sys.set_output_full(&format!("npm install {address}"), 1, &said, "");
+        let (ctx, _) = load(&sys);
+        let job = Job {
+            tag,
+            title: "Installing",
+            tool: Tool::Npm,
+            cmd: "npm",
+            args: &["install", address],
+            env: &[],
+            items: &items(&["tool"]),
+            keep_root: false,
+        };
+        let step = Step {
+            args: ["install", address].map(String::from).to_vec(),
+            items: 0..1,
+        };
+        let answer = sys.run("npm", &["install", address]).unwrap();
+        match tag {
+            "bundle" => run(&ctx, &job).unwrap().log,
+            "steps" => run_steps(&ctx, &job, &[step]).log,
+            _ => keep_output(&ctx, tag, ("npm", job.args), &answer),
+        }
+        .expect("a log");
+        let logs = sys.list_dir(home).unwrap();
+        assert_eq!(logs.len(), 1, "{tag}: {logs:?}");
+        assert_eq!(sys.mode_of(&logs[0]), Some(0o600), "{tag}");
+        let text = sys.file_text(&logs[0]).unwrap();
+        assert!(!text.contains("hunter2"), "{tag}: {text}");
+        assert_eq!(text.matches("git.example").count(), 2, "{tag}: {text}");
+    }
 }
 
 #[test]
@@ -514,6 +805,48 @@ fn slow_commands_are_cut_off() {
     );
     let out = sys.run_timeout("echo", &["hi"], 5).unwrap();
     assert_eq!(out.stdout_str().trim(), "hi");
+}
+
+#[test]
+fn without_signals_scenario() {
+    if !child() {
+        return;
+    }
+    use heimr::system::RealSystem;
+    let mut own = std::process::Command::new("sleep")
+        .arg("1")
+        .spawn()
+        .unwrap();
+    println!("kill refused {}", own.kill().is_err());
+    own.wait().unwrap();
+    let started = std::time::Instant::now();
+    let err = RealSystem.run_timeout("sleep", &["12"], 1).unwrap_err();
+    println!("said {err}");
+    println!("in time {}", started.elapsed().as_secs() < 8);
+}
+
+#[test]
+fn a_command_heimr_may_not_end_is_left_to_itself() {
+    let sandbox = "/usr/bin/sandbox-exec";
+    let rules = "(version 1)(allow default)(deny signal)";
+    let works = std::process::Command::new(sandbox)
+        .args(["-p", rules, "/usr/bin/true"])
+        .output();
+    if !works.is_ok_and(|o| o.status.success()) {
+        return;
+    }
+    let out = std::process::Command::new(sandbox)
+        .args(["-p", rules])
+        .arg(std::env::current_exe().unwrap())
+        .args(["runner::without_signals_scenario", "--exact", "--nocapture"])
+        .env(crate::support::CHILD, "1")
+        .stderr(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("kill refused true"), "{text}");
+    assert!(text.contains("did not answer within 1 s"), "{text}");
+    assert!(text.contains("in time true"), "{text}");
 }
 
 #[test]

@@ -6,6 +6,7 @@ use heimr::commands::{ApplyOptions, CaptureOptions};
 use heimr::copies::{self, Folder};
 use heimr::ctx::Ctx;
 use heimr::edit::FileOptions;
+use heimr::last_commit;
 use heimr::model::Status;
 use heimr::state::State;
 use heimr::system::{RealSystem, System};
@@ -285,8 +286,9 @@ fn files_remove_refuses_a_linked_machine_folder() {
     std::os::unix::fs::symlink(&elsewhere, root.join("repo/files/machines/Air")).unwrap();
     let sys = RealSystem;
     let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
-    let removed = heimr::edit::files_remove(&ctx, "~/app.toml", None);
-    let named = heimr::edit::files_remove(&ctx, "~/app.toml", Some("machine:Air"));
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let removed = heimr::edit::files_remove(&ctx, &mut state, "~/app.toml", None);
+    let named = heimr::edit::files_remove(&ctx, &mut state, "~/app.toml", Some("machine:Air"));
     let survived = elsewhere.join("app.toml").exists();
     let _ = std::fs::remove_dir_all(&root);
     assert!(
@@ -329,6 +331,77 @@ fn files_add_refuses_a_folder_link_in_the_repo() {
         outside.is_none(),
         "a file was written outside the repository"
     );
+}
+
+fn add_folder(root: &Path, path: &str) -> Result<i32, String> {
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, root, "[machine.Air]\n");
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let options = FileOptions::default().yes(true).follow(true);
+    heimr::edit::files_add(&ctx, &mut state, path, options, None).map_err(|e| format!("{e:#}"))
+}
+
+#[test]
+fn a_folder_takes_two_thousand_new_files_at_once() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("add-many");
+    let tool = root.join("home/.tool");
+    write_file(&tool.join("z"), b"z\n");
+    let first = add_folder(&root, "~/.tool");
+    for at in 0..2000 {
+        write_file(&tool.join(format!("a/{at}")), b"a\n");
+    }
+    write_file(&tool.join("a/one more"), b"a\n");
+    let too_many = add_folder(&root, "~/.tool");
+    std::fs::remove_file(tool.join("a/one more")).unwrap();
+    let as_many = add_folder(&root, "~/.tool");
+    let held = std::fs::read_dir(root.join("repo/files/home/.tool/a")).map(|d| d.count());
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((first, too_many, as_many), (Ok(0), Ok(1), Ok(0)));
+    assert_eq!(held.unwrap(), 2000);
+}
+
+#[test]
+fn the_notes_of_heimr_stay_out_behind_links_and_in_any_spelling() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("add-notes");
+    let home = root.join("home");
+    let notes = home.join("Library/Application Support/heimr/state-12ab34cd.undo");
+    write_file(&notes.join("00000001.json"), b"{}\n");
+    write_file(&home.join(".tool/rc"), b"x\n");
+    std::os::unix::fs::symlink(&notes, home.join("back")).unwrap();
+    std::os::unix::fs::symlink(notes.join("00000001.json"), home.join(".tool/run")).unwrap();
+    let said = [
+        "~/Library/Application Support/heimr/state-12ab34cd.undo",
+        "~/library/application support/HEIMR/state-12ab34cd.undo/00000001.json",
+        "~/back",
+        "~/.tool/run",
+    ]
+    .map(|path| add_folder(&root, path));
+    let folder = add_folder(&root, "~/.tool");
+    let taken = RealSystem.list_files(&root.join("repo/files/home"));
+    let _ = std::fs::remove_dir_all(&root);
+    for said in said {
+        let said = said.unwrap_err();
+        assert!(said.contains("its own files"), "{said}");
+    }
+    assert_eq!(folder, Ok(0));
+    assert_eq!(taken.unwrap(), [PathBuf::from(".tool/rc")]);
+}
+
+#[test]
+fn a_folder_nobody_may_open_is_named_without_a_command() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("add-shut");
+    let shut = root.join("home/shut");
+    write_file(&shut.join("x"), b"x\n");
+    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let said = add_folder(&root, "~/shut");
+    mode(0o755).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    let said = said.unwrap_err();
+    assert!(said.contains("cannot read the folder ~/shut"), "{said}");
 }
 
 #[test]
@@ -527,7 +600,8 @@ fn files_remove_keeps_the_shared_copy_when_the_machine_folder_is_a_link() {
     std::os::unix::fs::symlink(&elsewhere, root.join("repo/files/machines/Air")).unwrap();
     let sys = RealSystem;
     let ctx = ctx_for(&sys, &root, "[machine.Air]\n\n[machine.Mini]\n");
-    let removed = heimr::edit::files_remove(&ctx, "~/app.toml", None);
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let removed = heimr::edit::files_remove(&ctx, &mut state, "~/app.toml", None);
     let shared_left = root.join("repo/files/home/app.toml").exists();
     let _ = std::fs::remove_dir_all(&root);
     assert!(
@@ -611,6 +685,198 @@ fn files_add_of_a_missing_file_says_so_under_a_home_with_links_in_its_path() {
     assert!(err.contains("does not exist"), "{err}");
 }
 
+#[test]
+fn a_mode_counts_for_a_name_spelled_with_combining_marks() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("nfd");
+    put(
+        &root.join("repo/files/home/caf\u{e9}.conf"),
+        b"pin\n",
+        0o644,
+    );
+    let sys = RealSystem;
+    let ctx = ctx_for(
+        &sys,
+        &root,
+        "[machine.Air]\n\n[files]\nmode = { \"cafe\u{301}.conf\" = \"600\" }\nearly = [\"cafe\u{301}.conf\"]\n",
+    );
+    let state = State::load(&sys, &ctx.state_path).unwrap();
+    let rows = commands::collect(&ctx, &state, Some("files"), None).unwrap();
+    let done = Files.apply(&ctx, &[&rows[0].entry]).unwrap();
+    let written = mode(&root.join("home/caf\u{e9}.conf"));
+    let early = ctx.desired.files_early.clone();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(done.keys.len(), 1, "{:?}", done.notes);
+    assert_eq!(written, Some(0o600));
+    assert!(early.contains(&"caf\u{e9}.conf".to_string()), "{early:?}");
+}
+
+#[test]
+fn a_real_folder_is_added_with_the_files_its_links_lead_to() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("folder");
+    let tool = root.join("home/.config/tool");
+    write_file(&tool.join("sub/a.toml"), b"a\n");
+    write_file(&tool.join(".DS_Store"), b"x");
+    write_file(&root.join("home/.dots/rc"), b"rc\n");
+    write_file(&root.join("home/.dots/dir/b"), b"b\n");
+    write_file(&root.join("outside"), b"o\n");
+    let link = |to: &str, at: &str| std::os::unix::fs::symlink(to, tool.join(at)).unwrap();
+    link("../../.dots/rc", "rc");
+    link("../../.dots/dir", "dir");
+    link("../../../outside", "out");
+    link("../../../repo/heimr.toml", "repo");
+    link("nowhere", "lost");
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let yes = FileOptions::default().yes(true);
+    let mut add = |path: &str, options| {
+        heimr::edit::files_add(&ctx, &mut state, path, options, None).unwrap()
+    };
+    let list = || sys.list_files(&root.join("repo/files/home")).unwrap();
+    assert_eq!(add("~/.Config/TOOL", yes), 0);
+    assert_eq!(list(), [Path::new(".config/tool/sub/a.toml")]);
+    assert_eq!(add("~/.config/tool", yes.follow(true)), 0);
+    assert_eq!(
+        list(),
+        [
+            Path::new(".config/tool/rc"),
+            Path::new(".config/tool/sub/a.toml")
+        ]
+    );
+    let many = root.join("home/many");
+    for at in 0..2001 {
+        write_file(&many.join(format!("f{at}")), b"x");
+    }
+    assert_eq!(add("~/many", yes), 1);
+    assert_eq!(list().len(), 2);
+    std::fs::remove_file(many.join("f0")).unwrap();
+    assert_eq!(add("~/many", yes), 0);
+    assert_eq!(list().len(), 2002);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn removed_copies_leave_no_empty_folder_behind() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("emptied");
+    let home = root.join("home/.config/foo");
+    write_file(&home.join("sub/a"), b"a\n");
+    write_file(&home.join("b"), b"b\n");
+    write_file(&root.join("home/.config/one/c"), b"c\n");
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let yes = FileOptions::default().yes(true);
+    let at = |rel: &str| root.join("repo/files/home").join(rel);
+    let add = |state: &mut State, path: &str| {
+        heimr::edit::files_add(&ctx, state, path, yes, None).map_err(|e| format!("{e:#}"))
+    };
+    add(&mut state, "~/.config").unwrap();
+    let wish = heimr::edit::FileRemoval {
+        yes: true,
+        ..Default::default()
+    };
+    let remove = |state: &mut State, path: &str| {
+        heimr::edit::files_remove_and(&ctx, state, path, wish).unwrap()
+    };
+    remove(&mut state, "~/.config/foo");
+    let first = (at(".config/foo").exists(), at(".config/one").exists());
+    std::fs::remove_dir_all(&home).unwrap();
+    write_file(&home, b"a file now\n");
+    let added = add(&mut state, "~/.config/foo");
+    remove(&mut state, "~/.config/one/c");
+    let second = (at(".config/foo").is_file(), at(".config/one").exists());
+    remove(&mut state, "~/.config/foo");
+    let last = (at(".config").exists(), at("").exists());
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, true));
+    assert_eq!(added, Ok(0));
+    assert_eq!(second, (true, false));
+    assert_eq!(last, (false, true));
+}
+
+#[test]
+fn a_captured_file_that_moves_to_shared_leaves_no_empty_folder() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("moved-empty");
+    let own = root.join("repo/files/machines/Air");
+    for name in ["foo/a", "foo/sub/b", "bar/c"] {
+        write_file(&own.join(".config").join(name), b"own\n");
+        write_file(&root.join("home/.config").join(name), b"own\n");
+    }
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let options = CaptureOptions::default()
+        .to(Some("shared"))
+        .move_in_sync(true)
+        .yes(true);
+    let mut take = |name: &str| {
+        let only = Some(name);
+        commands::capture_to(&ctx, &mut state, Some("files"), only, options).unwrap()
+    };
+    for path in ["foo/a", "foo/sub/b"] {
+        take(&format!("~/.config/{path}"));
+    }
+    let foo = own.join(".config/foo").exists();
+    let left = (foo, own.join(".config/bar/c").is_file());
+    take("~/.config/bar/c");
+    let last = (own.join(".config").exists(), own.exists());
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(left, (false, true));
+    assert_eq!(last, (false, true));
+}
+
+#[test]
+fn a_folder_with_only_a_finder_file_goes_with_its_last_copy() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("finder-file");
+    let stored = root.join("repo/files/home/.config");
+    for name in ["foo/a", "foo/.DS_Store", "bar/b", "bar/.DS_Store", "bar/c"] {
+        write_file(&stored.join(name), b"one\n");
+        write_file(&root.join("home/.config").join(name), b"one\n");
+    }
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
+    let copies = ["foo/a", "bar/b"].map(|name| {
+        let copy = copies::copy_in(&ctx, &Layer::Shared, &format!(".config/{name}"));
+        sys.remove(&copy.path).unwrap();
+        copy
+    });
+    copies::clear_folders(&ctx, copies.iter());
+    let left = [stored.join("foo").exists(), stored.join("bar/c").exists()];
+    let finder = stored.join("bar/.DS_Store").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!((left, finder), ([false, true], true));
+}
+
+#[test]
+fn capture_keeps_a_copy_the_file_on_this_mac_links_to() {
+    let _home = HOME.lock().unwrap_or_else(|e| e.into_inner());
+    let root = scratch("moved-linked");
+    let own = root.join("repo/files/machines/Air/.x");
+    write_file(&own, b"own\n");
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    std::os::unix::fs::symlink(&own, root.join("home/.x")).unwrap();
+    let sys = RealSystem;
+    let ctx = ctx_for(&sys, &root, "[machine.Air]\n");
+    let mut state = State::load(&sys, &ctx.state_path).unwrap();
+    let options = CaptureOptions::default()
+        .to(Some("shared"))
+        .move_in_sync(true)
+        .yes(true);
+    let done = commands::capture_to(&ctx, &mut state, Some("files"), Some("~/.x"), options);
+    let kept = std::fs::read(root.join("home/.x")).ok();
+    let shared = root.join("repo/files/home/.x").exists();
+    let _ = std::fs::remove_dir_all(&root);
+    let why = format!("{:#}", done.unwrap_err());
+    assert!(why.contains("is a link to the copy"), "{why}");
+    assert!(why.contains("`heimr apply files ~/.x`"), "{why}");
+    assert_eq!((kept.as_deref(), shared), (Some(&b"own\n"[..]), false));
+}
+
 fn git(repo: &Path, args: &[&str]) {
     let own = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
     let unsigned = ["-c", "commit.gpgsign=false", "-c", "core.autocrlf=input"];
@@ -637,13 +903,12 @@ fn a_copy_counts_as_safe_only_when_the_last_commit_holds_it() {
             &sys,
             Some(repo.clone()),
             Some("Air".into()),
-            Some(state_path.clone()),
+            Some(state_path),
         )
         .unwrap();
-        let state = State::load(&sys, &state_path).unwrap();
         let only_there = || {
             let found = copies::copy_in(&ctx, &Layer::Shared, "my notes.txt");
-            heimr::only_copy::only_there(&ctx, &state, "my notes.txt", &found)
+            !heimr::only_copy::look(&ctx, std::iter::once(("my notes.txt", &found))).none()
         };
         assert!(only_there(), "no repository");
         git(&root.join("repo"), &["init", "--quiet"]);
@@ -660,6 +925,10 @@ fn a_copy_counts_as_safe_only_when_the_last_commit_holds_it() {
         assert!(!only_there(), "as on this Mac");
         std::fs::remove_file(&copy).unwrap();
         assert!(!only_there(), "gone");
+        let holds = |rel: &str, text: &[u8]| last_commit::holds(&ctx, rel, &|then| then == text);
+        assert!(holds("my notes.txt", b"committed\n"));
+        assert!(!holds("my notes.txt", b"edited\n"), "only staged");
+        assert!(!holds("notes.txt", b"committed\n"), "another name");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

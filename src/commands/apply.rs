@@ -1,5 +1,14 @@
 use super::*;
+use crate::agent;
+use crate::areas::defaults::Write;
+use crate::by_hand;
+use crate::journal::{self, Origin};
+use crate::remote;
+use crate::unicode::{decomposed, UTF8};
+use std::borrow::Borrow;
+use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::time::Instant;
 
 fn replace_apps(ctx: &Ctx, refused: &[areas::packages::Refusal], yes: bool) -> Result<Vec<Aside>> {
     if refused.is_empty() {
@@ -37,10 +46,8 @@ fn ask_replace<'r>(
     ui::blank();
     ui::note("replacing moves the copy here aside and installs Homebrew's; if that works, the old copy goes to the Trash, otherwise heimr puts it back; settings in ~/Library are left alone");
     ui::blank();
-    let question = format!(
-        "Replace {} with Homebrew's?",
-        n(refused.len(), "app", "apps")
-    );
+    let apps = refused.iter().map(|r| r.apps.len()).sum();
+    let question = format!("Replace {} with Homebrew's?", n(apps, "app", "apps"));
     let answer = if refused.len() > 1 {
         ui::ask(&format!("{question} y yes, p pick, n no"), "no")?
     } else {
@@ -86,10 +93,10 @@ fn move_aside(ctx: &Ctx, r: &areas::packages::Refusal) -> Option<Aside> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut aside = app.with_file_name(format!("{name}.heimr-old"));
+        let mut aside = app.with_file_name(format!("{name}{ASIDE}"));
         let mut i = 2;
         while ctx.sys.exists(&aside) {
-            aside = app.with_file_name(format!("{name}.heimr-old-{i}"));
+            aside = app.with_file_name(format!("{name}{ASIDE}-{i}"));
             i += 1;
         }
         if let Err(e) = ctx.sys.rename(app, &aside) {
@@ -120,6 +127,74 @@ fn move_aside(ctx: &Ctx, r: &areas::packages::Refusal) -> Option<Aside> {
         tok: r.tok.clone(),
         moves: done,
     })
+}
+
+const ASIDE: &str = ".heimr-old";
+
+pub struct LeftAside {
+    pub what: String,
+    pub back: Option<String>,
+}
+
+pub fn left_aside(ctx: &Ctx) -> Vec<LeftAside> {
+    let found: Vec<(PathBuf, PathBuf, u32)> =
+        by_hand::in_app_folders(ctx, &|p| app_of_aside(p).is_some())
+            .into_iter()
+            .filter_map(|aside| {
+                let (app, count) = app_of_aside(&aside)?;
+                Some((aside, app, count))
+            })
+            .collect();
+    let newest = |app: &Path| {
+        let copies = found.iter().filter(|(_, a, _)| a == app);
+        copies.max_by_key(|(_, _, count)| *count).map(|c| &c.0)
+    };
+    found
+        .iter()
+        .map(|(aside, app, _)| described_aside(ctx, aside, app, newest(app) == Some(aside)))
+        .collect()
+}
+
+fn described_aside(ctx: &Ctx, aside: &Path, app: &Path, newest: bool) -> LeftAside {
+    let shown = ui::tilde(&ctx.home, aside);
+    let quoted = |p: &Path| crate::output::shell_quote(&p.to_string_lossy());
+    let here = ui::tilde(&ctx.home, app);
+    if ctx.sys.exists(app) {
+        LeftAside {
+            what: format!("{shown} is an old copy heimr moved aside; {here} is there as well, so the old copy can go to the Trash once that one works"),
+            back: None,
+        }
+    } else if newest {
+        LeftAside {
+            what: format!("{shown} is an app heimr moved aside for Homebrew's copy, and that run ended before it could put it back"),
+            back: Some(format!("mv {} {}", quoted(aside), quoted(app))),
+        }
+    } else {
+        LeftAside {
+            what: format!("{shown} is an older copy heimr moved aside; it can go to the Trash once {here} is back and works"),
+            back: None,
+        }
+    }
+}
+
+fn app_of_aside(path: &Path) -> Option<(PathBuf, u32)> {
+    let (app, count) = path.file_name()?.to_str()?.rsplit_once(ASIDE)?;
+    let count = if count.is_empty() {
+        1
+    } else {
+        count.strip_prefix('-')?.parse().ok()?
+    };
+    let app = path.with_file_name(app);
+    is_bundle(&app).then_some((app, count))
+}
+
+fn warn_about_asides(ctx: &Ctx) {
+    for left in left_aside(ctx) {
+        ui::warn(&left.what);
+        if let Some(back) = left.back {
+            ui::hint(&back, "puts it back");
+        }
+    }
 }
 
 fn is_bundle(app: &std::path::Path) -> bool {
@@ -181,12 +256,18 @@ fn settle_asides(ctx: &Ctx, moved: Vec<Aside>, applied: &HashSet<String>) {
 fn print_plan(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row]) {
     let o = ui::out();
     let mut table = ui::Table::new(&["area", "entry", "change"]).fit(2);
+    let veil = Veil::over(ctx);
     for r in sel {
         let a = area_by_kind(areas, r.entry.area());
-        let mut what = a.describe(ctx, &r.entry);
+        let mut what = a.describe(ctx, &veil.row(r).entry);
         let note = r.entry.note.as_ref();
-        if let Some(n) = note.filter(|n| !n.starts_with("appdir ")) {
-            what.push_str(&format!(" {}", o.dim(n)));
+        if let Some(n) = note.filter(|n| !n.starts_with("appdir ") && !what.contains(n.as_str())) {
+            let services = r.entry.area() == AreaKind::Services;
+            what.push_str(if services { "; " } else { " " });
+            what.push_str(&o.dim(n));
+        }
+        if let Some(n) = login_note(&r.entry) {
+            what = format!("{n}; {what}");
         }
         table.row(vec![
             r.entry.area().to_string(),
@@ -195,6 +276,21 @@ fn print_plan(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row]) {
         ]);
     }
     ui::table(&table);
+    notable(ctx, sel);
+}
+
+fn notable(ctx: &Ctx, sel: &[&Row]) {
+    let deleted: Vec<String> = sel
+        .iter()
+        .filter_map(|r| areas::defaults::deletions(ctx, &r.entry))
+        .chain(areas::system::notes(ctx, sel.iter().map(|r| &r.entry)))
+        .collect();
+    if !deleted.is_empty() {
+        ui::blank();
+    }
+    for text in deleted {
+        ui::note(&text);
+    }
 }
 
 pub fn plan(
@@ -206,20 +302,19 @@ pub fn plan(
 ) -> Result<i32> {
     let PlanOptions { all, json } = options;
     let rows = collect(ctx, state, area, filter)?;
-    remember_in_sync(&rows, state);
+    remember_here(ctx, &rows, state);
     state.save(ctx.sys)?;
     let short = filter.map(|f| super::home_short(ctx, f));
-    let sel = selection(&rows, Side::Repo, all, short.as_deref());
+    let sel = chosen(ctx, &rows, all, short.as_deref());
+    let changes = changes_in(&sel);
     let waiting = undecided(&rows, &sel);
-    if !json {
-        config_warning(ctx);
-    }
     if json {
-        println!("{}", serde_json::to_string_pretty(&json_rows(&sel))?);
-        let idle = sel.is_empty() && waiting == 0;
-        return Ok(unread_code(if idle { 0 } else { 2 }));
+        ui::json(&json_text(ctx, &sel)?);
+        return Ok(unread_code(plan_code(&rows, &sel, changes + waiting)));
     }
+    config_warning(ctx);
     if sel.is_empty() {
+        note_unreadable(&rows);
         if !all {
             pending_hint(&rows, &sel, &scope_words(area, filter), false);
         }
@@ -227,31 +322,98 @@ pub fn plan(
             ui::done(Mark::Step, &waiting_line("Nothing to apply yet", waiting));
             return Ok(left_unread(2));
         }
-        nothing(ctx, &rows, area, filter, "Nothing to apply.");
-        return Ok(left_unread(0));
+        nothing(ctx, &rows, area, filter, &nothing_to_apply(&rows));
+        return Ok(left_unread(plan_code(&rows, &sel, 0)));
     }
     let areas = areas::all();
     print_plan(ctx, &areas, &sel);
     restart_note(&sel);
+    reload_note(ctx, &sel);
+    question_note(ctx, &sel);
     dock_note(&rows, &sel);
-    let root = sel.iter().filter(|r| r.entry.needs_root).count();
     ui::blank();
+    note_unreadable(&rows);
     if !all {
         pending_hint(&rows, &sel, &scope_words(area, filter), false);
     }
+    plan_summary(&sel, changes);
+    Ok(left_unread(plan_code(&rows, &sel, changes + waiting)))
+}
+
+fn chosen<'a>(ctx: &Ctx, rows: &'a [Row], all: bool, filter: Option<&str>) -> Vec<&'a Row> {
+    let mut sel = selection(rows, Side::Repo, all, filter);
+    sel.extend(links_asked_for(ctx, rows, all, filter));
+    sel
+}
+
+fn links_asked_for<'a>(
+    ctx: &Ctx,
+    rows: &'a [Row],
+    all: bool,
+    filter: Option<&str>,
+) -> Vec<&'a Row> {
+    let named = named(rows, filter);
+    let asked = |r: &Row| named(r) || (all && filter.is_some());
+    let linked = |r: &&Row| match &r.entry.id {
+        EntryId::File(rel) => {
+            r.status == Status::InSync && asked(r) && crate::links::over(ctx, rel).is_some()
+        }
+        _ => false,
+    };
+    rows.iter().filter(linked).collect()
+}
+
+fn links_that_stay(links: &[&Row]) {
+    for r in links {
+        ui::note(&format!(
+            "{} is in sync and stays a link; `heimr apply` puts a file in its place only while a person is at this Mac",
+            r.entry.label
+        ));
+    }
+}
+
+fn nothing_to_apply(rows: &[Row]) -> String {
+    match not_readable(rows) {
+        Some(left) => format!("Nothing to apply; {left}."),
+        None => "Nothing to apply.".into(),
+    }
+}
+
+fn changes_something(r: &Row) -> bool {
+    !areas::defaults::nothing_to_import(&r.entry)
+}
+
+fn changes_in(sel: &[&Row]) -> usize {
+    sel.iter().filter(|r| changes_something(r)).count()
+}
+
+fn plan_code(rows: &[Row], sel: &[&Row], open: usize) -> i32 {
+    match (open, sel.is_empty()) {
+        (0, true) => unreadable_code(rows, 0),
+        (0, false) => 1,
+        _ => 2,
+    }
+}
+
+fn plan_summary(sel: &[&Row], changes: usize) {
+    if changes == 0 {
+        let entries = n(sel.len(), "entry", "entries");
+        ui::done(
+            Mark::Warn,
+            &format!("Nothing to apply; the repository has no values for {entries}."),
+        );
+        return;
+    }
+    let root = sel.iter().filter(|r| r.entry.needs_root).count();
+    let rights = if root > 0 {
+        format!(", {root} need root")
+    } else {
+        String::new()
+    };
     ui::done(
         Mark::Step,
-        &format!(
-            "{} to apply{}.",
-            n(sel.len(), "change", "changes"),
-            if root > 0 {
-                format!(", {root} need root")
-            } else {
-                String::new()
-            }
-        ),
+        &format!("{} to apply{rights}.", n(changes, "change", "changes")),
     );
-    Ok(left_unread(2))
 }
 
 fn installs(sel: &[&Row]) -> bool {
@@ -284,18 +446,38 @@ fn dock_note(rows: &[Row], sel: &[&Row]) {
     ));
 }
 
+fn restart_of(r: &Row) -> Option<FollowUp> {
+    match &r.entry.id {
+        EntryId::Default { domain, .. } => areas::defaults::followup_for(domain),
+        EntryId::Domain(domain) if changes_something(r) => areas::defaults::followup_for(domain),
+        EntryId::Appearance(friendly) if friendly != "dark" => Some(FollowUp::ActivateSettings),
+        _ => None,
+    }
+}
+
+fn reload_note(ctx: &Ctx, sel: &[&Row]) {
+    let notes = areas::services::reload_notes(ctx, sel.iter().map(|r| &r.entry));
+    if !notes.is_empty() {
+        ui::blank();
+    }
+    for note in &notes {
+        ui::note(note);
+    }
+}
+
+fn question_note(ctx: &Ctx, sel: &[&Row]) {
+    let entries = sel.iter().map(|r| &r.entry);
+    if let Some(note) = areas::default_apps::question_note(ctx, entries) {
+        ui::blank();
+        ui::note(&note);
+    }
+}
+
 fn restart_note(sel: &[&Row]) {
-    let reloads = |r: &&&Row| match &r.entry.id {
-        EntryId::Default { domain, .. } => {
-            areas::defaults::followup_for(domain) == Some(FollowUp::ActivateSettings)
-        }
-        EntryId::Appearance(_) => true,
-        _ => false,
-    };
-    let dock = |r: &&&Row| matches!(&r.entry.id, EntryId::Default { domain, .. } if domain == "com.apple.dock");
+    let restarts: Vec<FollowUp> = sel.iter().filter_map(|r| restart_of(r)).collect();
     let what = match (
-        sel.iter().any(|r| reloads(&r)),
-        sel.iter().any(|r| dock(&r)),
+        restarts.contains(&FollowUp::ActivateSettings),
+        restarts.contains(&FollowUp::KillDock),
     ) {
         (true, true) => "Finder, SystemUIServer, Control Center and the Dock",
         (true, false) => "Finder, SystemUIServer and Control Center",
@@ -304,13 +486,26 @@ fn restart_note(sel: &[&Row]) {
     };
     ui::blank();
     ui::note(&format!(
-        "heimr apply restarts {what} when it runs in a terminal, so that these values take effect"
+        "heimr apply restarts {what}, so that these values take effect"
     ));
 }
 
+pub fn comes_along(sel: &[&Row]) -> impl Fn(&Entry) -> bool {
+    let brought = packages::taps_of(sel.iter().map(|r| &r.entry.id));
+    move |e| {
+        e.repo.is_some()
+            && e.mac.is_none()
+            && e.id
+                .package_of(packages::PackageKind::Tap)
+                .is_some_and(|t| brought.contains(&t.to_lowercase()))
+    }
+}
+
 fn left_out<'a>(rows: &'a [Row], sel: &[&Row]) -> Vec<&'a Row> {
+    let comes_along = comes_along(sel);
     rows.iter()
         .filter(|r| matches!(r.status, Status::New | Status::Conflict | Status::Capture))
+        .filter(|r| !comes_along(&r.entry))
         .filter(|r| !sel.iter().any(|s| s.entry.key() == r.entry.key()))
         .collect()
 }
@@ -404,8 +599,12 @@ fn pending_hint(rows: &[Row], sel: &[&Row], scope: &str, offered: bool) {
     if pending.is_empty() {
         return;
     }
+    let undecided = undecided(rows, sel) > 0;
+    let alone = ui::ui().quiet && undecided && !sel.is_empty();
     ui::blank();
-    ui::note(&left_out_line(pending.len(), sel.len(), offered));
+    let _forced = alone.then(ui::force);
+    let mark = if alone { Mark::Warn } else { Mark::Bullet };
+    ui::mark(mark, &left_out_line(pending.len(), sel.len(), offered));
     let (facts, cut) = left_out_facts(&pending, ui::ui().wide || !ui::out().tty);
     ui::facts_under(&facts);
     if offered {
@@ -449,38 +648,106 @@ pub fn apply(
             n(found.len(), "problem", "problems")
         );
     }
+    if area.is_none_or(|a| a == AreaKind::Packages.name()) {
+        warn_about_asides(ctx);
+    }
     let rows = collect(ctx, state, area, filter)?;
     let unread = unread_areas();
-    remember_in_sync(&rows, state);
+    remember_here(ctx, &rows, state);
     let run = ApplyRun {
         ctx,
         area,
         filter,
         options,
         areas: areas::all(),
+        commit: options.commit_asked_for(ctx),
     };
+    let earlier = run.earlier(&rows);
+    earlier.say();
+    let along = run.listed_dependencies();
     let sel = match run.choose(state, &rows)? {
         ControlFlow::Continue(sel) => sel,
-        ControlFlow::Break(code) => return Ok(left_unread(code)),
+        ControlFlow::Break(code) => {
+            if matches!(code, 0 | ONLY_UNREADABLE) {
+                packages::mark_wanted(ctx, &along);
+            }
+            run.say_run(None);
+            return Ok(left_unread(earlier.code(&HashSet::new(), code)));
+        }
     };
+    let _recording = journal::begin_at(ctx, options.origin(), run.commit.clone());
     let (applied, mut failed) = run.apply_rows(state, &sel)?;
-    let mut remaining = run.still_differing(state, &sel, &applied)?;
     if installs(&sel) {
-        remaining += run.dock_newcomers(state, &rows, &mut failed)?;
+        packages::mark_wanted(ctx, &run.listed_dependencies());
+    } else {
+        packages::mark_wanted(ctx, &along);
     }
-    let code = report_applied(&sel, &applied, &failed, remaining)?;
+    let differ = run.still_differing(state, &sel, &applied)?;
+    let beside = match installs(&sel) {
+        true => run.dock_newcomers(state, &rows, &mut failed)?,
+        false => 0,
+    };
+    run.say_run(journal::being_recorded());
+    run.say_left(&rows, &sel);
+    let code = report_applied((sel.len(), applied.len()), &failed, (differ, beside))?;
+    let rows = match installs(&sel) {
+        true => run.services_after_installs(state, rows)?,
+        false => rows,
+    };
+    unreadable_left_out(&rows);
+    let code = earlier.code(&applied, code);
+    Ok(unread_before(&unread, run.unreadable_code(&rows, code)))
+}
+
+fn unread_before(unread: &[AreaKind], code: i32) -> i32 {
     if unread.is_empty() {
-        return Ok(code);
+        return code;
     }
     ui::done(
         Mark::Warn,
         &format!(
             "{} could not be read before this run and {} left out.",
-            areas::names(&unread),
+            areas::names(unread),
             if unread.len() == 1 { "was" } else { "were" }
         ),
     );
-    Ok(1)
+    1
+}
+
+impl ApplyOptions {
+    fn commit_asked_for(self, ctx: &Ctx) -> Option<String> {
+        self.asked_by_another_mac()
+            .then(|| remote::head(ctx))
+            .flatten()
+    }
+
+    fn asked_by_another_mac(self) -> bool {
+        self.for_fleet || self.name_run
+    }
+
+    fn origin(self) -> Origin {
+        if self.for_fleet {
+            Origin::Remote(None)
+        } else {
+            Origin::Terminal
+        }
+    }
+}
+
+fn service_left_alone(r: &Row) -> bool {
+    r.entry.area() == AreaKind::Services && r.entry.unreadable == Some(Unreadable::LeftAlone)
+}
+
+fn unreadable_left_out(rows: &[Row]) {
+    if let Some(left) = not_readable(rows) {
+        note_unreadable(rows);
+        let rest = match count(rows, Status::Unreadable) {
+            _ if rows.iter().any(for_a_reason) => "",
+            1 => " and was left out",
+            _ => " and were left out",
+        };
+        ui::done(Mark::Warn, &format!("{left}{rest}."));
+    }
 }
 
 struct ApplyRun<'a> {
@@ -489,17 +756,74 @@ struct ApplyRun<'a> {
     filter: Option<&'a str>,
     options: ApplyOptions,
     areas: Vec<Box<dyn Area>>,
+    commit: Option<String>,
 }
 
 type Choice<'r> = ControlFlow<i32, Vec<&'r Row>>;
 
 impl ApplyRun<'_> {
+    fn say_run(&self, run: Option<u64>) {
+        if self.options.name_run {
+            ui::line(&journal::named(run));
+        }
+    }
+
+    fn say_left(&self, rows: &[Row], sel: &[&Row]) {
+        let count = undecided(rows, sel) + count(rows, Status::Unreadable);
+        if self.options.name_run && count > 0 {
+            ui::line(&journal::left_there(count));
+        }
+    }
+
+    fn earlier(&self, rows: &[Row]) -> Earlier {
+        let Some(commit) = self.commit.as_ref().filter(|_| self.options.name_run) else {
+            return Earlier::default();
+        };
+        let areas: Vec<String> = self.area.into_iter().map(String::from).collect();
+        earlier_runs(self.ctx, (commit, &areas), rows)
+    }
+
+    fn say_taken_back(&self, state: &State, rows: &[Row]) {
+        let commit = self.commit.as_ref().filter(|_| self.options.name_run);
+        if commit.is_some_and(|commit| journal::commit_taken_back(self.ctx, commit)) {
+            for r in super::taken_back(state, rows) {
+                ui::line(&journal::left_as_it_was(&r.entry.label));
+            }
+        }
+    }
+
+    fn unreadable_code(&self, rows: &[Row], code: i32) -> i32 {
+        if self.options.for_fleet && code == 0 && rows.iter().any(unreadable) {
+            return ONLY_UNREADABLE;
+        }
+        unreadable_code(rows, code)
+    }
+
+    fn listed_dependencies(&self) -> Vec<String> {
+        let packages = self.area.is_none_or(|a| a == AreaKind::Packages.name());
+        if !packages || self.filter.is_some() {
+            return Vec::new();
+        }
+        packages::listed_dependencies(self.ctx, &self.ctx.desired.formulae)
+    }
+
     fn scope(&self) -> String {
-        scope_words(self.area, self.filter)
+        let mut words = scope_words(self.area, self.filter);
+        if self.ctx.replace {
+            words.push_str(" --replace");
+        }
+        if self.ctx.no_quit {
+            words.push_str(" --no-quit");
+        }
+        if self.ctx.new_shell == areas::system::NewShell::Add {
+            words.push_str(" --add-shell");
+        }
+        words
     }
 
     fn described(&self, r: &Row) -> String {
-        area_by_kind(&self.areas, r.entry.area()).describe(self.ctx, &r.entry)
+        area_by_kind(&self.areas, r.entry.area())
+            .describe(self.ctx, &Veil::over(self.ctx).row(r).entry)
     }
 
     fn described_left_out(&self, r: &Row) -> String {
@@ -507,9 +831,14 @@ impl ApplyRun<'_> {
     }
 
     fn choose<'r>(&self, state: &mut State, rows: &'r [Row]) -> Result<Choice<'r>> {
-        let ApplyOptions { all, yes } = self.options;
+        let ApplyOptions { all, yes, .. } = self.options;
         let short = self.filter.map(|f| super::home_short(self.ctx, f));
-        let sel = selection(rows, Side::Repo, all, short.as_deref());
+        let mut sel = selection(rows, Side::Repo, all, short.as_deref());
+        let links = links_asked_for(self.ctx, rows, all, short.as_deref());
+        match crate::secrets::person(self.ctx) {
+            true => sel.extend(links),
+            false => links_that_stay(&links),
+        }
         let asking = !yes && self.ctx.interactive && ui::out().tty;
         let extra: Vec<&Row> = if asking && !all {
             left_out(rows, &sel)
@@ -521,6 +850,8 @@ impl ApplyRun<'_> {
         }
         print_plan(self.ctx, &self.areas, &sel);
         restart_note(&sel);
+        reload_note(self.ctx, &sel);
+        question_note(self.ctx, &sel);
         dock_note(rows, &sel);
         if yes && !all {
             pending_hint(rows, &sel, &self.scope(), false);
@@ -528,7 +859,30 @@ impl ApplyRun<'_> {
         if yes {
             return Ok(ControlFlow::Continue(sel));
         }
+        if changes_in(&sel) == 0 {
+            return self.nothing_in(state, rows, &sel, extra);
+        }
         self.confirm(state, rows, sel, extra)
+    }
+
+    fn nothing_in<'r>(
+        &self,
+        state: &mut State,
+        rows: &'r [Row],
+        sel: &[&Row],
+        extra: Vec<&'r Row>,
+    ) -> Result<Choice<'r>> {
+        if !extra.is_empty() {
+            return self.pick_left_out(state, rows, extra);
+        }
+        state.save(self.ctx.sys)?;
+        if !self.options.all {
+            pending_hint(rows, sel, &self.scope(), false);
+        }
+        ui::blank();
+        plan_summary(sel, 0);
+        let waiting = undecided(rows, sel);
+        Ok(ControlFlow::Break(plan_code(rows, sel, waiting)))
     }
 
     fn pick_left_out<'r>(
@@ -542,14 +896,16 @@ impl ApplyRun<'_> {
         if !self.options.all {
             pending_hint(rows, &[], &self.scope(), !extra.is_empty());
         }
+        note_unreadable(rows);
         let waiting = undecided(rows, &[]);
         if extra.is_empty() {
+            self.say_taken_back(state, rows);
             if waiting > 0 {
-                ui::done(Mark::Skip, &waiting_line("Nothing applied", waiting));
+                ui::done(Mark::Warn, &waiting_line("Nothing applied", waiting));
                 return Ok(ControlFlow::Break(2));
             }
-            nothing(ctx, rows, self.area, self.filter, "Nothing to apply.");
-            return Ok(ControlFlow::Break(0));
+            nothing(ctx, rows, self.area, self.filter, &nothing_to_apply(rows));
+            return Ok(ControlFlow::Break(self.unreadable_code(rows, 0)));
         }
         ui::blank();
         let answer = ui::ask(
@@ -563,23 +919,15 @@ impl ApplyRun<'_> {
         .to_lowercase();
         if !matches!(answer.as_str(), "p" | "pick") {
             if waiting > 0 {
-                ui::done(Mark::Skip, &waiting_line("Nothing applied", waiting));
+                ui::done(Mark::Warn, &waiting_line("Nothing applied", waiting));
                 return Ok(ControlFlow::Break(2));
             }
-            ui::done(Mark::Skip, "Nothing to apply.");
-            return Ok(ControlFlow::Break(0));
+            nothing(ctx, rows, self.area, self.filter, &nothing_to_apply(rows));
+            return Ok(ControlFlow::Break(self.unreadable_code(rows, 0)));
         }
-        let described: Vec<String> = extra.iter().map(|r| self.described_left_out(r)).collect();
-        match pick_rows(
-            "Apply which?",
-            extra.clone(),
-            &vec![false; extra.len()],
-            &|i, _| described[i].clone(),
-        )? {
-            Some(keep) if !keep.is_empty() => Ok(ControlFlow::Continue(
-                keep.into_iter().map(|i| extra[i]).collect(),
-            )),
-            _ => {
+        match self.pick_among(&[], &extra)? {
+            Some(keep) => Ok(ControlFlow::Continue(keep)),
+            None => {
                 ui::done(Mark::Skip, "Nothing done.");
                 Ok(ControlFlow::Break(2))
             }
@@ -600,14 +948,14 @@ impl ApplyRun<'_> {
                 pending_hint(rows, &sel, &self.scope(), false);
             }
             state.save(ctx.sys)?;
-            ui::failure(&self.needs_yes(sel.len()));
+            ui::failure(&self.needs_yes(changes_in(&sel)));
             return Ok(ControlFlow::Break(2));
         }
         if !all {
             pending_hint(rows, &sel, &self.scope(), !extra.is_empty());
         }
         ui::blank();
-        let question = format!("Apply {}?", n(sel.len(), "change", "changes"));
+        let question = format!("Apply {}?", n(changes_in(&sel), "change", "changes"));
         let can_pick = sel.len() > 1 || !extra.is_empty();
         let answer = if can_pick {
             ui::ask(&format!("{question} y yes, p pick, n no"), "no")?
@@ -632,6 +980,7 @@ impl ApplyRun<'_> {
     }
 
     fn pick_among<'r>(&self, sel: &[&'r Row], extra: &[&'r Row]) -> Result<Option<Vec<&'r Row>>> {
+        notable(self.ctx, extra);
         let list: Vec<&Row> = sel.iter().chain(extra.iter()).copied().collect();
         let start: Vec<bool> = (0..list.len()).map(|i| i < sel.len()).collect();
         let described: Vec<String> = list
@@ -655,13 +1004,7 @@ impl ApplyRun<'_> {
     }
 
     fn needs_yes(&self, changes: usize) -> ui::Failure {
-        let mut again = vec!["heimr apply".to_string()];
-        again.extend(self.area.map(String::from));
-        again.extend(self.filter.map(crate::output::shell_quote));
-        if self.options.all {
-            again.push("--all".into());
-        }
-        again.push("--yes".into());
+        let all = if self.options.all { " --all" } else { "" };
         ui::Failure {
             what: "Nothing applied".into(),
             why: vec![format!(
@@ -673,7 +1016,7 @@ impl ApplyRun<'_> {
                     format!("these {changes} changes")
                 }
             )],
-            commands: vec![again.join(" ")],
+            commands: vec![format!("heimr apply{}{all} --yes", self.scope())],
         }
     }
 
@@ -693,7 +1036,11 @@ impl ApplyRun<'_> {
         if moved.is_empty() {
             return Ok((applied, failed));
         }
-        let keys: HashSet<String> = moved.iter().map(|m| m.key.clone()).collect();
+        let keys: HashSet<String> = refused
+            .into_iter()
+            .filter(|r| moved.iter().any(|m| m.key == r.key))
+            .flat_map(|r| r.other_keys.into_iter().chain([r.key]))
+            .collect();
         let pairs: Vec<(PathBuf, PathBuf)> =
             moved.iter().flat_map(|m| m.moves.iter().cloned()).collect();
         let guard = ui::protect_asides(&pairs);
@@ -749,80 +1096,233 @@ impl ApplyRun<'_> {
         self.still_differing(state, &sel, &done.keys)
     }
 
+    fn services_after_installs(&self, state: &State, rows: Vec<Row>) -> Result<Vec<Row>> {
+        if !rows.iter().any(service_left_alone) {
+            return Ok(rows);
+        }
+        let mut fresh = collect(
+            self.ctx,
+            state,
+            Some(AreaKind::Services.name()),
+            self.filter,
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            let now = fresh.iter().position(|f| f.entry.id == row.entry.id);
+            let Some(now) = now.filter(|_| service_left_alone(&row)) else {
+                out.push(row);
+                continue;
+            };
+            let now = fresh.swap_remove(now);
+            if let (EntryId::Service(_, name), Status::New | Status::Apply | Status::Conflict) =
+                (&now.entry.id, now.status)
+            {
+                ui::note(&format!(
+                    "{} was left alone until the packages were installed; `heimr apply services {}` starts it now",
+                    now.entry.label,
+                    crate::output::shell_quote(name)
+                ));
+            }
+            out.push(now);
+        }
+        Ok(out)
+    }
+
     fn still_differing(
         &self,
         state: &State,
         sel: &[&Row],
         applied: &HashSet<String>,
     ) -> Result<usize> {
-        let touched: HashSet<AreaKind> = sel
-            .iter()
-            .filter(|r| applied.contains(&r.entry.key()))
-            .map(|r| r.entry.area())
-            .collect();
-        let mut remaining = 0;
-        for a in touched {
-            for r in collect(self.ctx, state, Some(a.name()), self.filter)? {
-                if applied.contains(&r.entry.key()) && r.status != Status::InSync {
-                    remaining += 1;
-                    ui::mark(
-                        Mark::Fail,
-                        &format!(
-                            "still differs: {} {} ({})",
-                            r.entry.area(),
-                            r.entry.label,
-                            detail(&r)
-                        ),
-                    );
-                }
+        let rows = differing(self.ctx, state, (sel, applied), self.filter)?;
+        let veil = Veil::over(self.ctx);
+        for r in &rows {
+            ui::mark(
+                Mark::Fail,
+                &format!(
+                    "still differs: {} {} ({})",
+                    r.entry.area(),
+                    r.entry.label,
+                    detail(&veil, r)
+                ),
+            );
+            if self.options.name_run {
+                ui::line(&journal::still_differs(&r.entry.label));
             }
         }
-        Ok(remaining)
+        Ok(rows.len())
     }
 }
 
-fn report_applied(
+pub fn differing(
+    ctx: &Ctx,
+    state: &State,
+    (sel, applied): (&[&Row], &HashSet<String>),
+    filter: Option<&str>,
+) -> Result<Vec<Row>> {
+    let touched: BTreeSet<AreaKind> = sel
+        .iter()
+        .filter(|r| applied.contains(&r.entry.key()))
+        .map(|r| r.entry.area())
+        .collect();
+    let mut out = Vec::new();
+    for a in touched {
+        let mut rows = collect(ctx, state, Some(a.name()), filter)?;
+        rows.retain(|r| applied.contains(&r.entry.key()) && r.status != Status::InSync);
+        drop_versioned(ctx, &mut rows);
+        out.extend(rows);
+    }
+    Ok(out)
+}
+
+pub struct Written {
+    pub held: Vec<String>,
+    pub differ: Vec<String>,
+}
+
+impl Written {
+    pub fn count(&self) -> usize {
+        self.held.len() + self.differ.len()
+    }
+}
+
+pub fn written(
+    ctx: &Ctx,
+    state: &State,
     sel: &[&Row],
     applied: &HashSet<String>,
+) -> Result<Written> {
+    let open = differing(ctx, state, (sel, applied), None)?;
+    let open: HashSet<String> = open.iter().map(|r| r.entry.key()).collect();
+    let written = sel.iter().filter(|r| applied.contains(&r.entry.key()));
+    let (differ, held): (Vec<&Row>, Vec<&Row>) =
+        written.partition(|r| open.contains(&r.entry.key()));
+    let labels = |rows: Vec<&Row>| rows.iter().map(|r| r.entry.label.clone()).collect();
+    Ok(Written {
+        held: labels(held),
+        differ: labels(differ),
+    })
+}
+
+pub fn still_differ(labels: &[String]) -> String {
+    let (differ, them) = match labels.len() {
+        1 => ("differs", "it"),
+        _ => ("differ", "them"),
+    };
+    format!(
+        "{} still {differ} after heimr wrote {them}: {}",
+        n(labels.len(), "entry", "entries"),
+        crate::agent::listing(labels)
+    )
+}
+
+#[derive(Default)]
+pub struct Earlier {
+    pub held: BTreeMap<u64, usize>,
+    differ: Vec<(String, String)>,
+}
+
+impl Earlier {
+    pub fn differ_beside(&self, applied: &HashSet<String>) -> Vec<String> {
+        let open = self.differ.iter().filter(|(key, _)| !applied.contains(key));
+        open.map(|(_, label)| label.clone()).collect()
+    }
+
+    fn say(&self) {
+        for (run, count) in &self.held {
+            ui::line(&journal::applied_before(*run, *count));
+        }
+    }
+
+    fn code(&self, applied: &HashSet<String>, code: i32) -> i32 {
+        let open = self.differ.iter().filter(|(key, _)| !applied.contains(key));
+        open.fold(code, |_, (key, label)| {
+            let area = key.split('/').next().unwrap_or_default();
+            ui::mark(Mark::Fail, &format!("still differs: {area} {label}"));
+            ui::line(&journal::still_differs(label));
+            1
+        })
+    }
+}
+
+pub fn earlier_runs(ctx: &Ctx, (commit, areas): (&str, &[String]), rows: &[Row]) -> Earlier {
+    let runs = journal::standing_at(ctx, commit, areas);
+    let written: HashSet<&String> = runs.values().flatten().collect();
+    let mine = rows.iter().filter(|r| written.contains(&r.entry.key()));
+    let (held, mut open): (Vec<&Row>, Vec<&Row>) = mine.partition(|r| r.status == Status::InSync);
+    let mut held: HashSet<String> = held.iter().map(|r| r.entry.key()).collect();
+    let all: Vec<String> = open.iter().map(|r| r.entry.key()).collect();
+    drop_versioned(ctx, &mut open);
+    let still = |key: &String| open.iter().any(|r| r.entry.key() == *key);
+    held.extend(all.into_iter().filter(|key| !still(key)));
+    let waits = |r: &&&Row| matches!(r.status, Status::Apply | Status::New | Status::Conflict);
+    let differ = open.iter().filter(waits);
+    let differ = differ.map(|r| (r.entry.key(), r.entry.label.clone()));
+    let counted = |keys: &Vec<String>| keys.iter().filter(|key| held.contains(*key)).count();
+    Earlier {
+        differ: differ.collect(),
+        held: runs.iter().map(|(at, keys)| (*at, counted(keys))).collect(),
+    }
+}
+
+fn drop_versioned<R: Borrow<Row>>(ctx: &Ctx, rows: &mut Vec<R>) {
+    let versioned = |r: &R| {
+        let r = r.borrow();
+        r.entry.id.package().is_some_and(|(kind, name)| {
+            crate::newer::KINDS.contains(&kind) && packages::listed_version(kind, name).is_some()
+        })
+    };
+    if !rows.iter().any(versioned) {
+        return;
+    }
+    let Ok(installed) = packages::read_installed(ctx.sys) else {
+        return;
+    };
+    rows.retain(|r| {
+        let id = r.borrow().entry.id.package();
+        id.is_none_or(|(kind, name)| installed.listed_with_version(kind, name).is_none())
+    });
+}
+
+fn report_applied(
+    (chosen, written): (usize, usize),
     failed: &[String],
-    remaining: usize,
+    (differ, beside): (usize, usize),
 ) -> Result<i32> {
-    let skipped = sel.len() - applied.len();
-    ui::done(
-        if skipped > 0 || remaining > 0 {
-            Mark::Fail
-        } else {
-            Mark::Ok
-        },
-        &format!(
-            "Applied {} of {}{}.",
-            applied.len(),
-            sel.len(),
-            if skipped > 0 {
-                format!(", {skipped} skipped or failed")
-            } else {
-                String::new()
-            }
-        ),
-    );
+    let skipped = chosen - written;
+    let mut said = format!("Applied {} of {chosen}", written.saturating_sub(differ));
+    if skipped > 0 {
+        said.push_str(&format!(", {skipped} skipped or failed"));
+    }
+    if differ > 0 {
+        let verb = if differ == 1 { "differs" } else { "differ" };
+        said.push_str(&format!(", {differ} still {verb}"));
+    }
+    let short = skipped + differ + beside > 0;
+    let mark = match short || !failed.is_empty() {
+        true => Mark::Fail,
+        false => Mark::Ok,
+    };
+    ui::done(mark, &format!("{said}."));
     if !failed.is_empty() {
         bail!(
             "{}{}",
             failed.join("\n"),
-            if applied.is_empty() {
+            if written == 0 {
                 ""
             } else {
                 "\nThe other areas were applied."
             }
         );
     }
-    Ok(if remaining > 0 || skipped > 0 { 1 } else { 0 })
+    Ok(i32::from(short))
 }
 
 pub struct Applied {
     pub keys: HashSet<String>,
     pub notes: Vec<String>,
     pub failed: Vec<String>,
+    pub missed: Option<String>,
     pub refused: Vec<areas::packages::Refusal>,
 }
 
@@ -833,11 +1333,19 @@ pub fn apply_selected(
     attended: bool,
 ) -> Result<Applied> {
     let areas = areas::all();
+    let _recording = journal::begin(ctx, Origin::of(attended));
     let mut run = apply_areas(ctx, &areas, sel, attended);
     if !attended {
         quiet_followups(&mut run.followups, &mut run.notes);
     }
-    run_followups(ctx, std::mem::take(&mut run.followups), attended);
+    let started = |f: &FollowUp| match f {
+        FollowUp::ReloadAgent(label) => run.applied.contains(&agent_key(label)),
+        _ => false,
+    };
+    run.followups.retain(|f| !started(f));
+    let failed = run_followups(ctx, std::mem::take(&mut run.followups), attended);
+    run.failed.extend(failed);
+    journal::after(ctx, &run.applied);
     remember_applied(ctx, &areas, sel, &run.applied, state)?;
     let incomplete = sel.iter().any(|r| !run.applied.contains(&r.entry.key()));
     let _forced = incomplete.then(ui::force);
@@ -848,8 +1356,13 @@ pub fn apply_selected(
         keys: run.applied,
         notes: run.notes,
         failed: run.failed,
+        missed: run.missed,
         refused: run.refused,
     })
+}
+
+fn agent_key(label: &str) -> String {
+    EntryId::Service(areas::services::ServiceKind::Agent, label.to_string()).key()
 }
 
 #[derive(Default)]
@@ -858,11 +1371,13 @@ struct AreaRun {
     followups: Vec<FollowUp>,
     notes: Vec<String>,
     failed: Vec<String>,
+    missed: Option<String>,
     refused: Vec<areas::packages::Refusal>,
 }
 
 fn apply_areas(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row], attended: bool) -> AreaRun {
     let mut run = AreaRun::default();
+    let mut dock = Vec::new();
     for a in areas {
         let mine: Vec<&Entry> = sel
             .iter()
@@ -879,15 +1394,37 @@ fn apply_areas(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row], attended: bool)
                 n(mine.len(), "change", "changes")
             ));
         }
-        let fresh = after_installs(ctx, a.as_ref(), &mine, &run.applied);
-        let mine: Vec<&Entry> = fresh.as_ref().map_or(mine, |f| f.iter().collect());
+        if a.kind() == AreaKind::Packages {
+            dock = dock_now(ctx, sel);
+        }
+        let now = reread(ctx, a.as_ref());
+        let installed = run.applied.iter().any(|k| k.starts_with("packages/"));
+        let seen = if a.kind() == AreaKind::Dock && installed {
+            &dock
+        } else {
+            &now
+        };
+        let (mine, changed): (Vec<&Entry>, Vec<&Entry>) =
+            mine.into_iter().partition(|e| as_planned(e, seen));
+        let changed: Vec<String> = changed.iter().map(|e| changed_since(e)).collect();
+        run.missed = run.missed.or(changed.first().cloned());
+        run.notes.extend(changed);
+        if mine.is_empty() {
+            continue;
+        }
+        let fresh = after_installs(a.as_ref(), &mine, &now, &run.applied);
+        let mine: Vec<&Entry> = fresh.unwrap_or(mine);
+        let earlier = journal::before(ctx, &mine, &now);
         let done = match a.apply(ctx, &mine) {
             Ok(d) => d,
             Err(e) => {
+                run.notes.extend(earlier);
                 run.failed.push(format!("{}: {e:#}", a.kind()));
                 continue;
             }
         };
+        run.notes.extend(about_written(earlier, &mine, &done));
+        run.missed = run.missed.or_else(|| why_missed(&mine, &done));
         run.applied.extend(done.keys);
         run.followups.extend(done.followups);
         run.notes.extend(done.notes);
@@ -896,21 +1433,93 @@ fn apply_areas(ctx: &Ctx, areas: &[Box<dyn Area>], sel: &[&Row], attended: bool)
     run
 }
 
-fn after_installs(
-    ctx: &Ctx,
-    area: &dyn Area,
-    mine: &[&Entry],
-    applied: &HashSet<String>,
-) -> Option<Vec<Entry>> {
-    if area.kind() != AreaKind::Dock || applied.is_empty() {
-        return None;
-    }
-    let mut now = area.entries(ctx).ok()?;
-    now.retain(|e| e.unreadable.is_none() && mine.iter().any(|m| m.key() == e.key()));
-    (now.len() == mine.len()).then_some(now)
+fn about_written(mut notes: Vec<String>, mine: &[&Entry], done: &areas::Done) -> Vec<String> {
+    let missed = mine.iter().filter(|e| !done.keys.contains(&e.key()));
+    let missed: Vec<String> = missed.map(|e| format!("{}: ", e.label)).collect();
+    notes.retain(|note| !missed.iter().any(|label| note.starts_with(label)));
+    notes
 }
 
-fn quiet_followups(followups: &mut Vec<FollowUp>, notes: &mut Vec<String>) {
+fn changed_since(e: &Entry) -> String {
+    format!(
+        "{}: changed on this Mac since heimr read it, nothing written",
+        e.label
+    )
+}
+
+fn why_missed(mine: &[&Entry], done: &areas::Done) -> Option<String> {
+    let missed: Vec<String> = mine
+        .iter()
+        .filter(|e| !done.keys.contains(&e.key()))
+        .map(|e| format!("{}: ", e.label))
+        .collect();
+    if missed.is_empty() {
+        return None;
+    }
+    done.notes
+        .iter()
+        .find(|note| missed.iter().any(|label| note.starts_with(label)))
+        .or(done.notes.last())
+        .cloned()
+}
+
+fn dock_now(ctx: &Ctx, sel: &[&Row]) -> Vec<Entry> {
+    if !sel.iter().any(|r| r.entry.area() == AreaKind::Dock) {
+        return Vec::new();
+    }
+    areas::all()
+        .iter()
+        .find(|a| a.kind() == AreaKind::Dock)
+        .map(|a| reread(ctx, a.as_ref()))
+        .unwrap_or_default()
+}
+
+fn reread(ctx: &Ctx, area: &dyn Area) -> Vec<Entry> {
+    if area.kind() == AreaKind::Packages {
+        return Vec::new();
+    }
+    area.entries(ctx).unwrap_or_default()
+}
+
+fn as_planned(planned: &Entry, now: &[Entry]) -> bool {
+    if planned.area() == AreaKind::Services {
+        return true;
+    }
+    let Some(now) = now.iter().find(|e| e.id == planned.id) else {
+        return true;
+    };
+    if now.unreadable.is_some() {
+        return now.area() != AreaKind::Files;
+    }
+    let mac = now.mac_canon();
+    mac == planned.mac_canon() || mac == planned.repo_canon()
+}
+
+fn after_installs<'e>(
+    area: &dyn Area,
+    mine: &[&'e Entry],
+    now: &'e [Entry],
+    applied: &HashSet<String>,
+) -> Option<Vec<&'e Entry>> {
+    if applied.is_empty() {
+        return None;
+    }
+    if area.kind() == AreaKind::DefaultApps {
+        let readable = |id: &EntryId| now.iter().find(|e| e.id == *id && e.unreadable.is_none());
+        let found = mine.iter().map(|m| readable(&m.id).unwrap_or(m));
+        return Some(found.collect());
+    }
+    if area.kind() != AreaKind::Dock {
+        return None;
+    }
+    let fresh: Vec<&Entry> = now
+        .iter()
+        .filter(|e| e.unreadable.is_none() && mine.iter().any(|m| m.key() == e.key()))
+        .collect();
+    (fresh.len() == mine.len()).then_some(fresh)
+}
+
+pub(super) fn quiet_followups(followups: &mut Vec<FollowUp>, notes: &mut Vec<String>) {
     if followups.contains(&FollowUp::ActivateSettings) {
         notes.push(
             "Finder and the menu bar show the change after their next restart, at the latest after the next login"
@@ -922,13 +1531,16 @@ fn quiet_followups(followups: &mut Vec<FollowUp>, notes: &mut Vec<String>) {
         );
     }
     followups.retain(|f| match f {
-        FollowUp::RestartApp(p) | FollowUp::LaunchApp(p) => {
-            notes.push(format!(
+        FollowUp::RestartApp(p) | FollowUp::LaunchApp { process: p, .. } => {
+            let note = format!(
                 "{p} keeps its old values until it is restarted; unattended runs restart no apps"
-            ));
+            );
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
             false
         }
-        FollowUp::KillSystemUIServer => false,
+        FollowUp::KillSystemUIServer | FollowUp::WriteAgain { .. } => false,
         _ => true,
     });
 }
@@ -1005,21 +1617,59 @@ fn terminal_app(process: &str) -> bool {
     TERMINALS.contains(&process.to_lowercase().as_str())
 }
 
-fn running(ctx: &Ctx, process: &str) -> bool {
-    ctx.sys
-        .run("pgrep", &["-x", process])
-        .map(|o| o.ok())
-        .unwrap_or(false)
+pub fn process_pattern(process: &str) -> String {
+    let mut out = String::new();
+    for c in process.chars() {
+        if r"\.[(*+?{^$|)".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
-fn ancestors(ctx: &Ctx) -> Option<Vec<String>> {
+#[derive(Default)]
+struct Running {
+    names: Vec<String>,
+    pids: Vec<String>,
+}
+
+fn running(ctx: &Ctx, process: &str, uid: Option<&str>) -> Option<Running> {
+    let mut names = vec![process.to_string(), composed(process), decomposed(process)];
+    names.sort();
+    names.dedup();
+    let mut found = Running::default();
+    for name in names {
+        let pattern = process_pattern(&name);
+        let mut args = uid.map_or(Vec::new(), |uid| vec!["-U", uid]);
+        args.extend(["-x", &pattern]);
+        let out = ctx.sys.run("pgrep", &args).ok()?;
+        match out.code {
+            0 => {
+                let pids = out.stdout_str();
+                found.pids.extend(pids.split_whitespace().map(String::from));
+                found.names.push(name);
+            }
+            1 => {}
+            _ => return None,
+        }
+    }
+    Some(found)
+}
+
+struct Processes {
+    above_here: Vec<String>,
+    all: Vec<String>,
+}
+
+fn processes(ctx: &Ctx) -> Option<Processes> {
     let out = ctx
         .sys
-        .run("ps", &["-A", "-o", "pid=,ppid=,comm="])
+        .run_env("ps", &["-A", "-o", "pid=,ppid=,comm="], &UTF8)
         .ok()
         .filter(|o| o.ok())?;
     let mut parents: HashMap<u32, (u32, String)> = HashMap::new();
-    for line in out.stdout_str().lines() {
+    for line in composed(&out.stdout_str()).lines() {
         let Some((pid, rest)) = line.trim_start().split_once(char::is_whitespace) else {
             continue;
         };
@@ -1030,17 +1680,21 @@ fn ancestors(ctx: &Ctx) -> Option<Vec<String>> {
             parents.insert(pid, (ppid, comm.trim().to_string()));
         }
     }
+    let all = parents.values().map(|(_, comm)| comm.clone()).collect();
     let mut chain = Vec::new();
     let mut at = std::process::id();
     while let Some((parent, comm)) = parents.remove(&at) {
         chain.push(comm);
         at = parent;
     }
-    Some(chain)
+    Some(Processes {
+        above_here: chain,
+        all,
+    })
 }
 
 fn is_ancestor(ancestors: &[String], process: &str) -> bool {
-    let wanted = process.to_lowercase();
+    let wanted = composed(process).to_lowercase();
     ancestors.iter().any(|path| {
         let path = Path::new(path);
         path.file_name()
@@ -1054,31 +1708,42 @@ fn is_ancestor(ancestors: &[String], process: &str) -> bool {
     })
 }
 
-pub fn run_followups(ctx: &Ctx, followups: Vec<FollowUp>, attended: bool) {
+#[must_use]
+pub fn run_followups(ctx: &Ctx, followups: Vec<FollowUp>, attended: bool) -> Vec<String> {
     let mut seen: HashSet<FollowUp> = HashSet::new();
     let list: Vec<FollowUp> = followups
         .into_iter()
         .filter(|f| seen.insert(f.clone()))
         .collect();
     system_followups(ctx, &list, attended);
-    let mut lineage: Option<Option<Vec<String>>> = None;
+    let mut failed = Vec::new();
+    let mut listed: Option<Option<Processes>> = None;
     for f in &list {
         match f {
-            FollowUp::RestartApp(p) | FollowUp::LaunchApp(p) if !safe_process(p) => {
+            FollowUp::RestartApp(p) | FollowUp::LaunchApp { process: p, .. }
+                if !safe_process(p) =>
+            {
                 ui::warn(&format!("{p} is not a process heimr restarts or launches"));
             }
-            FollowUp::RestartApp(p) => restart_app(ctx, p, &mut lineage),
-            FollowUp::LaunchApp(p) => {
-                let app = Path::new("/Applications").join(format!("{p}.app"));
-                if ctx.sys.exists(&app) && !running(ctx, p) {
-                    ui::progress(&format!("launching {p}"));
-                    let _ = ctx.sys.run("open", &["-a", p]);
-                }
+            FollowUp::RestartApp(p) => restart_app(ctx, p, &mut listed, &values_of(&list, p)),
+            FollowUp::LaunchApp { process, domain } => launch_app(ctx, process, domain),
+            FollowUp::ReloadAgent(label) => {
+                failed.extend(areas::services::reload(ctx, label).err())
             }
             FollowUp::Note(n) => ui::note(n),
             _ => {}
         }
     }
+    failed
+}
+
+fn values_of<'a>(list: &'a [FollowUp], app: &str) -> Vec<&'a Write> {
+    list.iter()
+        .filter_map(|f| match f {
+            FollowUp::WriteAgain { process, write } if process == app => Some(write),
+            _ => None,
+        })
+        .collect()
 }
 
 fn system_followups(ctx: &Ctx, list: &[FollowUp], attended: bool) {
@@ -1115,12 +1780,19 @@ fn activate_settings(ctx: &Ctx, reload: bool) {
     }
 }
 
-fn restart_app(ctx: &Ctx, p: &str, lineage: &mut Option<Option<Vec<String>>>) {
-    if !running(ctx, p) {
+fn restart_app(ctx: &Ctx, p: &str, listed: &mut Option<Option<Processes>>, values: &[&Write]) {
+    let uid = agent::uid(ctx).ok();
+    let Some(found) = running(ctx, p, uid.as_deref()) else {
+        ui::note(&format!(
+            "heimr could not tell whether {p} is running; if it is, quit and reopen it to see the change"
+        ));
+        return;
+    };
+    if found.names.is_empty() {
         return;
     }
-    let chain = lineage.get_or_insert_with(|| ancestors(ctx));
-    if chain.as_deref().is_some_and(|c| is_ancestor(c, p)) {
+    let listed = listed.get_or_insert_with(|| processes(ctx)).as_ref();
+    if listed.is_some_and(|l| is_ancestor(&l.above_here, p)) {
         ui::note(&format!(
             "{p} runs this heimr, so it is not restarted; quit and reopen it to see the change"
         ));
@@ -1133,15 +1805,120 @@ fn restart_app(ctx: &Ctx, p: &str, lineage: &mut Option<Option<Vec<String>>>) {
             "{p} keeps running (--no-quit); quit and reopen it to see the change"
         ));
     } else {
+        let bundles = listed.map(|l| bundles_of(&l.all, p)).unwrap_or_default();
         ui::progress(&format!("restarting {p}"));
-        let _ = ctx.sys.run("killall", &[p]);
-        for _ in 0..20 {
-            if !running(ctx, p) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
+        if quit_and_write(ctx, p, &found, uid.as_deref(), values) {
+            reopen(ctx, p, &bundles);
+        } else {
+            ui::warn(&format!(
+                "{p} has not quit after {} seconds, so heimr does not open it again; open it yourself once it has quit, and see with `heimr status` whether it saved its old values",
+                QUIT_WAIT.as_secs()
+            ));
         }
-        let _ = ctx.sys.run("open", &["-a", p]);
+    }
+}
+
+fn quit_and_write(
+    ctx: &Ctx,
+    p: &str,
+    found: &Running,
+    uid: Option<&str>,
+    values: &[&Write],
+) -> bool {
+    let mut settled = areas::apps::settled(ctx, p);
+    settled.retain(|write| !values.contains(&write));
+    for name in &found.names {
+        let _ = ctx.sys.run("killall", &[name]);
+    }
+    let gone = has_quit(ctx, p, uid, &found.pids);
+    for write in values.iter().copied().chain(&settled) {
+        let _ = write.run(ctx);
+    }
+    gone
+}
+
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+
+fn has_quit(ctx: &Ctx, p: &str, uid: Option<&str>, pids: &[String]) -> bool {
+    let start = Instant::now();
+    loop {
+        let left = running(ctx, p, uid).unwrap_or_default();
+        if !left.pids.iter().any(|pid| pids.contains(pid)) {
+            return true;
+        }
+        if start.elapsed() >= QUIT_WAIT {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+fn launch_app(ctx: &Ctx, process: &str, domain: &str) {
+    let uid = agent::uid(ctx).ok();
+    if running(ctx, process, uid.as_deref()).is_none_or(|found| !found.names.is_empty()) {
+        return;
+    }
+    let plain = Path::new("/Applications").join(format!("{process}.app"));
+    let by_name = ctx.sys.exists(&plain);
+    let path = (!by_name)
+        .then(|| app_of(ctx, process, domain))
+        .flatten()
+        .map(|p| p.to_string_lossy().into_owned());
+    let args = match &path {
+        Some(path) => vec![path.as_str()],
+        None if by_name => vec!["-a", process],
+        None => vec!["-b", domain],
+    };
+    ui::progress(&format!("launching {process}"));
+    if !ctx.sys.run("open", &args).is_ok_and(|o| o.ok()) {
+        ui::warn(&if by_name || path.is_some() {
+            format!("{process} could not be started; open it yourself")
+        } else {
+            format!("heimr found no app named {process} or with the identifier {domain}, so it started nothing; open it yourself")
+        });
+    }
+}
+
+fn app_of(ctx: &Ctx, process: &str, domain: &str) -> Option<PathBuf> {
+    let apps = by_hand::installed_apps(ctx);
+    let wanted = by_hand::app_key(process);
+    let named = |app: &&PathBuf| {
+        app.file_name()
+            .is_some_and(|n| by_hand::app_key(&n.to_string_lossy()) == wanted)
+    };
+    let with_id = |app: &&PathBuf| {
+        by_hand::bundle_id(ctx, app).is_some_and(|id| id.eq_ignore_ascii_case(domain))
+    };
+    apps.iter()
+        .find(named)
+        .or_else(|| apps.iter().find(with_id))
+        .cloned()
+}
+
+fn bundles_of(all: &[String], process: &str) -> Vec<String> {
+    let inside = format!("/Contents/MacOS/{}", composed(process));
+    let mut found: Vec<String> = all
+        .iter()
+        .filter_map(|comm| comm.strip_suffix(&inside))
+        .filter(|bundle| bundle.ends_with(".app"))
+        .map(String::from)
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn reopen(ctx: &Ctx, process: &str, bundles: &[String]) {
+    let by_name = ["-a", process];
+    let mut calls: Vec<Vec<&str>> = bundles.iter().map(|b| vec![b.as_str()]).collect();
+    if calls.is_empty() {
+        calls.push(by_name.to_vec());
+    }
+    let opened = |args: &Vec<&str>| ctx.sys.run("open", args).is_ok_and(|o| o.ok());
+    if !calls.iter().all(opened) {
+        ui::warn(&format!(
+            "{process} was quit for the change and could not be opened again; open it yourself"
+        ));
     }
 }
 

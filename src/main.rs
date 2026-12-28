@@ -2,12 +2,16 @@
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use heimr::areas::services::ServiceKind;
+use heimr::areas::system::NewShell;
+use heimr::default_app_commands;
 use heimr::model::DockSide;
 use heimr::search::{self, Kind};
+use heimr::service_commands::{self, Verb};
 use heimr::system::RealSystem;
 use heimr::{
-    agent, bootstrap, casks, commands, ctx::Ctx, doctor, edit, fleet, hook, record, remote, repo,
-    setup, state::State,
+    agent, bootstrap, casks, commands, ctx::Ctx, doctor, edit, fleet, hook, machines, record,
+    remote, repo, setup, state::State, trusted_keys,
 };
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -20,7 +24,7 @@ const SHORT_WAIT: Duration = Duration::from_secs(1);
     name = "heimr",
     version,
     about = "Keep your Macs in sync with a Git repository, in both directions.",
-    long_about = "heimr keeps a Mac in sync with a Git repository that describes its packages, preference keys, apps, appearance, menu bar, Terminal, Dock, wallpaper, dotfiles, Touch ID for sudo and the settings for running without a display. It compares three values per entry (repo, Mac and last-synced value), applies the repo to the Mac and captures the Mac into the repo. heimr fleet asks other Macs to run plan, apply, upgrade or doctor."
+    long_about = "heimr keeps a Mac in sync with a Git repository that describes its packages, services, default apps, preference keys, apps, appearance, menu bar, Terminal, Dock, wallpaper, dotfiles, Touch ID for sudo, the settings for running without a display and system values such as the computer name, the firewall and the time zone. It compares three values per entry (repo, Mac and last-synced value), applies the repo to the Mac and captures the Mac into the repo. heimr fleet asks other Macs to run plan, apply, upgrade or doctor."
 )]
 struct Cli {
     #[arg(
@@ -30,6 +34,13 @@ struct Cli {
         help = "Repository with heimr.toml (default: HEIMR_REPO, then the current directory if it has one, then ~/.config/heimr/repo)"
     )]
     repo: Option<PathBuf>,
+    #[arg(
+        long,
+        global = true,
+        value_name = "NAME",
+        help = "Repository by the name heimr projects add gave it, instead of --repo; projects, init, bootstrap and login-items take none"
+    )]
+    project: Option<String>,
     #[arg(
         long,
         global = true,
@@ -47,7 +58,7 @@ struct Cli {
     #[arg(
         long,
         global = true,
-        help = "Machine-readable output, for status and plan"
+        help = "Machine-readable output, for status, plan, login-items, services list, default-app list, machine list, profile list, fleet status, fleet plan and fleet doctor"
     )]
     json: bool,
     #[arg(
@@ -111,6 +122,22 @@ fn early_flags(args: &[String]) -> (heimr::ui::Choice, heimr::ui::Flags) {
     (choice, flags)
 }
 
+fn early_prefix(args: &[String]) -> String {
+    let mut found: [Option<String>; 4] = Default::default();
+    let mut words = args.iter().skip(1);
+    while let Some(w) = words.next().filter(|w| *w != "--") {
+        for (name, value) in REPEATED.iter().zip(&mut found) {
+            match w.strip_prefix(name) {
+                Some("") => *value = words.next().cloned(),
+                Some(rest) if rest.starts_with('=') => *value = Some(rest[1..].to_string()),
+                _ => continue,
+            }
+            break;
+        }
+    }
+    prefix(&found)
+}
+
 fn clap_exit(e: clap::Error, args: &[String]) -> i32 {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
@@ -133,8 +160,35 @@ fn clap_exit(e: clap::Error, args: &[String]) -> i32 {
         ErrorKind::MissingRequiredArgument => {
             missing_argument(&e.to_string(), &command_base(&path))
         }
+        ErrorKind::UnknownArgument => unknown_argument(&e.to_string(), &root, args),
         _ => wrong_usage(&e.to_string(), &command_base(&path)),
     }
+}
+
+fn unknown_argument(text: &str, root: &clap::Command, args: &[String]) -> i32 {
+    let option = text
+        .lines()
+        .next()
+        .and_then(|l| l.split('\'').nth(1))
+        .filter(|o| o.starts_with('-') && o.len() > 1);
+    let Some(option) = option else {
+        let (_, path) = heimr::help::find(root, args);
+        return wrong_usage(text, &command_base(&path));
+    };
+    let place = heimr::help::place_of(root, args, option);
+    let Some((command, words)) = heimr::help::moved_behind(root, args) else {
+        return wrong_usage(text, &command_base(&place));
+    };
+    let words: Vec<String> = words
+        .iter()
+        .map(|w| heimr::output::shell_quote(w))
+        .collect();
+    heimr::ui::failure(&heimr::ui::Failure {
+        what: format!("{option} goes after {command}"),
+        why: Vec::new(),
+        commands: vec![format!("heimr {}", words.join(" "))],
+    });
+    2
 }
 
 fn command_base(path: &[String]) -> String {
@@ -223,16 +277,19 @@ fn wrong_usage(text: &str, base: &str) -> i32 {
 }
 
 const AREA_HELP: &str =
-    "One of files, sudo, packages, defaults, apps, appearance, menubar, terminal, dock, wallpaper, headless; any other word is taken as the filter";
+    "One of files, sudo, packages, services, default_apps, defaults, apps, appearance, menubar, terminal, dock, wallpaper, headless, system; any other word is taken as the filter";
 const FILTER_HELP: &str = "An entry id, the domain or folder that holds it, a word or phrase from its label, or a package name";
-const MODE_HELP: &str = "read: plan and doctor; settings: also apply settings; manage: also packages, files, Terminal and upgrade, at signed commits";
+const MODE_HELP: &str = "read: plan and doctor; settings: also apply settings; manage: also packages, services, default apps for mail and links, files, Terminal and upgrade, at signed commits";
+const KIND_HELP: &str = "browser, mail, an extension such as .md, a scheme such as ssh: or a type such as public.plain-text";
 const TO_HELP: &str = "Layer to write to: here, shared, profile:<name> or machine:<name>";
+const REMOVE_FROM_HELP: &str = "Remove it from this layer only: here, shared, profile:<name> or machine:<name> (default: every layer this Mac uses)";
 const PREFER_HELP: &str =
     "Which side wins when the same value changed here and on the remote: remote, or local for this Mac";
 const APPLY_AREAS_HELP: &str = "Only these areas for apply, e.g. defaults,dock";
 const FOR_HELP: &str = "Switch off automatically after this long, e.g. 2h or 7d";
-const POLL_HELP: &str = "Look for requests this often; 0 looks with each agent run (default: 60)";
-const WEB_HELP: &str = "Web address of your Git host, for the page that takes deploy keys";
+const POLL_HELP: &str =
+    "Look for requests this often, 30 at least; 0 looks with each agent run (default: 60)";
+const WEB_HELP: &str = "Web address of your Git host, for the page that takes deploy keys; heimr may also send your token for the Git host there";
 
 fn area_filter(area: Option<String>, filter: Vec<String>) -> (Option<String>, Option<String>) {
     let mut words = filter;
@@ -275,10 +332,12 @@ enum Cmd {
     Plan(PlanArgs),
     #[command(about = "Make the Mac match the repo where the repo changed")]
     Apply(ApplyArgs),
+    #[command(about = "Take back what the last apply changed on this Mac")]
+    Undo(UndoArgs),
     #[command(about = "Write this Mac's side into the repo where the Mac changed")]
     Capture(CaptureArgs),
     #[command(
-        about = "Upgrade outdated packages, Rust toolchains and heimr itself; asks first, and answering p lets you choose which"
+        about = "Upgrade outdated packages, extensions, Rust toolchains and heimr itself; asks first, and answering p lets you choose which"
     )]
     Upgrade(UpgradeArgs),
     #[command(
@@ -291,20 +350,33 @@ enum Cmd {
     Search(SearchArgs),
     #[command(about = "Add a package to heimr.toml, sorted, comments kept")]
     Add(AddArgs),
+    #[command(about = "Take over the packages and services of a Brewfile into heimr.toml")]
+    Import(ImportArgs),
     #[command(about = "Take a package out of heimr.toml without uninstalling it")]
     Remove(RemoveArgs),
+    #[command(about = "Put a package you installed on purpose on the ignore list")]
+    Ignore(IgnoreArgs),
+    #[command(about = "Take a package off the ignore list")]
+    Unignore(UnignoreArgs),
     #[command(about = "Set a preference key in the repo, typed like the value the Mac has")]
     Set(SetArgs),
     #[command(about = "Stop managing a preference key; the Mac keeps its value")]
     Unset(UnsetArgs),
     #[command(about = "Require a preference key to be absent (factory setting)")]
-    Reset {
-        #[arg(help = "Preference domain such as com.apple.dock")]
-        domain: String,
-        #[arg(help = "The key, as defaults read shows it")]
-        key: String,
-        #[arg(long, value_name = "LAYER", help = TO_HELP)]
-        to: Option<String>,
+    Reset(ResetArgs),
+    #[command(
+        about = "Services that start at login: those of Homebrew formulae and your own launch agents"
+    )]
+    Services {
+        #[command(subcommand)]
+        cmd: ServicesCmd,
+    },
+    #[command(
+        about = "The apps macOS opens web pages, mail, links and kinds of files with, in the repo"
+    )]
+    DefaultApp {
+        #[command(subcommand)]
+        cmd: DefaultAppCmd,
     },
     #[command(about = "Edit the Dock lists in the repo")]
     Dock {
@@ -336,7 +408,7 @@ enum Cmd {
     Check {
         #[arg(
             long,
-            help = "Also load the staged heimr.toml for every machine (used by the pre-commit hook)"
+            help = "Also check the staged files and load the staged heimr.toml for every machine (used by the pre-commit hook)"
         )]
         staged: bool,
     },
@@ -368,7 +440,17 @@ enum Cmd {
         )]
         remote: bool,
     },
-    #[command(about = "Install Command Line Tools and Homebrew, prepare a key for the Git host")]
+    #[command(
+        about = "Show the apps macOS opens at login and the programs it lets run in the background, after asking for administrator rights"
+    )]
+    LoginItems,
+    #[command(
+        about = "Take heimr off this Mac: the agent, remote control, the Git hook, its notes, logs and keys; settings, packages, dotfiles and the repository stay"
+    )]
+    Uninstall(UninstallArgs),
+    #[command(
+        about = "Install Command Line Tools and, except on an Intel Mac, Homebrew, and prepare a key for the Git host"
+    )]
     Bootstrap {
         #[arg(
             long,
@@ -397,10 +479,32 @@ enum Cmd {
         )]
         new: bool,
     },
+    #[command(
+        about = "Name the repositories you control other Macs from, and pick one with --project"
+    )]
+    Projects {
+        #[command(subcommand)]
+        cmd: ProjectsCmd,
+    },
+    #[command(about = "List, add, rename and remove the [machine] sections of heimr.toml")]
+    Machine {
+        #[command(subcommand)]
+        cmd: MachineCmd,
+    },
+    #[command(about = "List, add, rename and remove profiles, and give them to Macs")]
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
     #[command(about = "Fetch, combine this Mac's commits with the new ones, then show the status")]
     Sync {
         #[arg(long, value_name = "SIDE", help = PREFER_HELP)]
         prefer: Option<String>,
+        #[arg(
+            long,
+            help = "Take the new commits and stop, without showing what differs"
+        )]
+        no_status: bool,
     },
     #[command(
         about = "Run heimr check, refresh the catalog, then git add and commit with a generated message"
@@ -443,6 +547,11 @@ enum Cmd {
     Headless {
         #[command(subcommand)]
         cmd: HeadlessCmd,
+    },
+    #[command(about = "Switch Touch ID for sudo on this Mac on or off, here and in the repo")]
+    Sudo {
+        #[command(subcommand)]
+        cmd: SudoCmd,
     },
     #[command(
         about = "The keys that sign heimr's own releases, checked before heimr updates itself"
@@ -526,6 +635,11 @@ struct ApplyArgs {
         help = "Leave apps running whose values changed; they read the new values when reopened"
     )]
     no_quit: bool,
+    #[arg(
+        long,
+        help = "Add a login shell from Homebrew to /etc/shells without asking; with --yes alone it stays out"
+    )]
+    add_shell: bool,
     #[arg(long, hide = true)]
     password_stdin: bool,
 }
@@ -543,11 +657,56 @@ impl ApplyArgs {
         }
         let (area, filter) = area_filter(self.area, self.filter);
         ctx.replace = self.replace;
+        ctx.new_shell = match (self.add_shell, self.yes) {
+            (true, _) => NewShell::Add,
+            (false, true) => NewShell::Leave,
+            (false, false) => NewShell::Ask,
+        };
         ctx.no_quit = self.no_quit;
         let options = commands::ApplyOptions::default()
             .all(self.all)
-            .yes(self.yes);
+            .yes(self.yes)
+            .for_fleet(is_set(heimr::fleet::FOR_FLEET))
+            .name_run(is_set(heimr::fleet::NAME_RUN));
         commands::apply(ctx, state, area.as_deref(), filter.as_deref(), options)
+    }
+}
+
+#[derive(clap::Args)]
+struct UndoArgs {
+    #[arg(help = AREA_HELP)]
+    area: Option<String>,
+    #[arg(help = FILTER_HELP)]
+    filter: Vec<String>,
+    #[arg(
+        long,
+        conflicts_with_all = ["area", "filter", "packages", "yes", "no_quit"],
+        help = "List the recorded runs of apply and change nothing"
+    )]
+    list: bool,
+    #[arg(long, help = "Also remove packages that run installed")]
+    packages: bool,
+    #[arg(short = 'y', long, help = "Do not ask before writing")]
+    yes: bool,
+    #[arg(
+        long,
+        help = "Leave apps running whose values changed; they read the old values when reopened"
+    )]
+    no_quit: bool,
+}
+
+impl UndoArgs {
+    fn run(self, ctx: &mut Ctx, state: &mut State) -> Result<i32> {
+        if self.list {
+            return commands::undo_list(ctx);
+        }
+        let (area, filter) = area_filter(self.area, self.filter);
+        ctx.no_quit = self.no_quit;
+        let options = commands::UndoOptions::default()
+            .packages(self.packages)
+            .yes(self.yes)
+            .name_run(is_set(heimr::fleet::NAME_RUN));
+        commands::undo(ctx, state, area.as_deref(), filter.as_deref(), options)
     }
 }
 
@@ -576,6 +735,11 @@ struct CaptureArgs {
         help = "Write without asking which entries to take or which layer they go to"
     )]
     yes: bool,
+    #[arg(
+        long,
+        help = "Store the new lines of a file with references without asking, even if a secret could be in there"
+    )]
+    allow_text: bool,
 }
 
 impl CaptureArgs {
@@ -586,6 +750,7 @@ impl CaptureArgs {
             .to(self.to.as_deref())
             .move_in_sync(self.move_in_sync)
             .yes(self.yes)
+            .allow_text(self.allow_text)
             .asks_first(true);
         commands::capture_to(ctx, state, area.as_deref(), filter.as_deref(), options)
     }
@@ -595,7 +760,7 @@ impl CaptureArgs {
 struct UpgradeArgs {
     #[arg(
         value_name = "NAMES",
-        help = "Packages to upgrade, by name or id; none means everything that is behind"
+        help = "Packages to upgrade, by name or id; a source such as npm means all it has, and none means everything that is behind"
     )]
     names: Vec<String>,
     #[arg(
@@ -670,7 +835,7 @@ struct SearchArgs {
     offline: bool,
     #[arg(
         long,
-        default_value_t = 15,
+        default_value_t = search::USUAL_LIMIT,
         value_parser = search_limit,
         help = "Number of matches to show from Homebrew and from the App Store"
     )]
@@ -759,6 +924,30 @@ impl AddArgs {
 }
 
 #[derive(clap::Args)]
+struct ImportArgs {
+    #[arg(
+        value_name = "BREWFILE",
+        help = "The file, or - to read what another command pipes into heimr; without it ./Brewfile, ~/.Brewfile or ~/.config/homebrew/Brewfile"
+    )]
+    file: Option<String>,
+    #[arg(long, default_value = "shared", value_name = "LAYER", help = TO_HELP)]
+    to: String,
+    #[arg(long, short = 'y', help = "Do not ask before writing")]
+    yes: bool,
+}
+
+impl ImportArgs {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
+        let options = heimr::import::ImportOptions {
+            file: self.file.as_deref(),
+            to: &self.to,
+            yes: self.yes,
+        };
+        heimr::import::import(ctx, state, options)
+    }
+}
+
+#[derive(clap::Args)]
 struct RemoveArgs {
     #[arg(help = "The package as heimr.toml lists it; an App Store app by name or id")]
     name: String,
@@ -777,9 +966,10 @@ struct RemoveArgs {
 }
 
 impl RemoveArgs {
-    fn run(self, ctx: &Ctx) -> Result<i32> {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
         heimr::remove::remove(
             ctx,
+            state,
             heimr::remove::Removal {
                 name: &self.name,
                 kind: self.kind.as_deref(),
@@ -790,12 +980,40 @@ impl RemoveArgs {
 }
 
 #[derive(clap::Args)]
+struct IgnoreArgs {
+    #[arg(
+        required = true,
+        value_name = "PACKAGE",
+        help = "Packages as heimr status shows them, of any kind; an App Store app by name or id"
+    )]
+    names: Vec<String>,
+    #[arg(long, default_value = "shared", value_name = "LAYER", help = TO_HELP)]
+    to: String,
+}
+
+#[derive(clap::Args)]
+struct UnignoreArgs {
+    #[arg(
+        required = true,
+        value_name = "PACKAGE",
+        help = "Packages on the ignore list"
+    )]
+    names: Vec<String>,
+    #[arg(
+        long,
+        value_name = "LAYER",
+        help = "Change this layer only: here, shared, profile:<name> or machine:<name> (default: every layer this Mac uses)"
+    )]
+    to: Option<String>,
+}
+
+#[derive(clap::Args)]
 struct SetArgs {
     #[arg(
-        help = "Preference domain such as com.apple.dock; with --app the app's name, its domain or -"
+        help = "Preference domain such as com.apple.dock, or an area: appearance, default_apps, menubar, wallpaper, headless, system, sudo or manage; with --app the app's name, its domain or -"
     )]
     domain: String,
-    #[arg(help = "The key, as defaults read shows it")]
+    #[arg(help = "The key, as defaults read shows it, or the name of the setting in the area")]
     key: String,
     #[arg(
         allow_negative_numbers = true,
@@ -805,7 +1023,7 @@ struct SetArgs {
     #[arg(
         long = "type",
         value_name = "TYPE",
-        help = "bool, int, float or string when the Mac does not have the key yet"
+        help = "bool, int, float, string, date, data (Base64), list or dict (both JSON) when the Mac does not have the key yet"
     )]
     kind: Option<String>,
     #[arg(
@@ -820,6 +1038,19 @@ struct SetArgs {
         help = "Write under [apps.<name>.values] instead of [defaults]"
     )]
     app: Option<String>,
+    #[arg(
+        long = "domain",
+        value_name = "DOMAIN",
+        requires = "app",
+        help = "Domain of a new app, when heimr should not read it from the installed one"
+    )]
+    app_domain: Option<String>,
+    #[arg(
+        long,
+        value_name = "SUM",
+        help = "Checksum of the picture behind heimr set wallpaper url"
+    )]
+    sha256: Option<String>,
     #[arg(long, value_name = "LAYER", help = TO_HELP)]
     to: Option<String>,
 }
@@ -829,19 +1060,45 @@ impl SetArgs {
         let setting = edit::Setting::new(&self.domain, &self.key, &self.value)
             .ty(self.kind.as_deref())
             .host(self.host)
-            .app(self.app.as_deref());
+            .app(self.app.as_deref())
+            .app_domain(self.app_domain.as_deref())
+            .sha256(self.sha256.as_deref());
         edit::set(ctx, state, setting, self.to.as_deref())
+    }
+}
+
+#[derive(clap::Args)]
+struct ResetArgs {
+    #[arg(help = "Preference domain such as com.apple.dock")]
+    domain: String,
+    #[arg(help = "The key, as defaults read shows it")]
+    key: String,
+    #[arg(long, help = "Per-host key, as defaults -currentHost writes it")]
+    host: bool,
+    #[arg(long, value_name = "LAYER", help = TO_HELP)]
+    to: Option<String>,
+}
+
+impl ResetArgs {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
+        let what = edit::Unsetting {
+            domain: &self.domain,
+            key: &self.key,
+            host: self.host,
+            app: None,
+        };
+        edit::reset_key(ctx, state, &what, self.to.as_deref())
     }
 }
 
 #[derive(clap::Args)]
 struct UnsetArgs {
     #[arg(
-        help = "Preference domain such as com.apple.dock; with --app the app's name, its domain or -"
+        help = "Preference domain such as com.apple.dock, or an area; with --app the app's name, its domain or -"
     )]
     domain: String,
-    #[arg(help = "The key, as defaults read shows it")]
-    key: String,
+    #[arg(help = "The key, as defaults read shows it; only wallpaper works without one")]
+    key: Option<String>,
     #[arg(
         long,
         conflicts_with = "app",
@@ -857,20 +1114,20 @@ struct UnsetArgs {
     #[arg(
         long,
         value_name = "LAYER",
-        help = "Remove it from this layer only: here, shared, profile:<name> or machine:<name> (default: every layer this Mac uses)"
+        help = REMOVE_FROM_HELP
     )]
     to: Option<String>,
 }
 
 impl UnsetArgs {
-    fn run(self, ctx: &Ctx) -> Result<i32> {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
         let what = edit::Unsetting {
             domain: &self.domain,
-            key: &self.key,
+            key: self.key.as_deref().unwrap_or_default(),
             host: self.host,
             app: self.app.as_deref(),
         };
-        edit::unset_in(ctx, what, self.to.as_deref())
+        edit::unset_in(ctx, state, what, self.to.as_deref())
     }
 }
 
@@ -928,6 +1185,115 @@ impl CommitArgs {
     }
 }
 
+#[derive(clap::Args)]
+#[command(
+    override_usage = "heimr dock move <NAME> --before <ENTRY>|--after <ENTRY>|--first|--last"
+)]
+#[command(group(clap::ArgGroup::new("spot").required(true).args(["before", "after", "first", "last"])))]
+struct DockMoveArgs {
+    #[arg(help = "App name, path or spacer; of several spacers the last one moves")]
+    name: String,
+    #[arg(long, value_name = "ENTRY", help = "Put it before this entry")]
+    before: Option<String>,
+    #[arg(long, value_name = "ENTRY", help = "Put it after this entry")]
+    after: Option<String>,
+    #[arg(long, help = "Put it at the beginning of its side")]
+    first: bool,
+    #[arg(long, help = "Put it at the end of its side")]
+    last: bool,
+    #[arg(long, value_name = "LAYER", help = TO_HELP)]
+    to: Option<String>,
+}
+
+impl DockMoveArgs {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
+        let spot = match (&self.before, &self.after) {
+            (Some(entry), _) => edit::DockSpot::Before(entry),
+            (_, Some(entry)) => edit::DockSpot::After(entry),
+            _ if self.first => edit::DockSpot::First,
+            _ => edit::DockSpot::Last,
+        };
+        edit::dock_move(ctx, state, &self.name, spot, self.to.as_deref())
+    }
+}
+
+#[derive(clap::Args)]
+struct ServiceNames {
+    #[arg(
+        required = true,
+        value_name = "NAME",
+        help = "Name of the formula, or label of the launch agent (its file name without .plist)"
+    )]
+    names: Vec<String>,
+    #[arg(long, conflicts_with = "agent", help = "The names are formulae")]
+    brew: bool,
+    #[arg(long, help = "The names are labels of launch agents")]
+    agent: bool,
+}
+
+#[derive(Subcommand)]
+enum ServicesCmd {
+    #[command(about = "The services of the repo and this Mac, with layer, state and program")]
+    List,
+    #[command(about = "List a service in the repo; heimr apply starts it now and at every login")]
+    Add {
+        #[command(flatten)]
+        named: ServiceNames,
+        #[arg(
+            long,
+            value_name = "LAYER",
+            help = "Layer to write to: here, shared, profile:<name> or machine:<name> (default: the one that has the formula or the property list, else shared)"
+        )]
+        to: Option<String>,
+    },
+    #[command(about = "Take a service out of the repo; it keeps running without --stop")]
+    Remove {
+        #[command(flatten)]
+        named: ServiceNames,
+        #[arg(long, help = "Also stop it on this Mac")]
+        stop: bool,
+        #[arg(long, value_name = "LAYER", help = REMOVE_FROM_HELP)]
+        to: Option<String>,
+    },
+    #[command(about = "Start a service on this Mac, now and at every login")]
+    Start {
+        #[command(flatten)]
+        named: ServiceNames,
+    },
+    #[command(about = "Stop a service on this Mac, now and at every login")]
+    Stop {
+        #[command(flatten)]
+        named: ServiceNames,
+    },
+    #[command(about = "Stop a service on this Mac and start it again")]
+    Restart {
+        #[command(flatten)]
+        named: ServiceNames,
+    },
+}
+
+#[derive(Subcommand)]
+enum DefaultAppCmd {
+    #[command(about = "The default apps of the repo and this Mac side by side, with layer")]
+    List,
+    #[command(about = "Say in the repo which app opens a kind; heimr apply changes this Mac")]
+    Set {
+        #[arg(help = KIND_HELP)]
+        kind: String,
+        #[arg(help = "Name of the app, or its bundle id")]
+        app: String,
+        #[arg(long, value_name = "LAYER", help = TO_HELP)]
+        to: Option<String>,
+    },
+    #[command(about = "Take a kind out of the repo; this Mac keeps the app it has")]
+    Unset {
+        #[arg(help = KIND_HELP)]
+        kind: String,
+        #[arg(long, value_name = "LAYER", help = REMOVE_FROM_HELP)]
+        to: Option<String>,
+    },
+}
+
 #[derive(Subcommand)]
 enum DockCmd {
     #[command(about = "Repo list and this Mac's Dock side by side")]
@@ -957,6 +1323,8 @@ enum DockCmd {
         #[arg(long, value_name = "LAYER", help = TO_HELP)]
         to: Option<String>,
     },
+    #[command(about = "Move an entry to another place on its side")]
+    Move(DockMoveArgs),
     #[command(about = "Insert a spacer")]
     Spacer {
         #[arg(long, conflicts_with = "flex", help = "A small spacer")]
@@ -1014,7 +1382,7 @@ enum HookCmd {
 enum FilesCmd {
     #[command(about = "The files heimr manages for this Mac, with layer, copy and state")]
     List,
-    #[command(about = "Copy a file from ~ into the repo and manage it from now on")]
+    #[command(about = "Copy a file or a folder from ~ into the repo and manage it from now on")]
     Add {
         #[arg(help = "Path under ~, e.g. ~/.zshrc; a relative path counts from ~")]
         path: String,
@@ -1025,11 +1393,52 @@ enum FilesCmd {
             help = "Write it first among the dotfiles (for example an SSH config the others need)"
         )]
         early: bool,
+        #[arg(
+            long = "secret",
+            value_name = "REFERENCE",
+            help = "Put this reference where its value is in the file, e.g. op://Private/npm/token; repeatable"
+        )]
+        secrets: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with = "secrets",
+            help = "Store the file as it is, once you took out the secrets heimr had filled in for references"
+        )]
+        plain: bool,
+        #[arg(
+            long,
+            conflicts_with = "plain",
+            help = "Store the new lines of a file with references without asking, even if a secret could be in there"
+        )]
+        allow_text: bool,
+        #[arg(
+            long,
+            value_name = "PATTERN",
+            help = "Leave this out of a folder, e.g. lazy-lock.json or '*.log'; one with a slash inside, such as lua/tmp, counts from the folder; repeatable"
+        )]
+        exclude: Vec<String>,
+        #[arg(
+            long,
+            help = "Store what a symbolic link points at, in a folder for every link to a file"
+        )]
+        follow: bool,
+        #[arg(short = 'y', long, help = "Do not ask before adding a folder")]
+        yes: bool,
         #[arg(long, value_name = "LAYER", help = TO_HELP)]
         to: Option<String>,
     },
     #[command(
-        about = "Stop managing a file and remove its copy from the repo; the Mac keeps the file"
+        about = "Write the files with references again, with the values 1Password and the keychain have now"
+    )]
+    Refresh {
+        #[arg(
+            value_name = "FILES",
+            help = "Paths under ~; none means every file with references"
+        )]
+        files: Vec<String>,
+    },
+    #[command(
+        about = "Stop managing a file, or every file in a folder, and remove the copies from the repo; the Mac keeps the files unless --delete is given"
     )]
     Remove {
         #[arg(help = "Path under ~, e.g. ~/.zshrc; a relative path counts from ~")]
@@ -1040,6 +1449,23 @@ enum FilesCmd {
             help = "Layer to remove it from (default: the layer that provides it)"
         )]
         to: Option<String>,
+        #[arg(
+            long,
+            help = "Also move the file on this Mac to the Trash, if it is the stored copy"
+        )]
+        delete: bool,
+        #[arg(
+            long,
+            requires = "delete",
+            help = "With --delete, move the file to the Trash even if it has changes of its own"
+        )]
+        force: bool,
+        #[arg(
+            short = 'y',
+            long,
+            help = "Do not ask before removing a folder or a copy that exists nowhere else"
+        )]
+        yes: bool,
     },
 }
 
@@ -1064,14 +1490,14 @@ enum AgentCmd {
             long,
             value_delimiter = ',',
             value_name = "AREAS",
-            help = "Areas this Mac lets the agent apply, e.g. defaults,dock; files, terminal, packages, sudo and headless are never allowed"
+            help = "Areas this Mac lets the agent apply, e.g. defaults,dock; files, terminal, packages, services, default_apps, sudo, headless and system are never allowed"
         )]
         allow: Vec<String>,
         #[arg(
             long,
             value_delimiter = ',',
             value_name = "PATTERNS",
-            help = "Preference domains the agent may write through defaults and apps, e.g. com.apple.*,NSGlobalDomain,eu.exelban.Stats; a list replaces the default com.apple.* and NSGlobalDomain"
+            help = "Preference domains the agent may write through defaults and apps, e.g. 'com.apple.*,NSGlobalDomain,eu.exelban.Stats'; a list replaces the default com.apple.* and NSGlobalDomain"
         )]
         domains: Vec<String>,
         #[arg(
@@ -1099,7 +1525,7 @@ enum AgentCmd {
         git_key: Option<String>,
         #[arg(
             long,
-            help = "Start from an empty policy; without it, every policy setting this call leaves out keeps its value from the last install"
+            help = "Start from an empty policy and forget the interval of the last install; without it, every policy setting this call leaves out keeps its value from the last install"
         )]
         reset: bool,
         #[arg(
@@ -1118,6 +1544,17 @@ enum AgentCmd {
         about = "Create a separate Git key for the agent, without a passphrase, and show where it goes"
     )]
     Key,
+    #[command(about = "Show the keys whose commits the agent applies, or stop trusting one")]
+    Signers {
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "Take this key off the list, given as its fingerprint, name, .pub file or key line"
+        )]
+        remove: Vec<String>,
+        #[arg(short, long, requires = "remove", help = "Do not ask")]
+        yes: bool,
+    },
     #[command(hide = true)]
     Poll,
 }
@@ -1128,24 +1565,24 @@ struct RolloutArgs {
         long,
         value_name = "N",
         default_value_t = heimr::rollout::PARALLEL,
-        requires = "ssh",
-        help = "With --ssh: how many machines run at the same time"
+        requires = "over",
+        help = "With --ssh or --direct: how many machines run at the same time"
     )]
     parallel: usize,
     #[arg(
         long,
         value_name = "N",
         default_value_t = 0,
-        requires = "ssh",
-        help = "With --ssh: run this many machines first and start the rest only when none of them failed"
+        requires = "over",
+        help = "With --ssh or --direct: run this many machines first and start the rest only when none of them failed; with --direct, the rest needs a second signature"
     )]
     canary: usize,
     #[arg(
         long,
         value_name = "N",
-        requires = "ssh",
+        requires = "over",
         value_parser = at_least_one,
-        help = "With --ssh: start no more machines once this many failed"
+        help = "With --ssh or --direct: start no more machines once this many failed; with --direct, heimr goes in groups of --parallel machines and signs once for each"
     )]
     max_failures: Option<usize>,
 }
@@ -1164,30 +1601,77 @@ impl RolloutArgs {
 struct SshAskArgs {
     #[arg(
         long,
+        group = "over",
         help = "Ask over SSH instead; needs ssh = \"user@host\" and a full shell there"
     )]
     ssh: bool,
+    #[arg(long, group = "over", help = DIRECT_HELP)]
+    direct: bool,
     #[arg(
         long,
         value_name = "N",
         default_value_t = heimr::rollout::PARALLEL,
-        requires = "ssh",
-        help = "With --ssh: how many machines are asked at the same time"
+        requires = "over",
+        help = "With --ssh or --direct: how many machines are asked at the same time"
     )]
     parallel: usize,
 }
 
 impl SshAskArgs {
     fn rollout(&self) -> heimr::rollout::Rollout {
-        heimr::rollout::Rollout {
-            parallel: self.parallel,
-            ..Default::default()
-        }
+        asked_at_once(self.parallel)
+    }
+}
+
+const DIRECT_HELP: &str = "Send the signed request straight to the Mac over SSH, with a key that opens nothing but heimr there; needs ssh = \"user@host\" and heimr fleet add --direct";
+
+fn asked_at_once(parallel: usize) -> heimr::rollout::Rollout {
+    heimr::rollout::Rollout {
+        parallel,
+        ..Default::default()
     }
 }
 
 #[derive(clap::Args)]
+struct DirectAskArgs {
+    #[arg(long, help = DIRECT_HELP)]
+    direct: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = heimr::rollout::PARALLEL,
+        requires = "direct",
+        help = "With --direct: how many machines are asked at the same time"
+    )]
+    parallel: usize,
+}
+
+#[derive(clap::Args)]
+struct DirectStatusArgs {
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = DEFAULT_WAIT,
+        requires = "direct",
+        help = "With --direct: wait this long for the answers"
+    )]
+    wait: u64,
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "direct",
+        help = "With --direct: SSH key that signs the request (default: the key heimr fleet key chose, then Git's user.signingkey)"
+    )]
+    key: Option<String>,
+}
+
+#[derive(clap::Args)]
 struct PickArgs {
+    #[arg(
+        value_name = "MACHINE",
+        help = "Only these machines, written like --machines"
+    )]
+    names: Vec<String>,
     #[arg(
         long,
         value_name = "NAMES",
@@ -1200,13 +1684,22 @@ struct PickArgs {
         help = "Leave these machines out, written like --machines"
     )]
     except: Option<String>,
+    #[arg(
+        long = "profile",
+        value_name = "NAMES",
+        value_delimiter = ',',
+        help = "Every machine of these profiles, in addition to the ones --machines names"
+    )]
+    profiles: Vec<String>,
 }
 
 impl PickArgs {
     fn resolve(&self, ctx: &Ctx) -> std::result::Result<Option<String>, i32> {
+        let machines: Vec<String> = self.machines.iter().chain(&self.names).cloned().collect();
+        let machines = (!machines.is_empty()).then(|| machines.join(","));
         heimr::select::machines(
             &ctx.config,
-            self.machines.as_deref(),
+            heimr::select::with_profiles(machines.as_deref(), &self.profiles).as_deref(),
             self.except.as_deref(),
         )
     }
@@ -1240,6 +1733,14 @@ struct AskArgs {
 }
 
 impl AskArgs {
+    fn for_status(status: DirectStatusArgs) -> Self {
+        AskArgs {
+            wait: status.wait,
+            key: status.key,
+            expires: DEFAULT_EXPIRES.into(),
+        }
+    }
+
     fn refuse_with_ssh(&self, ssh: bool) -> Result<()> {
         if ssh && !self.again().is_empty() {
             return Err(heimr::ui::wrong_use(
@@ -1247,6 +1748,28 @@ impl AskArgs {
             ));
         }
         Ok(())
+    }
+
+    fn directly(
+        &self,
+        rollout: heimr::rollout::Rollout,
+        shape: &str,
+    ) -> Result<fleet::direct::How> {
+        if self.expires != DEFAULT_EXPIRES {
+            return Err(heimr::ui::wrong_use(
+                "--expires does nothing with --direct, because a direct request ends with the connection",
+            ));
+        }
+        if self.wait == 0 {
+            return Err(heimr::ui::wrong_use(
+                "--wait 0 does not go with --direct, because the answer comes over the same connection",
+            ));
+        }
+        Ok(fleet::direct::How {
+            wait: self.wait,
+            rollout,
+            again: format!("{shape}{}", self.again()),
+        })
     }
 
     fn again(&self) -> String {
@@ -1276,9 +1799,11 @@ impl AskArgs {
         }
         Ok(remote::Ask {
             command,
+            at: None,
             new: false,
             areas: Vec::new(),
             no_quit: false,
+            runs: Default::default(),
             expires,
             key: self.key.clone(),
         })
@@ -1291,6 +1816,10 @@ enum FleetCmd {
         about = "Set up other Macs so this one can drive them: key, grant, agent, deploy key and trust"
     )]
     Add(FleetAddArgs),
+    #[command(
+        about = "End the control of other Macs: trust, report branch, requests, deploy key and their sections"
+    )]
+    Remove(FleetRemoveArgs),
     #[command(about = "Choose the key that signs requests from this Mac")]
     Key {
         #[arg(
@@ -1299,6 +1828,12 @@ enum FleetCmd {
             help = "A public key line, a .pub file or a private key file; without it heimr lists the keys of this Mac"
         )]
         key: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "key",
+            help = "Print the public half of the key heimr uses only to deliver direct requests, and create it if there is none"
+        )]
+        direct: bool,
     },
     #[command(about = "Status counts of every machine, from the reports in the repository")]
     Status {
@@ -1306,6 +1841,14 @@ enum FleetCmd {
         pick: PickArgs,
         #[command(flatten)]
         via: SshAskArgs,
+        #[command(flatten)]
+        ask: DirectStatusArgs,
+        #[arg(
+            long,
+            conflicts_with_all = ["names", "machines", "except", "profiles", "ssh", "direct"],
+            help = "The machines of every repository that heimr projects lists, in one table"
+        )]
+        all_projects: bool,
     },
     #[command(about = "What waits on each machine: changes to apply, conflicts and new entries")]
     Plan {
@@ -1320,6 +1863,8 @@ enum FleetCmd {
     Doctor {
         #[command(flatten)]
         pick: PickArgs,
+        #[command(flatten)]
+        via: DirectAskArgs,
         #[command(flatten)]
         ask: AskArgs,
     },
@@ -1337,6 +1882,32 @@ enum FleetCmd {
         )]
         fingerprint: Option<String>,
     },
+    #[command(
+        about = "A table of every machine for a document or a spreadsheet, from the reports in the repository"
+    )]
+    Report {
+        #[command(flatten)]
+        pick: PickArgs,
+        #[arg(
+            long,
+            value_enum,
+            default_value = "markdown",
+            value_name = "FORMAT",
+            help = "markdown or csv"
+        )]
+        format: fleet::report::Format,
+    },
+    #[command(
+        about = "Apply one commit in waves, and start the next only when the last went well"
+    )]
+    Rollout {
+        #[command(subcommand)]
+        cmd: RolloutCmd,
+    },
+    #[command(
+        about = "Take back the last run of heimr apply on each machine, as heimr undo does there"
+    )]
+    Undo(FleetUndoArgs),
     #[command(about = "Ask each machine to upgrade its packages")]
     Upgrade(FleetUpgradeArgs),
     #[command(
@@ -1364,7 +1935,7 @@ enum FleetCmd {
         #[arg(
             long,
             value_name = "SECONDS",
-            default_value_t = 600,
+            default_value_t = heimr::power::RESTART_WAIT,
             help = "Wait this long for each Mac to come back; 0 does not wait"
         )]
         wait: u64,
@@ -1416,6 +1987,11 @@ struct FleetAddArgs {
     mode: Option<String>,
     #[arg(long, value_name = "URL", help = WEB_HELP)]
     web: Option<String>,
+    #[arg(
+        long,
+        help = "Also allow direct requests there: a key of this Mac that can start nothing but heimr over SSH"
+    )]
+    direct: bool,
 }
 
 #[derive(clap::Args)]
@@ -1435,10 +2011,13 @@ struct FleetApplyArgs {
     areas: Vec<String>,
     #[arg(
         long,
+        group = "over",
         conflicts_with_all = ["new", "areas"],
         help = "Run heimr apply --yes over SSH instead; needs a full shell there"
     )]
     ssh: bool,
+    #[arg(long, group = "over", help = DIRECT_HELP)]
+    direct: bool,
     #[command(flatten)]
     rollout: RolloutArgs,
     #[arg(
@@ -1453,6 +2032,14 @@ struct FleetApplyArgs {
     ask: AskArgs,
 }
 
+fn asks_unseen(sudo: &str) -> bool {
+    let quiet = heimr::ui::ui().quiet;
+    if sudo == "each" {
+        return quiet;
+    }
+    std::io::stdin().is_terminal() && (quiet || !std::io::stderr().is_terminal())
+}
+
 impl FleetApplyArgs {
     fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
         let picked = match self.pick.resolve(ctx) {
@@ -1461,38 +2048,20 @@ impl FleetApplyArgs {
         };
         let machines = picked.as_deref();
         self.ask.refuse_with_ssh(self.ssh)?;
-        if self.ssh && !self.yes {
-            let sudo = self
-                .sudo
-                .as_deref()
-                .map(|s| format!(" --sudo {s}"))
-                .unwrap_or_default();
-            return Ok(fleet::confirm_needed(
-                machines,
-                "apply",
-                &format!(" --ssh{}{sudo}", self.rollout.rollout().flags()),
-                "Runs heimr apply --yes on every reachable machine; needs --yes.",
+        let at_once = self.rollout.parallel;
+        if self.sudo.as_deref() == Some("each") && !matches!(at_once, 1 | heimr::rollout::PARALLEL)
+        {
+            return Err(heimr::ui::wrong_use(
+                "--sudo each asks on one Mac after the other, so --parallel does not go with it; --sudo once runs several at the same time",
             ));
         }
         if self.ssh {
-            let root = match self.sudo.as_deref().filter(|_| self.yes) {
-                Some("each") => fleet::Root::Each,
-                Some(_) => match ctx.sys.ask_secret(
-                    "heimr: sudo password of the account on these Macs (it must be the same on each)",
-                )? {
-                    Some(password) if !password.is_empty() => fleet::Root::Once(password),
-                    _ => {
-                        heimr::ui::done(
-                            heimr::ui::Mark::Skip,
-                            "No password given, so nothing ran.",
-                        );
-                        return Ok(2);
-                    }
-                },
-                None => fleet::Root::Plain,
-            };
-            return fleet::apply_with(ctx, machines, self.yes, self.rollout.rollout(), &root);
+            return self.over_ssh(ctx, machines);
         }
+        let how = self
+            .direct
+            .then(|| self.ask.directly(self.rollout.rollout(), &self.shape()))
+            .transpose()?;
         if !self.yes {
             return Ok(fleet::confirm_needed(
                 machines,
@@ -1505,10 +2074,48 @@ impl FleetApplyArgs {
         let mut request = self.ask.ask("apply")?;
         request.new = self.new;
         request.areas = self.areas;
-        fleet::ask_pull(ctx, state, machines, request, self.ask.wait)
+        match how {
+            Some(how) => fleet::direct::ask(ctx, state, machines, request, how),
+            None => fleet::ask_pull(ctx, state, machines, request, self.ask.wait),
+        }
     }
 
-    fn again(&self) -> String {
+    fn over_ssh(&self, ctx: &Ctx, machines: Option<&str>) -> Result<i32> {
+        let rollout = self.rollout.rollout();
+        let sudo = self.sudo.as_deref();
+        let flag = sudo.map(|s| format!(" --sudo {s}")).unwrap_or_default();
+        let stop = |why: &str| {
+            let extra = format!(" --ssh{}{flag}", rollout.flags());
+            fleet::confirm_needed(machines, "apply", &extra, why)
+        };
+        if !self.yes {
+            return Ok(stop(
+                "Runs heimr apply --yes on every reachable machine; needs --yes.",
+            ));
+        }
+        if sudo.is_some_and(asks_unseen) {
+            return Ok(stop(&format!(
+                "--sudo once and --sudo each ask for a password, and {}; --sudo once also takes it from a pipe",
+                heimr::ui::no_question()
+            )));
+        }
+        let root = match sudo {
+            Some("each") => fleet::Root::Each,
+            Some(_) => match ctx.sys.ask_secret(
+                "heimr: sudo password of the account on these Macs (it must be the same on each)",
+            )? {
+                Some(password) if !password.is_empty() => fleet::Root::Once(password),
+                _ => {
+                    heimr::ui::done(heimr::ui::Mark::Warn, "No password given, so nothing ran.");
+                    return Ok(2);
+                }
+            },
+            None => fleet::Root::Plain,
+        };
+        fleet::apply_with(ctx, machines, true, rollout, &root)
+    }
+
+    fn shape(&self) -> String {
         let mut extra = String::new();
         if self.new {
             extra.push_str(" --new");
@@ -1516,8 +2123,342 @@ impl FleetApplyArgs {
         if !self.areas.is_empty() {
             extra.push_str(&format!(" --areas {}", self.areas.join(",")));
         }
+        extra
+    }
+
+    fn again(&self) -> String {
+        let mut extra = self.shape();
+        if self.direct {
+            extra.push_str(&format!(" --direct{}", self.rollout.rollout().flags()));
+        }
         extra.push_str(&self.ask.again());
         extra
+    }
+}
+
+#[derive(clap::Args)]
+struct FleetUndoArgs {
+    #[command(flatten)]
+    pick: PickArgs,
+    #[arg(
+        short = 'y',
+        long,
+        help = "Do not ask; without a terminal nothing runs unless you give it"
+    )]
+    yes: bool,
+    #[arg(
+        long,
+        help = "Also remove packages that run installed; needs mode manage there"
+    )]
+    packages: bool,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "AREAS",
+        help = "Only these areas, e.g. defaults,dock"
+    )]
+    areas: Vec<String>,
+    #[arg(
+        long,
+        help = "Go on with the run before it where the last one is taken back already"
+    )]
+    further: bool,
+    #[arg(
+        long,
+        group = "over",
+        conflicts_with_all = ["areas", "further"],
+        help = "Run heimr undo --yes over SSH instead, which goes one run back each time; needs a full shell there"
+    )]
+    ssh: bool,
+    #[arg(long, group = "over", help = DIRECT_HELP)]
+    direct: bool,
+    #[command(flatten)]
+    rollout: RolloutArgs,
+    #[command(flatten)]
+    ask: AskArgs,
+}
+
+impl FleetUndoArgs {
+    fn run(self, ctx: &Ctx, state: &mut State) -> Result<i32> {
+        use fleet::undo::{over_ssh, undo, Way, Wish};
+        let picked = match self.pick.resolve(ctx) {
+            Ok(picked) => picked,
+            Err(code) => return Ok(code),
+        };
+        let machines = picked.as_deref();
+        self.ask.refuse_with_ssh(self.ssh)?;
+        let rollout = self.rollout.rollout();
+        if self.ssh {
+            return over_ssh(ctx, machines, (self.packages, self.yes), rollout);
+        }
+        remote::check_areas(remote::Mode::Manage, &self.areas)?;
+        let mut request = self.ask.ask("undo")?;
+        request.areas = self.wanted_areas();
+        let way = if self.direct {
+            Way::Direct(self.ask.directly(rollout, &self.shape())?)
+        } else {
+            Way::Repository(self.ask.wait)
+        };
+        let wish = Wish {
+            way,
+            yes: self.yes,
+            further: self.further,
+            again: self.again(),
+        };
+        undo(ctx, state, machines, request, wish)
+    }
+
+    fn wanted_areas(&self) -> Vec<String> {
+        let packages = heimr::areas::AreaKind::Packages.name().to_string();
+        let mut areas = self.areas.clone();
+        if !self.packages || areas.contains(&packages) {
+            return areas;
+        }
+        if areas.is_empty() {
+            let all = remote::mode_areas(remote::Mode::Manage);
+            return all.iter().map(|a| a.name().to_string()).collect();
+        }
+        areas.push(packages);
+        areas
+    }
+
+    fn shape(&self) -> String {
+        let mut extra = String::new();
+        if self.packages {
+            extra.push_str(" --packages");
+        }
+        if !self.areas.is_empty() {
+            extra.push_str(&format!(" --areas {}", self.areas.join(",")));
+        }
+        if self.further {
+            extra.push_str(" --further");
+        }
+        extra
+    }
+
+    fn again(&self) -> String {
+        let mut extra = self.shape();
+        if self.direct {
+            extra.push_str(&format!(" --direct{}", self.rollout.rollout().flags()));
+        }
+        extra.push_str(&self.ask.again());
+        extra
+    }
+}
+
+#[derive(Subcommand)]
+enum RolloutCmd {
+    #[command(about = "Divide the machines into waves and ask the first one")]
+    Start(RolloutStartArgs),
+    #[command(about = "How far the rollout is, with the state of every machine")]
+    Status,
+    #[command(about = "Ask the next wave when every machine of the last one reported success")]
+    Continue(RolloutContinueArgs),
+    #[command(about = "End the rollout; machines that applied keep what they have")]
+    Stop,
+}
+
+impl RolloutCmd {
+    fn run(self, ctx: &Ctx) -> Result<i32> {
+        match self {
+            RolloutCmd::Start(args) => args.run(ctx),
+            RolloutCmd::Status => fleet::waves::status(ctx),
+            RolloutCmd::Continue(args) => args.run(ctx),
+            RolloutCmd::Stop => fleet::waves::stop(ctx),
+        }
+    }
+}
+
+#[derive(clap::Args)]
+struct RolloutStartArgs {
+    #[command(flatten)]
+    pick: PickArgs,
+    #[arg(
+        long,
+        value_name = "N|NAMES",
+        help = "The first wave: this many machines, or the ones named here"
+    )]
+    first: String,
+    #[arg(
+        long,
+        value_name = "N",
+        value_parser = at_least_one,
+        help = "How many machines each wave after the first has (default: all that are left)"
+    )]
+    wave: Option<usize>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "AREAS",
+        help = "Only these areas, e.g. defaults,dock"
+    )]
+    areas: Vec<String>,
+    #[arg(long, help = "Also apply entries a machine has never had")]
+    new: bool,
+    #[arg(short = 'y', long, help = "Do not ask before the first wave")]
+    yes: bool,
+    #[arg(
+        long,
+        group = "over",
+        conflicts_with_all = ["new", "areas"],
+        help = "Run heimr apply --yes over SSH instead; needs a full shell there"
+    )]
+    ssh: bool,
+    #[arg(long, group = "over", help = DIRECT_HELP)]
+    direct: bool,
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = heimr::rollout::PARALLEL,
+        value_parser = at_least_one,
+        requires = "over",
+        help = "With --ssh or --direct: how many machines of a wave run at the same time"
+    )]
+    parallel: usize,
+    #[command(flatten)]
+    ask: AskArgs,
+}
+
+impl RolloutStartArgs {
+    fn run(self, ctx: &Ctx) -> Result<i32> {
+        use fleet::waves::{start, Plan, Terms, Way};
+        let picked = match self.pick.resolve(ctx) {
+            Ok(picked) => picked,
+            Err(code) => return Ok(code),
+        };
+        self.ask.refuse_with_ssh(self.ssh)?;
+        if self.direct {
+            self.ask.directly(asked_at_once(self.parallel), "")?;
+        }
+        remote::check_areas(remote::Mode::Manage, &self.areas)?;
+        let request = self.ask.ask("apply")?;
+        let plan = Plan {
+            first: &self.first,
+            wave: self.wave,
+            yes: self.yes,
+            again: self.again(picked.as_deref()),
+        };
+        let terms = Terms {
+            way: match (self.ssh, self.direct) {
+                (true, _) => Way::Ssh,
+                (_, true) => Way::Direct,
+                _ => Way::Repository,
+            },
+            areas: self.areas.clone(),
+            new: self.new,
+            wait: self.ask.wait,
+            expires: request.expires,
+            parallel: self.parallel,
+            key: request.key,
+        };
+        start(ctx, picked.as_deref(), &plan, terms)
+    }
+
+    fn again(&self, picked: Option<&str>) -> String {
+        let quote = heimr::output::shell_quote;
+        let mut text = "heimr fleet rollout start".to_string();
+        if let Some(names) = picked {
+            text.push_str(&format!(" --machines {}", quote(names)));
+        }
+        text.push_str(&format!(" --first {}", quote(&self.first)));
+        if let Some(n) = self.wave {
+            text.push_str(&format!(" --wave {n}"));
+        }
+        if !self.areas.is_empty() {
+            text.push_str(&format!(" --areas {}", self.areas.join(",")));
+        }
+        for (given, flag) in [
+            (self.new, " --new"),
+            (self.ssh, " --ssh"),
+            (self.direct, " --direct"),
+        ] {
+            text.push_str(if given { flag } else { "" });
+        }
+        text.push_str(&asked_at_once(self.parallel).flags());
+        text.push_str(&self.ask.again());
+        text
+    }
+}
+
+#[derive(clap::Args)]
+struct RolloutContinueArgs {
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "MACHINES",
+        help = "Go on without these machines of the last wave"
+    )]
+    skip: Vec<String>,
+    #[arg(
+        long,
+        help = "Ask the machines of the last wave that did not report success again"
+    )]
+    retry: bool,
+    #[arg(short = 'y', long, help = "Do not ask before the wave")]
+    yes: bool,
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        help = "Wait this long for the answers, from now on in this rollout"
+    )]
+    wait: Option<u64>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "SSH key that signs the requests, from now on in this rollout"
+    )]
+    key: Option<String>,
+    #[arg(
+        long,
+        value_name = "DURATION",
+        help = "How long the requests stay valid, at most 7d, from now on in this rollout"
+    )]
+    expires: Option<String>,
+}
+
+impl RolloutContinueArgs {
+    fn run(self, ctx: &Ctx) -> Result<i32> {
+        let again = self.again();
+        let expires = match self.expires {
+            None => None,
+            Some(expires) => {
+                let ask = AskArgs {
+                    wait: DEFAULT_WAIT,
+                    key: None,
+                    expires,
+                };
+                Some(ask.ask("apply")?.expires)
+            }
+        };
+        let next = fleet::waves::Next {
+            skip: self.skip,
+            retry: self.retry,
+            yes: self.yes,
+            wait: self.wait,
+            expires,
+            key: self.key,
+            again,
+        };
+        fleet::waves::go_on(ctx, &next)
+    }
+
+    fn again(&self) -> String {
+        let quote = heimr::output::shell_quote;
+        let mut text = String::new();
+        if !self.skip.is_empty() {
+            text.push_str(&format!(" --skip {}", quote(&self.skip.join(","))));
+        }
+        text.push_str(if self.retry { " --retry" } else { "" });
+        if let Some(wait) = self.wait {
+            text.push_str(&format!(" --wait {wait}"));
+        }
+        if let Some(key) = &self.key {
+            text.push_str(&format!(" --key {}", quote(key)));
+        }
+        if let Some(expires) = &self.expires {
+            text.push_str(&format!(" --expires {}", quote(expires)));
+        }
+        text
     }
 }
 
@@ -1531,9 +2472,12 @@ struct FleetUpgradeArgs {
     no_quit: bool,
     #[arg(
         long,
+        group = "over",
         help = "Run heimr upgrade --yes over SSH instead; needs a full shell there"
     )]
     ssh: bool,
+    #[arg(long, group = "over", help = DIRECT_HELP)]
+    direct: bool,
     #[command(flatten)]
     rollout: RolloutArgs,
     #[command(flatten)]
@@ -1554,27 +2498,59 @@ impl FleetUpgradeArgs {
                 .no_quit(self.no_quit);
             return fleet::upgrade_ssh(ctx, machines, options, self.rollout.rollout());
         }
+        let how = self
+            .direct
+            .then(|| self.ask.directly(self.rollout.rollout(), self.shape()))
+            .transpose()?;
         if !self.no_quit {
             heimr::ui::note("Homebrew quits the apps it updates on those Macs, whenever the request arrives; --no-quit leaves them running");
         }
         if !self.yes {
-            let mut extra = if self.no_quit {
-                " --no-quit".to_string()
-            } else {
-                String::new()
-            };
-            extra.push_str(&self.ask.again());
             return Ok(fleet::confirm_needed(
                 machines,
                 "upgrade",
-                &extra,
+                &self.again(),
                 "Asks every machine that allows it for upgrade; needs --yes.",
             ));
         }
         let mut request = self.ask.ask("upgrade")?;
         request.no_quit = self.no_quit;
-        fleet::ask_pull(ctx, state, machines, request, self.ask.wait)
+        match how {
+            Some(how) => fleet::direct::ask(ctx, state, machines, request, how),
+            None => fleet::ask_pull(ctx, state, machines, request, self.ask.wait),
+        }
     }
+
+    fn shape(&self) -> &'static str {
+        if self.no_quit {
+            " --no-quit"
+        } else {
+            ""
+        }
+    }
+
+    fn again(&self) -> String {
+        let mut extra = self.shape().to_string();
+        if self.direct {
+            extra.push_str(&format!(" --direct{}", self.rollout.rollout().flags()));
+        }
+        extra.push_str(&self.ask.again());
+        extra
+    }
+}
+
+#[derive(Subcommand)]
+enum SudoCmd {
+    #[command(about = "Write the line for Touch ID to /etc/pam.d/sudo_local")]
+    On {
+        #[arg(short, long, help = "Do not ask")]
+        yes: bool,
+    },
+    #[command(about = "Take the line for Touch ID out again; other lines stay")]
+    Off {
+        #[arg(short, long, help = "Do not ask")]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1586,7 +2562,7 @@ enum HeadlessCmd {
         #[arg(
             long,
             value_name = "LAYER",
-            help = "Where [headless] goes: here (default), shared or profile:<name>"
+            help = "Where [headless] goes: here (default), shared or profile:<name> for one of this Mac's profiles"
         )]
         to: Option<String>,
         #[arg(
@@ -1604,7 +2580,97 @@ enum HeadlessCmd {
             help = "The layer heimr headless on wrote to: here (default), shared or profile:<name>"
         )]
         to: Option<String>,
+        #[arg(
+            long,
+            help = "Only take [headless] out of the repo and drop the saved values; this Mac stays as it is"
+        )]
+        forget: bool,
+        #[arg(short, long, requires = "forget", help = "With --forget, do not ask")]
+        yes: bool,
     },
+}
+
+#[derive(clap::Args)]
+struct FleetRemoveArgs {
+    #[arg(
+        value_name = "MAC",
+        required = true,
+        help = "Names as in [machine.<name>]"
+    )]
+    names: Vec<String>,
+    #[arg(long, help = "Leave the [machine] section and its files in the repo")]
+    keep_section: bool,
+    #[arg(
+        long,
+        help = "Delete its deploy key even if it reports under another name or another Mac uses the key"
+    )]
+    delete_key: bool,
+    #[arg(
+        long,
+        conflicts_with = "delete_key",
+        help = "Its deploy key is already deleted on the Git host; for a key heimr cannot look for there"
+    )]
+    key_deleted: bool,
+    #[arg(long, value_name = "URL", help = WEB_HELP)]
+    web: Option<String>,
+    #[arg(short, long, help = "Do not ask")]
+    yes: bool,
+}
+
+impl FleetRemoveArgs {
+    fn run(&self, ctx: &Ctx) -> Result<i32> {
+        let remove = fleet::removal::Remove {
+            names: &self.names,
+            web: self.web.as_deref(),
+            keep_section: self.keep_section,
+            delete_key: self.delete_key,
+            key_deleted: self.key_deleted,
+            yes: self.yes,
+        };
+        fleet::removal::remove(ctx, &remove)
+    }
+}
+
+#[derive(clap::Args)]
+struct UninstallArgs {
+    #[arg(long, help = "Show what would go and change nothing")]
+    dry_run: bool,
+    #[arg(
+        long,
+        help = "Remove the program too, the way it was installed: Homebrew, Cargo or the installer"
+    )]
+    program: bool,
+    #[arg(
+        long,
+        help = "Also delete the SSH keys heimr made on this Mac; without it heimr asks"
+    )]
+    keys: bool,
+    #[arg(long, help = "Every repository heimr looks after on this Mac")]
+    all_projects: bool,
+    #[arg(short, long, help = "Do not ask; the keys stay unless --keys is there")]
+    yes: bool,
+}
+
+impl UninstallArgs {
+    fn run(&self, sys: &dyn heimr::system::System, cli: &Cli) -> Result<i32> {
+        use heimr::uninstall::{run, Steps, Wanted};
+        let wanted = Wanted {
+            repo: cli.repo.clone(),
+            machine: cli.machine.clone(),
+            state: cli.state.clone(),
+            all: self.all_projects,
+            interactive: can_ask(cli),
+            terminal: at_terminal(),
+            ..Wanted::default()
+        };
+        let steps = Steps {
+            dry_run: self.dry_run,
+            yes: self.yes,
+            keys: self.keys,
+            program: self.program,
+        };
+        run(sys, &wanted, steps)
+    }
 }
 
 #[derive(Subcommand)]
@@ -1637,7 +2703,7 @@ enum RemoteCmd {
             long,
             value_delimiter = ',',
             value_name = "PATTERNS",
-            help = "Preference domains requests may write, e.g. com.apple.*,NSGlobalDomain,eu.exelban.Stats; without it heimr asks about the ones heimr.toml sets"
+            help = "Preference domains requests may write, e.g. 'com.apple.*,NSGlobalDomain,eu.exelban.Stats'; without it heimr asks about the ones heimr.toml sets"
         )]
         domains: Vec<String>,
         #[arg(long, hide = true)]
@@ -1666,7 +2732,7 @@ enum RemoteCmd {
         #[arg(
             long = "key",
             value_name = "KEY",
-            help = "Public key of a Mac that may sign requests: a .pub file or the key line; repeat for more"
+            help = "Public key of a Mac that may sign requests, required: a .pub file or the key line; repeat for more"
         )]
         keys: Vec<String>,
         #[arg(long, value_delimiter = ',', value_name = "AREAS", help = APPLY_AREAS_HELP)]
@@ -1677,9 +2743,246 @@ enum RemoteCmd {
         poll: Option<u64>,
     },
     #[command(about = "Switch remote control off at once")]
-    Off,
+    Off(OffArgs),
     #[command(about = "Mode, keys, time limit, the last requests and this Mac's report key")]
     Status,
+    #[command(
+        about = "Take the same signed requests over SSH too, from a key that can start nothing but heimr"
+    )]
+    Direct {
+        #[command(subcommand)]
+        cmd: DirectCmd,
+    },
+    #[command(hide = true)]
+    Serve,
+}
+
+#[derive(Subcommand)]
+enum DirectCmd {
+    #[command(about = "Allow a key in ~/.ssh/authorized_keys to hand signed requests to heimr")]
+    On {
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "Public key that heimr fleet key --direct shows on the other Mac: a .pub file or the key line"
+        )]
+        key: String,
+        #[arg(
+            long,
+            value_name = "ADDRESSES",
+            help = "Take connections only from these addresses, e.g. 192.0.2.7,198.51.100.0/24; names don't work"
+        )]
+        from: Option<String>,
+    },
+    #[command(about = "Remove the lines heimr wrote to ~/.ssh/authorized_keys")]
+    Off,
+}
+
+#[derive(clap::Args)]
+struct OffArgs {
+    #[arg(
+        long,
+        help = "Also delete the keys and the signer lines heimr made for remote control"
+    )]
+    forget_keys: bool,
+    #[arg(
+        short,
+        long,
+        requires = "forget_keys",
+        help = "Delete them without asking"
+    )]
+    yes: bool,
+    #[arg(
+        long,
+        requires = "forget_keys",
+        help = "Delete them even if the last report of this Mac can't get into the repository"
+    )]
+    without_report: bool,
+}
+
+impl OffArgs {
+    fn run(&self, ctx: &Ctx) -> Result<i32> {
+        let forget = remote::Forget {
+            keys: self.forget_keys,
+            yes: self.yes,
+            without_report: self.without_report,
+        };
+        remote::off_with(ctx, forget)
+    }
+}
+
+#[derive(Subcommand)]
+enum ProjectsCmd {
+    #[command(about = "List the folder of a repository under a name")]
+    Add {
+        #[arg(help = "Folder of a repository that is already on this Mac")]
+        path: String,
+        #[arg(
+            long,
+            value_name = "NAME",
+            help = "Name for --project (default: the name of the folder)"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            help = "Write control = true for this Mac into heimr.toml, so that heimr never changes it from this repository"
+        )]
+        control: bool,
+    },
+    #[command(about = "The projects of this Mac and its part in each")]
+    List,
+    #[command(about = "List a project under another name; its folder stays where it is")]
+    Rename {
+        #[arg(help = "Name as heimr projects list shows it")]
+        old: String,
+        #[arg(help = "New name for --project")]
+        new: String,
+    },
+    #[command(about = "Take a project off the list; its folder stays")]
+    Remove {
+        #[arg(help = "Name as heimr projects list shows it")]
+        name: String,
+    },
+    #[command(about = "Give a project a base, the settings several projects share")]
+    Base {
+        #[arg(value_name = "PROJECT", help = "Name as heimr projects list shows it")]
+        name: String,
+        #[arg(
+            help = "Folder with a committed base.toml, in a Git repository of yours",
+            required_unless_present = "none"
+        )]
+        folder: Option<String>,
+        #[arg(
+            long,
+            conflicts_with = "folder",
+            help = "Take the base away, and remove base.toml from the project with a commit"
+        )]
+        none: bool,
+        #[arg(
+            long,
+            short = 'y',
+            conflicts_with = "folder",
+            help = "With --none: commit without asking"
+        )]
+        yes: bool,
+    },
+    #[command(about = "Copy the base into the projects and commit it there")]
+    UpdateBase {
+        #[arg(
+            value_name = "PROJECT",
+            help = "Projects to update (default: all with a base)"
+        )]
+        projects: Vec<String>,
+        #[arg(
+            long,
+            short = 'y',
+            help = "Commit without asking, except where a copy may be newer than the base here"
+        )]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachineCmd {
+    #[command(about = "The Macs in heimr.toml, their profiles and what each sets itself")]
+    List,
+    #[command(about = "Add a [machine] section for a Mac")]
+    Add {
+        #[arg(help = "Computer name of the Mac, as System Settings shows it under General, About")]
+        name: String,
+        #[arg(
+            long = "profile",
+            value_name = "PROFILE",
+            help = "Profile the Mac uses; give it several times for several"
+        )]
+        profiles: Vec<String>,
+        #[arg(
+            long,
+            value_name = "DEST",
+            help = "How heimr fleet reaches it, e.g. anna@studio.local"
+        )]
+        ssh: Option<String>,
+    },
+    #[command(
+        about = "Give a Mac another name, in heimr.toml, in the files folders and in what heimr keeps on this Mac"
+    )]
+    Rename {
+        #[arg(help = "Name it has in heimr.toml")]
+        old: String,
+        #[arg(help = "New name")]
+        new: String,
+        #[arg(
+            long,
+            help = "On the Mac that got the new name on another Mac: leave heimr.toml alone and take the name here"
+        )]
+        follow: bool,
+        #[arg(
+            long,
+            conflicts_with = "follow",
+            help = "On the Mac that goes on under the old name: note that the rename was for another one, and change nothing else"
+        )]
+        keep: bool,
+        #[arg(long, short = 'y', help = "Rename without asking")]
+        yes: bool,
+    },
+    #[command(about = "Take the section of a Mac and its files folder out of the repository")]
+    Remove {
+        #[arg(help = "Name it has in heimr.toml")]
+        name: String,
+        #[arg(long, short = 'y', help = "Remove without asking")]
+        yes: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProfileCmd {
+    #[command(about = "The profiles in heimr.toml, the Macs that use them and what they set")]
+    List,
+    #[command(about = "Add an empty profile")]
+    Add {
+        #[arg(help = "Name of the new profile")]
+        name: String,
+    },
+    #[command(about = "Give a profile another name, also in the list of every Mac that uses it")]
+    Rename {
+        #[arg(help = "Name it has in heimr.toml")]
+        old: String,
+        #[arg(help = "New name")]
+        new: String,
+        #[arg(long, short = 'y', help = "Rename without asking")]
+        yes: bool,
+    },
+    #[command(about = "Take a profile and its files folder out of the repository")]
+    Remove {
+        #[arg(help = "Name it has in heimr.toml")]
+        name: String,
+        #[arg(long, help = "Take it from the Macs that use it as well")]
+        unassign: bool,
+        #[arg(long, short = 'y', help = "Remove without asking")]
+        yes: bool,
+    },
+    #[command(about = "Give a profile to one or more Macs")]
+    Assign {
+        #[arg(help = "Name of the profile")]
+        profile: String,
+        #[arg(
+            required = true,
+            value_name = "MACHINE",
+            help = "Macs that should use it"
+        )]
+        machines: Vec<String>,
+    },
+    #[command(about = "Take a profile from one or more Macs")]
+    Unassign {
+        #[arg(help = "Name of the profile")]
+        profile: String,
+        #[arg(
+            required = true,
+            value_name = "MACHINE",
+            help = "Macs that should no longer use it"
+        )]
+        machines: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1690,14 +2993,31 @@ enum ReleaseCmd {
     Trust {
         #[arg(
             value_name = "KEY",
-            required = true,
+            required_unless_present_any = ["list", "remove"],
+            conflicts_with_all = ["list", "remove"],
             help = "Public key that signs releases, as a .pub file or a key line; give several to trust more than one"
         )]
         keys: Vec<String>,
+        #[arg(long, conflicts_with = "remove", help = "Show the trusted keys")]
+        list: bool,
+        #[arg(
+            long,
+            value_name = "KEY",
+            help = "Stop trusting this key, given as its fingerprint, name, .pub file or key line"
+        )]
+        remove: Vec<String>,
+        #[arg(short, long, requires = "remove", help = "Do not ask")]
+        yes: bool,
     },
 }
 
-fn keep_unwatched_git_plain(cmd: &Cmd) {
+fn serves_unwatched(cmd: &Cmd) -> bool {
+    let serves = matches!(
+        cmd,
+        Cmd::Remote {
+            cmd: RemoteCmd::Serve
+        }
+    );
     let runs = matches!(
         cmd,
         Cmd::Agent {
@@ -1706,9 +3026,10 @@ fn keep_unwatched_git_plain(cmd: &Cmd) {
             cmd: RemoteCmd::Setup { .. }
         }
     );
-    if runs {
-        agent::keep_git_plain();
+    if serves || runs {
+        agent::keep_git_plain(&RealSystem);
     }
+    serves
 }
 
 fn main() {
@@ -1721,10 +3042,11 @@ fn main() {
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
     let (choice, early) = early_flags(&args);
-    let cli = match Cli::try_parse_from(&raw) {
+    let mut cli = match Cli::try_parse_from(&raw) {
         Ok(c) => c,
         Err(e) => {
             heimr::ui::init(choice, early);
+            heimr::ui::set_prefix(early_prefix(&args));
             std::process::exit(clap_exit(e, &args));
         }
     };
@@ -1736,13 +3058,20 @@ fn main() {
             verbose: cli.verbose,
         },
     );
-    keep_unwatched_git_plain(&cli.cmd);
+    let serves = serves_unwatched(&cli.cmd);
+    if serves {
+        std::process::exit(serve(&cli));
+    }
+    pick_where_you_stand(&RealSystem, &mut cli);
     heimr::ui::set_prefix(invocation(&cli));
+    if let Some(name) = project_of(&cli) {
+        heimr::ui::set_project(name);
+    }
     heimr::ui::title_start(&title_of(&raw));
     let code = match run(cli) {
         Ok(c) => c,
         Err(e) => {
-            heimr::ui::failure(&heimr::ui::Failure::from_message(&format!("{e:#}")));
+            heimr::ui::failure(&heimr::ui::Failure::from_error(&e));
             if e.downcast_ref::<heimr::ui::NotFound>().is_some() {
                 4
             } else if e.downcast_ref::<heimr::ui::WrongUse>().is_some() {
@@ -1755,6 +3084,135 @@ fn main() {
     heimr::ui::finish();
     heimr::ui::title_end();
     std::process::exit(code);
+}
+
+fn serve(cli: &Cli) -> i32 {
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+    use remote::direct;
+    let ctx = Ctx::without_config(
+        &RealSystem,
+        cli.repo.clone(),
+        cli.machine.clone(),
+        cli.state.clone(),
+    );
+    let Ok(mut ctx) = ctx else {
+        return 1;
+    };
+    ctx.takes_its_name_from_the_repository();
+    direct::serve(
+        &ctx,
+        &mut direct::Caller {
+            hear: &mut || direct::hear(std::io::stdin(), direct::MAX_MESSAGE, direct::HEAR_SECS),
+            say: &mut heimr::ui::reply,
+        },
+    )
+}
+
+fn project_of(cli: &Cli) -> Option<String> {
+    let elsewhere = matches!(
+        cli.cmd,
+        Cmd::Projects { .. }
+            | Cmd::Init { .. }
+            | Cmd::Bootstrap { .. }
+            | Cmd::LoginItems
+            | Cmd::MergeDriver { .. }
+    );
+    if elsewhere || cli.cmd.all_projects() {
+        return None;
+    }
+    heimr::projects::current(&RealSystem, cli.project.as_deref(), cli.repo.clone())
+}
+
+fn one_state_each(cli: &Cli) -> Result<()> {
+    if cli.project.is_some() || cli.repo.is_some() {
+        return Err(heimr::ui::wrong_use(
+            "--all-projects reads every project; leave out --project and --repo",
+        ));
+    }
+    if cli.state.is_some() || is_set("HEIMR_STATE") {
+        return Err(heimr::ui::wrong_use(
+            "--all-projects uses the state file of each project; leave out --state and HEIMR_STATE",
+        ));
+    }
+    Ok(())
+}
+
+fn pick_project(sys: &dyn heimr::system::System, cli: &mut Cli) -> Result<()> {
+    if cli.cmd.all_projects() {
+        return one_state_each(cli);
+    }
+    let Some(name) = &cli.project else {
+        return Ok(());
+    };
+    if cli.repo.is_some() {
+        return Err(heimr::ui::wrong_use(
+            "--project and --repo both name a repository; use one of them",
+        ));
+    }
+    if matches!(
+        cli.cmd,
+        Cmd::Projects { .. } | Cmd::Init { .. } | Cmd::Bootstrap { .. } | Cmd::LoginItems
+    ) {
+        return Err(heimr::ui::wrong_use(
+            "--project picks a listed repository, and this command works without one",
+        ));
+    }
+    cli.repo = Some(heimr::projects::path_of(sys, name)?);
+    Ok(())
+}
+
+fn is_set(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|v| !v.is_empty())
+}
+
+fn pick_where_you_stand(sys: &RealSystem, cli: &mut Cli) {
+    let for_agent = match &cli.cmd {
+        Cmd::Remote {
+            cmd: RemoteCmd::Off(_) | RemoteCmd::Status,
+        } => false,
+        Cmd::Agent {
+            cmd: AgentCmd::Uninstall | AgentCmd::Status,
+        } => true,
+        _ => return,
+    };
+    if cli.repo.is_some() || cli.project.is_some() || is_set("HEIMR_REPO") {
+        return;
+    }
+    let Ok(usual) = Ctx::without_config(sys, None, cli.machine.clone(), cli.state.clone()) else {
+        return;
+    };
+    let stood_in = if cli.state.is_some() || is_set("HEIMR_STATE") {
+        None
+    } else if for_agent {
+        remote::permitted_or_worked_here(&usual)
+    } else {
+        remote::permitted_here(&usual)
+    };
+    let Some(repo) = stood_in.or_else(|| nearest_known(&usual, for_agent)) else {
+        return;
+    };
+    if usual.sys.resolve(&repo) == usual.sys.resolve(&usual.repo) {
+        return;
+    }
+    heimr::ui::note(&format!(
+        "this is about the repository in {}",
+        heimr::ui::tilde(&usual.home, &repo)
+    ));
+    cli.repo = Some(repo);
+}
+
+fn nearest_known(usual: &Ctx, for_agent: bool) -> Option<PathBuf> {
+    let here = std::env::current_dir().is_ok_and(|dir| dir == usual.repo);
+    let found = here || usual.sys.exists(&usual.config_path());
+    if found || usual.sys.exists(&remote::grant_path(usual)) {
+        return None;
+    }
+    heimr::ctx::repo_above_here(usual.sys).or_else(|| {
+        let elsewhere = (!for_agent).then(|| agent::repository_elsewhere(usual))?;
+        elsewhere.map(PathBuf::from)
+    })
 }
 
 fn title_of(raw: &[std::ffi::OsString]) -> String {
@@ -1770,17 +3228,24 @@ fn title_of(raw: &[std::ffi::OsString]) -> String {
     words.join(" ")
 }
 
+const REPEATED: [&str; 4] = ["--repo", "--project", "--machine", "--state"];
+
 fn invocation(cli: &Cli) -> String {
-    use heimr::output::shell_quote;
+    let path = |p: &Option<PathBuf>| p.as_ref().map(|p| p.to_string_lossy().into_owned());
+    prefix(&[
+        path(&cli.repo),
+        cli.project.clone(),
+        cli.machine.clone(),
+        path(&cli.state),
+    ])
+}
+
+fn prefix(values: &[Option<String>; 4]) -> String {
     let mut words = vec!["heimr".to_string()];
-    if let Some(r) = &cli.repo {
-        words.push(format!("--repo {}", shell_quote(&r.to_string_lossy())));
-    }
-    if let Some(m) = &cli.machine {
-        words.push(format!("--machine {}", shell_quote(m)));
-    }
-    if let Some(s) = &cli.state {
-        words.push(format!("--state {}", shell_quote(&s.to_string_lossy())));
+    for (name, value) in REPEATED.iter().zip(values) {
+        if let Some(value) = value {
+            words.push(format!("{name} {}", heimr::output::shell_quote(value)));
+        }
     }
     words.join(" ")
 }
@@ -1838,11 +3303,9 @@ fn agent_holds(path: &std::path::Path) -> bool {
 }
 
 fn note_holder(path: &std::path::Path) {
-    let command: Vec<String> = std::env::args().skip(1).collect();
-    let _ = std::fs::write(
-        path,
-        format!("{} heimr {}\n", std::process::id(), command.join(" ")),
-    );
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let command = title_of(&raw);
+    let _ = std::fs::write(path, format!("{} {command}\n", std::process::id()));
 }
 
 fn lock_holder(ctx: &Ctx) -> String {
@@ -1884,8 +3347,64 @@ fn load_ctx<'a>(sys: &'a RealSystem, cli: &Cli, new_machine_ok: bool) -> Result<
                 cli.state.clone(),
             )
         }
+        Err(e) if matches!(cli.cmd, Cmd::Sync { .. }) || cli.cmd.runs_by_itself() => {
+            let earlier = Ctx::from_history(
+                sys,
+                cli.repo.clone(),
+                cli.machine.clone(),
+                cli.state.clone(),
+            );
+            let Some(ctx) = earlier else {
+                return only_to_report(sys, cli).ok_or(e);
+            };
+            if !cli.cmd.polls() {
+                heimr::ui::warn(&format!(
+                    "{}; {} a newer commit first",
+                    format!("{e:#}").lines().next().unwrap_or_default(),
+                    repo::LOOKS_FOR
+                ));
+            }
+            Ok(ctx)
+        }
+        Ok(ctx) if ctx.waits_for_section() => {
+            let commits = matches!(cli.cmd, Cmd::Commit(_));
+            if commits && !repo::waiting_commits_name(&ctx, &ctx.machine) {
+                return Err(ctx.no_such_section());
+            }
+            tell_missing_section(&ctx, &cli.cmd);
+            Ok(ctx)
+        }
         other => other,
     }
+}
+
+fn only_to_report<'a>(sys: &'a RealSystem, cli: &Cli) -> Option<Ctx<'a>> {
+    if !cli.cmd.runs_by_itself() {
+        return None;
+    }
+    let ctx = Ctx::from_the_last_commit(
+        sys,
+        cli.repo.clone(),
+        cli.machine.clone(),
+        cli.state.clone(),
+    )?;
+    (!ctx.has_no_section() || agent::lost_its_section(&ctx)).then_some(ctx)
+}
+
+fn tell_missing_section(ctx: &Ctx, cmd: &Cmd) {
+    let then = match cmd {
+        Cmd::Sync { .. } => format!("{} it in newer commits first", repo::LOOKS_FOR),
+        Cmd::Commit(_) => {
+            "the commit does without one, most other commands here do not".to_string()
+        }
+        _ => return,
+    };
+    heimr::ui::warn(&format!(
+        "no {section} section in {} (known: {}); {then}",
+        heimr::ctx::CONFIG_FILE,
+        ctx.config.machine_names().join(", "),
+        section = heimr::tomlutil::machine_header(&ctx.machine)
+    ));
 }
 
 fn at_terminal() -> bool {
@@ -1893,31 +3412,136 @@ fn at_terminal() -> bool {
         && (std::io::stdout().is_terminal() || std::io::stderr().is_terminal())
 }
 
+fn asks_with_a_table(cli: &Cli) -> bool {
+    can_ask(cli) && heimr::ui::out().tty
+}
+
+fn can_ask(cli: &Cli) -> bool {
+    std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !cli.quiet
+}
+
+fn as_the_agent_knows_it<'a>(ctx: Ctx<'a>) -> Result<Ctx<'a>> {
+    let known =
+        agent::installed_machine(&ctx).filter(|name| ctx.config.root.machine.contains_key(name));
+    let Some(name) = known else {
+        return Ok(ctx);
+    };
+    heimr::ui::note(&format!(
+        "the agent on this Mac was installed as {name}, so it keeps that name"
+    ));
+    Ctx::load(
+        ctx.sys,
+        Some(ctx.repo.clone()),
+        Some(name),
+        Some(ctx.state_path.clone()),
+    )
+}
+
+fn with_a_new_name<'a>(ctx: Ctx<'a>, cmd: &Cmd, new_machine_ok: bool) -> Result<Option<Ctx<'a>>> {
+    let Ok(state) = State::load(ctx.sys, &ctx.state_path) else {
+        return Ok(Some(ctx));
+    };
+    let silent = cmd.runs_by_itself().then(|| machines::silent(&ctx, &state));
+    if let Some(failure) = silent.flatten() {
+        heimr::ui::failure(&failure);
+        return Ok(None);
+    }
+    let held = machines::called_anew(&ctx, &state).filter(|_| new_machine_ok);
+    let name = held.as_ref().and_then(|held| held.new_name());
+    let Some(name) = name.filter(|name| !ctx.config.root.machine.contains_key(*name)) else {
+        return Ok(Some(ctx));
+    };
+    let at = (Some(ctx.repo.clone()), Some(ctx.state_path.clone()));
+    Ctx::load_with(ctx.sys, at.0, Some(name.into()), at.1, true).map(Some)
+}
+
 fn usable_ctx<'a>(sys: &'a RealSystem, cli: &Cli) -> Result<Option<Ctx<'a>>> {
     let new_machine_ok = matches!(&cli.cmd, Cmd::Capture(c) if c.to.as_deref() == Some("here"));
-    let mut ctx = load_ctx(sys, cli, new_machine_ok)?;
-    ctx.interactive =
-        std::io::stdin().is_terminal() && std::io::stderr().is_terminal() && !cli.quiet;
+    let may_arrive = matches!(
+        cli.cmd,
+        Cmd::Sync { .. } | Cmd::Machine { .. } | Cmd::Commit(_) | Cmd::Undo(_)
+    );
+    let loaded = load_ctx(sys, cli, new_machine_ok || may_arrive)?;
+    let Some(mut ctx) = with_a_new_name(loaded, &cli.cmd, new_machine_ok)? else {
+        return Ok(None);
+    };
+    if ctx.machine_unknown() && cli.cmd.starts_the_agent() {
+        ctx = as_the_agent_knows_it(ctx)?;
+    }
+    ctx.interactive = can_ask(cli) && !cli.cmd.unattended();
     ctx.terminal = at_terminal();
+    let acts = cli.cmd.writes() || cli.cmd.unattended();
+    let guarded = cli.cmd.writes() || cli.cmd.changes_this_mac();
+    if let Some(name) = guarded.then(|| ctx.controller()).flatten() {
+        heimr::ui::failure(&controls_only_failure(&ctx, &name));
+        return Ok(None);
+    }
     if let Some(text) = commands::too_old(&ctx).filter(|_| cli.cmd.writes()) {
         heimr::ui::failure(&too_old_failure(&ctx, text));
         return Ok(None);
     }
-    let acts = cli.cmd.writes() || cli.cmd.unattended();
-    if ctx.machine_unknown() && acts && !new_machine_ok {
-        heimr::ui::failure(&unknown_machine_failure(&ctx));
+    let does_without = new_machine_ok
+        || matches!(cli.cmd, Cmd::Undo(_))
+        || (cli.cmd.unattended() && agent::lost_its_section(&ctx));
+    if ctx.machine_unknown() && (acts || cli.cmd.starts_the_agent()) && !does_without {
+        let state = State::load(sys, &ctx.state_path).ok();
+        let held = state.and_then(|state| heimr::machines::held(&ctx, &state));
+        heimr::ui::failure(&match held {
+            Some(held) => held.failure(),
+            None => unknown_machine_failure(&ctx),
+        });
         return Ok(None);
     }
     Ok(Some(ctx))
 }
 
-fn run(cli: Cli) -> Result<i32> {
-    if cli.json && !matches!(cli.cmd, Cmd::Status(_) | Cmd::Plan(_)) {
-        return Err(heimr::ui::wrong_use(
-            "--json is available for status and plan only",
-        ));
+fn load_state(sys: &RealSystem, ctx: &Ctx, cmd: &Cmd) -> Result<State> {
+    let loaded = if cmd.read_only() {
+        State::load_unlocked(sys, &ctx.state_path)
+    } else {
+        State::load(sys, &ctx.state_path)
+    };
+    match loaded {
+        Err(e) if cmd.works_without_state() => {
+            if !cmd.polls() {
+                heimr::ui::warn(&format!("{e:#}; this command goes on without it"));
+            }
+            Ok(State::empty(&ctx.state_path))
+        }
+        other => other,
     }
+}
+
+fn holds_back(ctx: &Ctx, state: &State, cmd: &Cmd) -> Option<heimr::ui::Failure> {
+    let compares_another = cmd.read_only() && state.keeps_out();
+    if cmd.goes_by_the_section() && !compares_another {
+        let held = heimr::machines::held(ctx, state);
+        if let Some(held) = held.filter(|held| held.has_section() || !cmd.read_only()) {
+            let mut failure = held.failure();
+            let layer = held.other_layer().filter(|_| cmd.takes_another_layer());
+            failure.why.extend(layer);
+            return Some(failure);
+        }
+    }
+    let another = heimr::machines::belongs_to_another(ctx, state);
+    another.filter(|_| cmd.needs_the_state())
+}
+
+fn refuse_json(cli: &Cli) -> Result<()> {
+    if cli.json && !cli.cmd.prints_json() {
+        return Err(heimr::ui::wrong_use(if cli.cmd.all_projects() {
+            "--all-projects has no --json; heimr --project NAME fleet status --json prints one repository"
+        } else {
+            "--json is available for status, plan, login-items, services list, default-app list, machine list, profile list, fleet status, fleet plan and fleet doctor only"
+        }));
+    }
+    Ok(())
+}
+
+fn run(mut cli: Cli) -> Result<i32> {
+    refuse_json(&cli)?;
     let sys = RealSystem;
+    pick_project(&sys, &mut cli)?;
     if let Some(code) = without_repo(&sys, &cli, at_terminal())? {
         return Ok(code);
     }
@@ -1950,21 +3574,162 @@ fn run(cli: Cli) -> Result<i32> {
     } else {
         None
     };
-    let mut state = if exclusive {
-        State::load(&sys, &ctx.state_path)?
-    } else {
-        State::load_unlocked(&sys, &ctx.state_path)?
-    };
-    read_state_as(&sys, &ctx, &mut state, &cli.cmd, cli.json);
-    dispatch(&sys, &mut ctx, &mut state, cli.cmd, cli.json)
+    if exclusive {
+        heimr::areas::services::forget_ended_steps(&ctx);
+    }
+    if exclusive && !cli.json {
+        commands::recover_trust(&ctx);
+    }
+    if exclusive {
+        heimr::machines::left::settle_without_files(&ctx);
+        heimr::machines::settle_the_name(&ctx);
+    }
+    let mut state = load_state(&sys, &ctx, &cli.cmd)?;
+    read_state_as(&ctx, &mut state, &cli.cmd, cli.json);
+    if let Some(failure) = holds_back(&ctx, &state, &cli.cmd) {
+        heimr::ui::failure(&failure);
+        return Ok(1);
+    }
+    let settles = exclusive && cli.cmd.may_settle_the_name();
+    let code = dispatch(&sys, &mut ctx, &mut state, cli.cmd, cli.json);
+    if exclusive {
+        heimr::machines::settle_the_name(&ctx);
+    }
+    if let Some(fresh) = settles.then(|| repo::with_section(&ctx)).flatten() {
+        machines::note_this_mac(&fresh);
+    }
+    code
 }
 
 impl Cmd {
     fn writes(&self) -> bool {
         matches!(
             self,
-            Cmd::Apply(_) | Cmd::Capture(_) | Cmd::Prune(_) | Cmd::Record(_) | Cmd::Headless { .. }
+            Cmd::Apply(_)
+                | Cmd::Undo(UndoArgs { list: false, .. })
+                | Cmd::Capture(_)
+                | Cmd::Prune(_)
+                | Cmd::Record(_)
+                | Cmd::Headless { .. }
+                | Cmd::Sudo { .. }
+                | Cmd::Files {
+                    cmd: FilesCmd::Refresh { .. }
+                }
+                | Cmd::Services {
+                    cmd: ServicesCmd::Start { .. }
+                        | ServicesCmd::Stop { .. }
+                        | ServicesCmd::Restart { .. }
+                        | ServicesCmd::Remove { stop: true, .. }
+                }
         )
+    }
+
+    fn may_settle_the_name(&self) -> bool {
+        let by_a_person = matches!(
+            self,
+            Cmd::Apply(_) | Cmd::Capture(_) | Cmd::Sync { .. } | Cmd::Commit(_)
+        );
+        by_a_person || self.unattended()
+    }
+
+    fn takes_another_layer(&self) -> bool {
+        self.goes_by_the_section()
+            && !self.read_only()
+            && !self.writes()
+            && !matches!(self, Cmd::Commit(_))
+    }
+
+    fn needs_the_state(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Apply(_)
+                | Cmd::Undo(UndoArgs { list: false, .. })
+                | Cmd::Files {
+                    cmd: FilesCmd::Add { .. }
+                }
+        )
+    }
+
+    fn goes_by_the_section(&self) -> bool {
+        match self {
+            Cmd::Status(_) | Cmd::Diff { .. } | Cmd::Plan(_) => true,
+            Cmd::Add(_)
+            | Cmd::Import(_)
+            | Cmd::Remove(_)
+            | Cmd::Ignore(_)
+            | Cmd::Unignore(_)
+            | Cmd::Set(_)
+            | Cmd::Unset(_)
+            | Cmd::Reset(_)
+            | Cmd::Services { .. }
+            | Cmd::DefaultApp { .. }
+            | Cmd::Dock { .. }
+            | Cmd::Files { .. }
+            | Cmd::Cask { .. }
+            | Cmd::Commit(_) => !self.read_only(),
+            _ => self.writes() && !matches!(self, Cmd::Undo(_)),
+        }
+    }
+
+    fn prints_json(&self) -> bool {
+        match self {
+            Cmd::Status(_) | Cmd::Plan(_) | Cmd::LoginItems => true,
+            Cmd::Services { cmd } => matches!(cmd, ServicesCmd::List),
+            Cmd::DefaultApp { cmd } => matches!(cmd, DefaultAppCmd::List),
+            Cmd::Machine { cmd } => matches!(cmd, MachineCmd::List),
+            Cmd::Profile { cmd } => matches!(cmd, ProfileCmd::List),
+            Cmd::Fleet { cmd } => {
+                let counts = matches!(
+                    cmd,
+                    FleetCmd::Status { .. } | FleetCmd::Plan { .. } | FleetCmd::Doctor { .. }
+                );
+                counts && !self.all_projects()
+            }
+            _ => false,
+        }
+    }
+
+    fn all_projects(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Fleet {
+                cmd: FleetCmd::Status {
+                    all_projects: true,
+                    ..
+                }
+            } | Cmd::Uninstall(UninstallArgs {
+                all_projects: true,
+                ..
+            })
+        )
+    }
+
+    fn changes_this_mac(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Upgrade(_)
+                | Cmd::Agent {
+                    cmd: AgentCmd::Install { .. }
+                }
+                | Cmd::Remote {
+                    cmd: RemoteCmd::Setup { .. } | RemoteCmd::Allow { .. }
+                }
+        ) || self.opens_direct()
+    }
+
+    fn opens_direct(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Remote {
+                cmd: RemoteCmd::Direct {
+                    cmd: DirectCmd::On { .. }
+                }
+            }
+        )
+    }
+
+    fn starts_the_agent(&self) -> bool {
+        self.changes_this_mac() && !matches!(self, Cmd::Upgrade(_)) && !self.opens_direct()
     }
 
     fn works_without_config(&self) -> bool {
@@ -1973,13 +3738,42 @@ impl Cmd {
             Cmd::Agent {
                 cmd: AgentCmd::Uninstall | AgentCmd::Status
             } | Cmd::Remote {
-                cmd: RemoteCmd::Off | RemoteCmd::Status | RemoteCmd::Prepare { url: Some(_) }
-            }
+                cmd: RemoteCmd::Off(_)
+                    | RemoteCmd::Status
+                    | RemoteCmd::Prepare { url: Some(_) }
+                    | RemoteCmd::Direct {
+                        cmd: DirectCmd::Off
+                    }
+            } | Cmd::Undo(_)
         )
+    }
+
+    fn works_without_state(&self) -> bool {
+        match self {
+            Cmd::Undo(args) => args.list,
+            _ => {
+                self.works_without_config()
+                    || self.runs_by_itself()
+                    || matches!(self, Cmd::Doctor { .. })
+            }
+        }
     }
 
     fn checks_the_mac(&self) -> bool {
         matches!(self, Cmd::Doctor { remote: false, .. })
+    }
+
+    fn polls(&self) -> bool {
+        matches!(
+            self,
+            Cmd::Agent {
+                cmd: AgentCmd::Poll
+            }
+        )
+    }
+
+    fn runs_by_itself(&self) -> bool {
+        self.polls() || self.unattended()
     }
 
     fn unattended(&self) -> bool {
@@ -1993,12 +3787,13 @@ impl Cmd {
 
     fn read_only(&self) -> bool {
         match self {
-            Cmd::Fleet { cmd } => !matches!(cmd, FleetCmd::Add(_)),
+            Cmd::Fleet { cmd } => !matches!(cmd, FleetCmd::Add(_) | FleetCmd::Remove(_)),
             _ => matches!(
                 self,
                 Cmd::Status(_)
                     | Cmd::Diff { .. }
                     | Cmd::Plan(_)
+                    | Cmd::Undo(UndoArgs { list: true, .. })
                     | Cmd::Check { .. }
                     | Cmd::Config
                     | Cmd::Search(_)
@@ -2009,17 +3804,33 @@ impl Cmd {
                         cmd: FilesCmd::List
                     }
                     | Cmd::Dock { cmd: DockCmd::List }
+                    | Cmd::Services {
+                        cmd: ServicesCmd::List
+                    }
+                    | Cmd::DefaultApp {
+                        cmd: DefaultAppCmd::List
+                    }
+                    | Cmd::Machine {
+                        cmd: MachineCmd::List
+                    }
+                    | Cmd::Profile {
+                        cmd: ProfileCmd::List
+                    }
                     | Cmd::Hook {
                         cmd: HookCmd::Status
                     }
                     | Cmd::Agent {
-                        cmd: AgentCmd::Status | AgentCmd::Poll | AgentCmd::Key
+                        cmd: AgentCmd::Status
+                            | AgentCmd::Poll
+                            | AgentCmd::Key
+                            | AgentCmd::Signers { .. }
                     }
                     | Cmd::Remote {
                         cmd: RemoteCmd::Prepare { .. }
                             | RemoteCmd::Allow { .. }
-                            | RemoteCmd::Off
+                            | RemoteCmd::Off(_)
                             | RemoteCmd::Status
+                            | RemoteCmd::Direct { .. }
                     }
                     | Cmd::Release { .. }
             ),
@@ -2060,6 +3871,7 @@ fn without_repo(sys: &dyn heimr::system::System, cli: &Cli, terminal: bool) -> R
                 new: *new,
                 into: cli.repo.clone(),
                 machine: cli.machine.clone(),
+                state: cli.state.clone(),
                 binary: &bin,
             };
             repo::init(sys, init).map(Some)
@@ -2071,28 +3883,94 @@ fn without_repo(sys: &dyn heimr::system::System, cli: &Cli, terminal: bool) -> R
         } => {
             let options = bootstrap::BootstrapOptions {
                 interactive: terminal,
+                asks: can_ask(cli),
                 wait: !no_wait,
                 yes: *yes,
             };
             bootstrap::run(sys, ssh_key.as_deref(), options).map(Some)
         }
+        Cmd::Projects { cmd } => projects_command(sys, cli, cmd).map(Some),
+        Cmd::LoginItems => login_items_command(sys, cli).map(Some),
+        Cmd::Uninstall(args) => args.run(sys, cli).map(Some),
+        Cmd::Check { staged: true } => Ok(before_a_commit(sys, cli)),
+        cmd if cmd.all_projects() => {
+            heimr::overview::status(sys, cli.machine.as_deref()).map(Some)
+        }
         _ => Ok(None),
     }
 }
 
-fn read_state_as(
-    sys: &dyn heimr::system::System,
-    ctx: &Ctx,
-    state: &mut State,
-    cmd: &Cmd,
-    json: bool,
-) {
-    state.read_as(heimr::state::Reader {
-        machine: ctx.machine.clone(),
-        only_reads: cmd.read_only(),
-        named_other: ctx.machine_explicit
-            && sys.computer_name().is_ok_and(|name| name != ctx.machine),
-    });
+fn before_a_commit(sys: &dyn heimr::system::System, cli: &Cli) -> Option<i32> {
+    heimr::hook::anchor_worktree(sys);
+    let repo = cli.repo.as_deref()?;
+    if !heimr::hook::nothing_to_check(sys, repo) {
+        return None;
+    }
+    heimr::ui::done(
+        heimr::ui::Mark::Skip,
+        "This branch has no heimr.toml; nothing to check.",
+    );
+    Some(0)
+}
+
+fn login_items_command(sys: &dyn heimr::system::System, cli: &Cli) -> Result<i32> {
+    use heimr::login_items::{show, Asks, Options};
+    let asks = if can_ask(cli) {
+        Asks::InTerminal
+    } else {
+        Asks::Never
+    };
+    let json = cli.json;
+    show(sys, Options { json, asks })
+}
+
+fn projects_command(sys: &dyn heimr::system::System, cli: &Cli, cmd: &ProjectsCmd) -> Result<i32> {
+    use heimr::projects;
+    match cmd {
+        ProjectsCmd::Add {
+            path,
+            name,
+            control,
+        } => projects::add(
+            sys,
+            &projects::Add {
+                path,
+                name: name.as_deref(),
+                control: *control,
+                machine: cli.machine.clone(),
+                interactive: can_ask(cli),
+            },
+        ),
+        ProjectsCmd::List => projects::list(sys, cli.machine.clone()),
+        ProjectsCmd::Rename { old, new } => projects::rename(sys, old, new),
+        ProjectsCmd::Remove { name } => projects::remove(sys, name),
+        ProjectsCmd::Base {
+            name, folder, yes, ..
+        } => match folder {
+            Some(folder) => projects::set_base(sys, name, folder),
+            None => projects::drop_base(
+                sys,
+                &projects::NoBase {
+                    name,
+                    yes: *yes,
+                    interactive: asks_with_a_table(cli),
+                },
+            ),
+        },
+        ProjectsCmd::UpdateBase { projects, yes } => projects::update_bases(
+            sys,
+            &projects::Update {
+                names: projects,
+                yes: *yes,
+                interactive: asks_with_a_table(cli),
+                state: cli.state.clone(),
+            },
+        ),
+    }
+}
+
+fn read_state_as(ctx: &Ctx, state: &mut State, cmd: &Cmd, json: bool) {
+    state.read_as(ctx.reader(cmd.read_only()));
     let shows = matches!(*cmd, Cmd::Status(_) | Cmd::Diff { .. } | Cmd::Plan(_));
     if state.keeps_out() && shows && !json {
         heimr::ui::note(&match state.owner() {
@@ -2105,6 +3983,17 @@ fn read_state_as(
                 ctx.machine
             ),
         });
+    }
+}
+
+fn controls_only_failure(ctx: &Ctx, name: &str) -> heimr::ui::Failure {
+    heimr::ui::Failure {
+        what: format!("{name} only controls the other Macs of this repository"),
+        why: vec![format!(
+            "heimr.toml in {} has control = true for it, so heimr changes nothing on this Mac from here and takes nothing from it; nothing was run",
+            heimr::ui::tilde(&ctx.home, &ctx.repo)
+        )],
+        commands: vec!["heimr fleet status".into()],
     }
 }
 
@@ -2131,6 +4020,10 @@ fn unknown_machine_failure(ctx: &Ctx) -> heimr::ui::Failure {
                 known.join(", ")
             ),
             "--machine or HEIMR_MACHINE names the section to use; heimr capture --to here adds one for this name".into(),
+            format!(
+                "if another Mac renamed the section, heimr machine rename {} <new name> follows it here",
+                heimr::output::quoted_names(&[&ctx.machine])
+            ),
         ],
         commands,
     }
@@ -2140,11 +4033,28 @@ fn too_old_failure(ctx: &Ctx, text: String) -> heimr::ui::Failure {
     heimr::ui::Failure {
         what: text,
         why: vec![
-            "an older heimr could misread settings it does not know yet, so apply, capture, prune, record and headless stop; check, commit, sync and upgrade still work"
-                .into(),
-            "update heimr the way it was installed".into(),
+            format!(
+                "an older heimr could misread settings it does not know yet, so {} stop; check, commit, sync and upgrade still work",
+                commands::STOPPED_WHEN_TOO_OLD
+            ),
+            commands::unpacked_archive(ctx)
+                .unwrap_or_else(|| "update heimr the way it was installed".into()),
         ],
         commands: commands::self_update_commands(ctx),
+    }
+}
+
+fn headless_command(ctx: &Ctx, state: &mut State, cmd: HeadlessCmd) -> Result<i32> {
+    match cmd {
+        HeadlessCmd::On { to, auto_login } => {
+            commands::headless_on(ctx, state, to.as_deref(), auto_login.as_deref())
+        }
+        HeadlessCmd::Off {
+            to,
+            forget: true,
+            yes,
+        } => commands::headless_forget(ctx, to.as_deref(), yes),
+        HeadlessCmd::Off { to, .. } => commands::headless_off(ctx, to.as_deref()),
     }
 }
 
@@ -2156,13 +4066,23 @@ fn dispatch(
     json: bool,
 ) -> Result<i32> {
     match cmd {
-        Cmd::Init { .. } | Cmd::Bootstrap { .. } | Cmd::MergeDriver { .. } => unreachable!(),
+        Cmd::Init { .. }
+        | Cmd::Bootstrap { .. }
+        | Cmd::MergeDriver { .. }
+        | Cmd::LoginItems
+        | Cmd::Uninstall(_)
+        | Cmd::Projects { .. } => unreachable!(),
+        Cmd::Machine { cmd } => machine_command(ctx, cmd, json),
+        Cmd::Profile { cmd } => profile_command(ctx, cmd, json),
         Cmd::Cask { cmd } => cask_command(ctx, state, cmd),
-        Cmd::Doctor { remote: true, .. } => doctor::doctor(ctx, doctor::Checks::Remote),
-        Cmd::Doctor {
-            interfaces: true, ..
-        } => doctor::doctor(ctx, doctor::Checks::Interfaces),
-        Cmd::Doctor { .. } => doctor::doctor(ctx, doctor::Checks::All),
+        Cmd::Doctor { remote, interfaces } => {
+            let checks = match (remote, interfaces) {
+                (true, _) => doctor::Checks::Remote,
+                (_, true) => doctor::Checks::Interfaces,
+                _ => doctor::Checks::All,
+            };
+            doctor::doctor(ctx, checks)
+        }
         Cmd::Status(args) => args.run(ctx, state, json),
         Cmd::Diff { area, filter } => {
             let (area, filter) = area_filter(area, filter);
@@ -2170,36 +4090,169 @@ fn dispatch(
         }
         Cmd::Plan(args) => args.run(ctx, state, json),
         Cmd::Apply(args) => args.run(ctx, state),
+        Cmd::Undo(args) => args.run(ctx, state),
         Cmd::Upgrade(args) => args.run(ctx, state),
         Cmd::Capture(args) => args.run(ctx, state),
         Cmd::Record(args) => args.run(ctx),
         Cmd::Search(args) => args.run(ctx),
         Cmd::Add(args) => args.run(ctx, state),
-        Cmd::Remove(args) => args.run(ctx),
+        Cmd::Import(args) => args.run(ctx, state),
+        Cmd::Remove(args) => args.run(ctx, state),
+        Cmd::Ignore(args) => heimr::ignore::ignore(ctx, &args.names, &args.to),
+        Cmd::Unignore(args) => heimr::ignore::unignore(ctx, &args.names, args.to.as_deref()),
         Cmd::Set(args) => args.run(ctx, state),
-        Cmd::Unset(args) => args.run(ctx),
-        Cmd::Reset { domain, key, to } => edit::reset(ctx, state, &domain, &key, to.as_deref()),
+        Cmd::Unset(args) => args.run(ctx, state),
+        Cmd::Reset(args) => args.run(ctx, state),
         Cmd::Dock { cmd } => dock_command(ctx, state, cmd),
+        Cmd::Services { cmd } => services_command(ctx, state, cmd, json),
+        Cmd::DefaultApp { cmd } => default_app_command(ctx, state, cmd, json),
         Cmd::Files { cmd } => files_command(ctx, state, cmd),
         Cmd::Prune(args) => args.run(ctx),
         Cmd::Docs { check } => heimr::docs::docs(ctx, check),
-        Cmd::Check { staged } => commands::check(ctx, staged),
+        Cmd::Check { staged } => check_command(ctx, staged),
         Cmd::Hook { cmd } => hook_command(sys, ctx, cmd),
         Cmd::Config => commands::config_info(ctx, state),
-        Cmd::Sync { prefer: side } => repo::sync(ctx, state, prefer(side.as_deref())?),
+        Cmd::Sync {
+            prefer: side,
+            no_status,
+        } => sync_command(ctx, state, side.as_deref(), no_status),
         Cmd::Commit(args) => args.run(ctx),
         Cmd::Agent { cmd } => agent_command(ctx, state, cmd),
-        Cmd::Fleet { cmd } => fleet_command(ctx, state, cmd),
+        Cmd::Fleet { cmd } => fleet_command(ctx, state, (cmd, json)),
         Cmd::Remote { cmd } => remote_command(ctx, cmd),
-        Cmd::Headless { cmd } => match cmd {
-            HeadlessCmd::On { to, auto_login } => {
-                commands::headless_on(ctx, state, to.as_deref(), auto_login.as_deref())
-            }
-            HeadlessCmd::Off { to } => commands::headless_off(ctx, to.as_deref()),
-        },
-        Cmd::Release { cmd } => match cmd {
-            ReleaseCmd::Trust { keys } => heimr::release::trust(ctx, &keys),
-        },
+        Cmd::Headless { cmd } => headless_command(ctx, state, cmd),
+        Cmd::Sudo { cmd } => sudo_command(ctx, state, cmd),
+        Cmd::Release { cmd } => release_command(ctx, cmd),
+    }
+}
+
+fn release_command(ctx: &Ctx, cmd: ReleaseCmd) -> Result<i32> {
+    let ReleaseCmd::Trust {
+        keys,
+        list,
+        remove,
+        yes,
+    } = cmd;
+    if list {
+        return trusted_keys::list_release(ctx);
+    }
+    if remove.is_empty() {
+        return heimr::release::trust(ctx, &keys);
+    }
+    let remove = trusted_keys::Remove { keys: &remove, yes };
+    trusted_keys::remove_release(ctx, &remove)
+}
+
+fn sudo_command(ctx: &Ctx, state: &mut State, cmd: SudoCmd) -> Result<i32> {
+    match cmd {
+        SudoCmd::On { yes } => commands::sudo_on(ctx, state, yes),
+        SudoCmd::Off { yes } => commands::sudo_off(ctx, state, yes),
+    }
+}
+
+fn sync_command(
+    ctx: &mut Ctx,
+    state: &mut State,
+    side: Option<&str>,
+    no_status: bool,
+) -> Result<i32> {
+    let side = prefer(side)?;
+    if no_status {
+        repo::sync_commits(ctx, state, side)
+    } else {
+        repo::sync(ctx, state, side)
+    }
+}
+
+fn machine_command(ctx: &Ctx, cmd: MachineCmd, json: bool) -> Result<i32> {
+    use heimr::machines::{Add, Remove, Rename};
+    match cmd {
+        MachineCmd::List => machines::list(ctx, json),
+        MachineCmd::Add {
+            name,
+            profiles,
+            ssh,
+        } => machines::add(
+            ctx,
+            &Add {
+                name: &name,
+                profiles: &profiles,
+                ssh: ssh.as_deref(),
+            },
+        ),
+        MachineCmd::Rename {
+            old,
+            new,
+            keep: true,
+            ..
+        } => machines::keep(ctx, (&old, &new)),
+        MachineCmd::Rename {
+            old,
+            new,
+            follow,
+            yes,
+            ..
+        } => machines::rename(
+            ctx,
+            &Rename {
+                old: &old,
+                new: &new,
+                yes,
+                follow,
+            },
+        ),
+        MachineCmd::Remove { name, yes } => machines::remove(
+            ctx,
+            &Remove {
+                name: &name,
+                yes,
+                trust_is_gone: false,
+            },
+        ),
+    }
+}
+
+fn profile_command(ctx: &Ctx, cmd: ProfileCmd, json: bool) -> Result<i32> {
+    use heimr::machines::Rename;
+    use heimr::profiles::{self, Assign, Remove};
+    match cmd {
+        ProfileCmd::List => profiles::list(ctx, json),
+        ProfileCmd::Add { name } => profiles::add(ctx, &name),
+        ProfileCmd::Rename { old, new, yes } => profiles::rename(
+            ctx,
+            &Rename {
+                old: &old,
+                new: &new,
+                yes,
+                follow: false,
+            },
+        ),
+        ProfileCmd::Remove {
+            name,
+            unassign,
+            yes,
+        } => profiles::remove(
+            ctx,
+            &Remove {
+                name: &name,
+                unassign,
+                yes,
+            },
+        ),
+        ProfileCmd::Assign { profile, machines } => profiles::assign(
+            ctx,
+            &Assign {
+                profile: &profile,
+                machines: &machines,
+            },
+        ),
+        ProfileCmd::Unassign { profile, machines } => profiles::unassign(
+            ctx,
+            &Assign {
+                profile: &profile,
+                machines: &machines,
+            },
+        ),
     }
 }
 
@@ -2235,6 +4288,54 @@ fn dock_place<'a>(
         })
 }
 
+fn services_command(ctx: &Ctx, state: &mut State, cmd: ServicesCmd, json: bool) -> Result<i32> {
+    let run = |state: &mut State, named: &ServiceNames, verb: Verb| {
+        service_commands::run(ctx, state, named.named(), verb)
+    };
+    match cmd {
+        ServicesCmd::List => service_commands::list(ctx, json),
+        ServicesCmd::Add { named, to } => {
+            service_commands::add(ctx, state, named.named(), to.as_deref())
+        }
+        ServicesCmd::Remove { named, stop, to } => {
+            service_commands::remove(ctx, state, named.named(), to.as_deref(), stop)
+        }
+        ServicesCmd::Start { named } => run(state, &named, Verb::Start),
+        ServicesCmd::Stop { named } => run(state, &named, Verb::Stop),
+        ServicesCmd::Restart { named } => run(state, &named, Verb::Restart),
+    }
+}
+
+fn default_app_command(
+    ctx: &Ctx,
+    state: &mut State,
+    cmd: DefaultAppCmd,
+    json: bool,
+) -> Result<i32> {
+    match cmd {
+        DefaultAppCmd::List => default_app_commands::list(ctx, json),
+        DefaultAppCmd::Set { kind, app, to } => {
+            default_app_commands::set(ctx, state, &kind, &app, to.as_deref())
+        }
+        DefaultAppCmd::Unset { kind, to } => {
+            default_app_commands::unset(ctx, state, &kind, to.as_deref())
+        }
+    }
+}
+
+impl ServiceNames {
+    fn named(&self) -> service_commands::Named<'_> {
+        service_commands::Named {
+            names: &self.names,
+            kind: match (self.brew, self.agent) {
+                (true, _) => Some(ServiceKind::Brew),
+                (_, true) => Some(ServiceKind::Agent),
+                _ => None,
+            },
+        }
+    }
+}
+
 fn dock_command(ctx: &Ctx, state: &mut State, cmd: DockCmd) -> Result<i32> {
     match cmd {
         DockCmd::List => edit::dock_list(ctx),
@@ -2248,6 +4349,7 @@ fn dock_command(ctx: &Ctx, state: &mut State, cmd: DockCmd) -> Result<i32> {
             let place = dock_place(after.as_deref(), before.as_deref(), right);
             edit::dock_add(ctx, state, &path, place, to.as_deref())
         }
+        DockCmd::Move(args) => args.run(ctx, state),
         DockCmd::Remove { name, to } => edit::dock_remove(ctx, state, &name, to.as_deref()),
         DockCmd::Spacer {
             small,
@@ -2273,29 +4375,64 @@ fn dock_command(ctx: &Ctx, state: &mut State, cmd: DockCmd) -> Result<i32> {
 fn files_command(ctx: &Ctx, state: &mut State, cmd: FilesCmd) -> Result<i32> {
     match cmd {
         FilesCmd::List => edit::files_list(ctx),
-        FilesCmd::Remove { path, to } => edit::files_remove(ctx, &path, to.as_deref()),
+        FilesCmd::Refresh { files } => heimr::secrets::commands::refresh(ctx, state, &files),
+        FilesCmd::Remove {
+            path,
+            to,
+            delete,
+            force,
+            yes,
+        } => {
+            let wish = edit::FileRemoval {
+                to: to.as_deref(),
+                delete: delete.then_some(heimr::file_delete::Delete { force }),
+                yes,
+            };
+            edit::files_remove_and(ctx, state, &path, wish)
+        }
         FilesCmd::Add {
             path,
             mode,
             early,
+            secrets,
+            plain,
+            allow_text,
+            exclude,
+            follow,
+            yes,
             to,
         } => {
             let options = edit::FileOptions::default()
+                .exclude(&exclude)
+                .follow(follow)
+                .yes(yes)
                 .mode(mode.as_deref())
-                .early(early);
+                .early(early)
+                .secrets(&secrets)
+                .plain(plain)
+                .allow_text(allow_text);
             edit::files_add(ctx, state, &path, options, to.as_deref())
         }
     }
+}
+
+fn check_command(ctx: &Ctx, staged: bool) -> Result<i32> {
+    if !staged {
+        for note in commands::trust_notes(ctx) {
+            heimr::ui::note(&note);
+        }
+    }
+    commands::check(ctx, staged)
 }
 
 fn hook_command(sys: &dyn heimr::system::System, ctx: &Ctx, cmd: HookCmd) -> Result<i32> {
     match cmd {
         HookCmd::Install => {
             let bin = std::env::current_exe()?.to_string_lossy().into_owned();
-            hook::install_command(sys, &ctx.repo, &bin)
+            hook::install_command(ctx, &bin)
         }
         HookCmd::Uninstall => hook::uninstall(sys, &ctx.repo),
-        HookCmd::Status => hook::status(sys, &ctx.repo),
+        HookCmd::Status => hook::status(sys, &ctx.repo, Some(ctx.state_path.clone())),
     }
 }
 
@@ -2324,8 +4461,10 @@ fn agent_command(ctx: &mut Ctx, state: &mut State, cmd: AgentCmd) -> Result<i32>
                 ..Default::default()
             };
             let policy = agent::carried_policy(ctx, given, reset)?;
+            let interval = interval.or_else(|| reset.then(|| agent::fresh_interval(ctx)));
             let code = agent::install(ctx, interval, &bin, policy)?;
             if code != 0 || !background {
+                heimr::background::tell_outdated(ctx);
                 return Ok(code);
             }
             heimr::background::install(ctx, &bin)
@@ -2334,11 +4473,16 @@ fn agent_command(ctx: &mut Ctx, state: &mut State, cmd: AgentCmd) -> Result<i32>
         AgentCmd::Uninstall => agent::uninstall(ctx),
         AgentCmd::Status => agent::status(ctx),
         AgentCmd::Key => agent::key(ctx),
+        AgentCmd::Signers { remove, .. } if remove.is_empty() => trusted_keys::list_commits(ctx),
+        AgentCmd::Signers { remove, yes } => {
+            let remove = trusted_keys::Remove { keys: &remove, yes };
+            trusted_keys::remove_commits(ctx, &remove)
+        }
         AgentCmd::Poll => remote::poll(ctx),
     }
 }
 
-fn fleet_command(ctx: &Ctx, state: &mut State, cmd: FleetCmd) -> Result<i32> {
+fn fleet_command(ctx: &Ctx, state: &mut State, (cmd, json): (FleetCmd, bool)) -> Result<i32> {
     match cmd {
         FleetCmd::Add(args) => setup::add(
             ctx,
@@ -2351,9 +4495,12 @@ fn fleet_command(ctx: &Ctx, state: &mut State, cmd: FleetCmd) -> Result<i32> {
                 key: args.key,
                 mode: args.mode,
                 web: args.web,
+                direct: args.direct,
             },
         ),
-        FleetCmd::Key { key } => setup::key(ctx, key.as_deref()),
+        FleetCmd::Remove(args) => args.run(ctx),
+        FleetCmd::Key { direct: true, .. } => remote::direct::show_key(ctx),
+        FleetCmd::Key { key, .. } => setup::key(ctx, key.as_deref()),
         FleetCmd::Trust {
             name,
             fingerprint: Some(print),
@@ -2362,25 +4509,28 @@ fn fleet_command(ctx: &Ctx, state: &mut State, cmd: FleetCmd) -> Result<i32> {
             name,
             fingerprint: None,
         } => setup::trust(ctx, &name),
-        FleetCmd::Status { pick, via } => with_pick(ctx, &pick, |m| {
-            if via.ssh {
-                fleet::status_ssh(ctx, state, m, false, via.rollout())
-            } else {
-                fleet::status_pull(ctx, state, m)
-            }
+        FleetCmd::Status { pick, via, ask, .. } => {
+            let ask = AskArgs::for_status(ask);
+            with_json(ctx, (&pick, json), |m| {
+                fleet_status(ctx, state, m, (&via, &ask))
+            })
+        }
+        FleetCmd::Plan { pick, via, ask } => with_json(ctx, (&pick, json), |m| {
+            fleet_plan(ctx, state, m, (&via, &ask))
         }),
-        FleetCmd::Plan { pick, via, ask } => with_pick(ctx, &pick, |m| {
-            ask.refuse_with_ssh(via.ssh)?;
-            if via.ssh {
-                fleet::status_ssh(ctx, state, m, true, via.rollout())
-            } else {
-                fleet::ask_pull(ctx, state, m, ask.ask("plan")?, ask.wait)
+        FleetCmd::Report { pick, format } => {
+            with_pick(ctx, &pick, |m| fleet::report::report(ctx, state, m, format))
+        }
+        FleetCmd::Doctor { pick, via, ask } => with_json(ctx, (&pick, json), |m| {
+            if via.direct {
+                let how = ask.directly(asked_at_once(via.parallel), "")?;
+                return fleet::direct::ask(ctx, state, m, ask.ask("doctor")?, how);
             }
-        }),
-        FleetCmd::Doctor { pick, ask } => with_pick(ctx, &pick, |m| {
             fleet::ask_pull(ctx, state, m, ask.ask("doctor")?, ask.wait)
         }),
         FleetCmd::Apply(args) => args.run(ctx, state),
+        FleetCmd::Rollout { cmd } => cmd.run(ctx),
+        FleetCmd::Undo(args) => args.run(ctx, state),
         FleetCmd::Upgrade(args) => args.run(ctx, state),
         FleetCmd::Unlock { pick, wait } => {
             with_pick(ctx, &pick, |m| heimr::power::unlock(ctx, m, wait))
@@ -2389,6 +4539,54 @@ fn fleet_command(ctx: &Ctx, state: &mut State, cmd: FleetCmd) -> Result<i32> {
             with_pick(ctx, &pick, |m| heimr::power::restart(ctx, m, yes, wait))
         }
     }
+}
+
+fn fleet_status(
+    ctx: &Ctx,
+    state: &mut State,
+    only: Option<&str>,
+    (via, ask): (&SshAskArgs, &AskArgs),
+) -> Result<i32> {
+    ask.refuse_with_ssh(via.ssh)?;
+    if via.direct {
+        let how = ask.directly(via.rollout(), "")?;
+        fleet::direct::status(ctx, state, only, ask.ask("plan")?, how)
+    } else if via.ssh {
+        fleet::status_ssh(ctx, state, only, false, via.rollout())
+    } else {
+        fleet::status_pull(ctx, state, only)
+    }
+}
+
+fn fleet_plan(
+    ctx: &Ctx,
+    state: &mut State,
+    only: Option<&str>,
+    (via, ask): (&SshAskArgs, &AskArgs),
+) -> Result<i32> {
+    ask.refuse_with_ssh(via.ssh)?;
+    if via.direct {
+        let how = ask.directly(via.rollout(), "")?;
+        fleet::direct::ask(ctx, state, only, ask.ask("plan")?, how)
+    } else if via.ssh {
+        fleet::status_ssh(ctx, state, only, true, via.rollout())
+    } else {
+        fleet::ask_pull(ctx, state, only, ask.ask("plan")?, ask.wait)
+    }
+}
+
+fn with_json(
+    ctx: &Ctx,
+    (pick, json): (&PickArgs, bool),
+    run: impl FnOnce(Option<&str>) -> Result<i32>,
+) -> Result<i32> {
+    with_pick(ctx, pick, |m| {
+        if json {
+            fleet::machine_readable::as_json(ctx, m, || run(m))
+        } else {
+            run(m)
+        }
+    })
 }
 
 fn with_pick(
@@ -2449,7 +4647,18 @@ fn remote_command(ctx: &Ctx, cmd: RemoteCmd) -> Result<i32> {
             };
             remote::allow(ctx, args, &bin)
         }
-        RemoteCmd::Off => remote::off(ctx),
+        RemoteCmd::Off(args) => args.run(ctx),
         RemoteCmd::Status => remote::status(ctx),
+        RemoteCmd::Direct {
+            cmd: DirectCmd::On { key, from },
+        } => {
+            let bin = std::env::current_exe()?.to_string_lossy().into_owned();
+            let access = remote::authorized::Access { key, from };
+            remote::authorized::open(ctx, &access, &bin)
+        }
+        RemoteCmd::Direct {
+            cmd: DirectCmd::Off,
+        } => remote::authorized::close(ctx),
+        RemoteCmd::Serve => Err(heimr::ui::wrong_use("heimr remote serve takes no terminal")),
     }
 }

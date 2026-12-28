@@ -34,8 +34,8 @@ conflict in `git status`.
 color off. Otherwise the 16 colors are on. `--color always` switches them
 back on, even in a pipe; `--color never` is the same as `--no-color`. When both
 flags are given, the last one wins. Without color the output is the same text
-without the escape codes, because every colored part is a word that reads the
-same in plain text.
+without the escape codes. With `TERM=dumb`, heimr also draws no waiting line or
+progress bar and sets no window title.
 
 ## Symbols
 
@@ -44,7 +44,6 @@ same in plain text.
 | ✓ | the conclusion after success | `[ok]` |
 | × | the first line of an error, a package or Mac that failed | `[x]` |
 | ~ | a question | `~` |
-| • | a list item in a help page | `*` |
 
 Every other line says what it means in words. The status column reads
 `apply`, `capture`, `conflict`, `new`, `unmanaged` or `unreadable`, and
@@ -57,20 +56,23 @@ when the locale is not UTF-8, for example with `LANG=C`. The first of
 ## Lines and tables
 
 In a terminal, notes, warnings, errors, hints and the conclusion wrap at 80
-columns. A command in backticks is never split, and a list breaks only
-between its items. Continuation lines are indented by two columns, and so is
-a line that explains the one above it, at most two levels deep.
+columns. A command in backticks is never split, and a list breaks only between
+its items. Continuation lines line up with the text of the first line: two
+columns in for most lines, nine after `warning:`. A line that explains the one
+above it is indented by two columns, at most two levels deep.
 
-Each column is as wide as its longest value, so a table does not stretch to
-the width of the window. Headers are uppercase and dim, columns are separated
-by two spaces, numbers are right-aligned and an empty cell shows a long dash
-(`-` in ASCII). One free-text column per table, such as the detail in
-`status`, the change in `plan` or the URL in `cask list`, is shortened with
-`…` so that a terminal line stays within the hard limit of 100 columns, and
-`--wide` shows everything. `heimr search` has more to show and shortens the
-notes, the description, the version and the publisher, in that order and only
-as far as needed; long names can still push a line past the limit. No table
-has a frame, a colored row or a column of symbols.
+Each column is as wide as its longest value. A table does not stretch to the
+width of the window. Headers are uppercase and dim, columns are separated by two
+spaces, numbers are right-aligned and an empty cell shows a long dash (`-` in
+ASCII). One free-text column per table, such as the detail in `status`, the
+change in `plan` or the URL in `cask list`, is shortened with `…` so that a
+terminal line stays within the hard limit of 100 columns, and `--wide` shows
+everything. `heimr record` shortens the new value first and then the old one.
+`heimr search` has more to show and shortens the notes, the description, the
+version and the publisher, in that order and only as far as needed; long names
+can still push a line past the limit. `undo --list` and `login-items` shorten
+more than one column too. No table has a frame, a colored row or a column of
+symbols.
 
 In a terminal with color, the names in `heimr search` are links. A formula
 or cask from Homebrew itself opens its page on formulae.brew.sh, and an App
@@ -120,8 +122,9 @@ line that differs starts with the word for its side. The text keeps the
 normal color; only the word is blue or yellow.
 
 ```text
-files .gitconfig  apply
-  repo  files/.gitconfig
+files ~/.gitconfig  apply
+  layer  shared all Macs
+  repo  files/home/.gitconfig
   mac   ~/.gitconfig
   @@ -1,3 +1,3 @@
         [user]
@@ -172,15 +175,15 @@ and without a terminal there is none.
 When one step follows the next, the spinner keeps turning and only its text
 changes. `upgrade` keeps a single spinner turning while Homebrew fetches the
 current versions and while heimr reads what is installed and asks the App
-Store, crates.io, the heimr repository and rustup for newer versions.
-`status --outdated` shows the same spinner from the reading step onward. All
-spinners and bars share one animation clock, so the next one picks up where
-the last one stopped. A line heimr prints while a spinner runs appears above
-it, and the spinner continues below.
+Store, crates.io, npm, Go, uv, the heimr repository and rustup for newer
+versions. `status --outdated` shows the same spinner from the reading step
+onward. All spinners and bars share one animation clock, so the next one picks
+up where the last one stopped. A line heimr prints while a spinner runs appears
+above it, and the spinner continues below.
 
 When the number of steps is known, a bar joins the spinner. That holds for
 the packages `upgrade`, `apply` and `prune` hand to Homebrew or the App Store,
-and for the crates and toolchains `upgrade` hands to cargo and rustup. The bar
+and for what `upgrade` hands to cargo, rustup, Go, npm, uv and the editor. The bar
 has 20 cells, `█` in the text color and `░` dim (`#` and `.` without
 UTF-8), followed by the count, the current package and the elapsed time. The
 spinner in front keeps turning while a single package takes a long time, such
@@ -198,7 +201,13 @@ change never count as finished. heimr asks cargo for the exact version the
 plan shows, and an App Store update that aborts gets one retry before heimr
 counts it as failed. The bar is cleared at the end.
 
-Homebrew, `mas`, cargo and rustup never write into heimr's output directly.
+VS Code can't say whether an extension has a newer version, and uv can't always.
+heimr names those packages in a line under the table and doesn't guess a number.
+Afterwards it compares what is installed with what was there before, prints
+`golang.go 0.50.0 to 0.52.0` for each change and counts the rest as "nothing
+newer".
+
+Homebrew, `mas`, cargo, rustup, Go, npm, uv and the editor never write into heimr's output directly.
 heimr reads their lines and turns them into the bar and the result lines. Each
 of their warnings and errors appears once, after the tool's name and in the
 tool's own wording, as in the event example above. Every line they printed
@@ -210,7 +219,7 @@ outside the Spotlight index becomes one line with the count.
 The bar never hides a `sudo` password prompt. heimr asks for administrator
 rights just before each step that needs them, with Touch ID where it is set
 up, holds them only for that step and gives them up with `sudo -k` afterwards.
-Homebrew gets `SUDO_ASKPASS=/usr/bin/false`, so an unexpected prompt fails at
+Homebrew gets `SUDO_ASKPASS=/usr/bin/false`, and an unexpected prompt fails at
 once and does not wait unseen; heimr then asks for the rights itself and
 retries the affected packages. While a step holds the rights, heimr also sets
 `HOMEBREW_SUDO_CHECKED=1`, because Homebrew otherwise resets sudo's
@@ -221,32 +230,46 @@ shell reports 130 and a calling script stops. A caller that ignores Ctrl+C
 keeps heimr running.
 
 `--verbose` shows every command heimr runs as a step of its own. With
-`--quiet` heimr shows only errors, warnings, every × line and a failing
-conclusion, and it asks nothing.
+`--quiet` heimr shows only errors, warnings, every × line and a conclusion
+that names a failure, a conflict or something left out, and it asks nothing. A
+note about something left out becomes a warning then. The lines of the tools
+stay hidden, even with `--verbose`.
 
 ## Questions
 
-A question reads `~ question (default)` and is answered with Return. A
-question with fixed answers names them before the default, as in
-`~ Apply 1 change? y yes, n no (no)`, so the default is never mistaken for the
-only choice. Every question has a flag. `apply`, `upgrade` and `capture` take
-`--yes`. `apply` also takes `--replace` for replacing apps, `capture` takes
-`--to` for the target layer, and `record` takes `--wait` and `--no-prompt`.
-Questions go to stderr, so heimr asks only when stdin and stderr are a
-terminal. Otherwise it stops with exit code 2 and names the flag. `bootstrap`
-takes `--yes` for the line it adds to `~/.zprofile`; without a terminal it
-leaves the file alone, names the flag and carries on, because the rest of the
-run does not depend on that line.
+A question reads `~ question (default)` and is answered with Return. A question
+with fixed answers names them before the default, as in
+`~ Apply 1 change? y yes, n no (no)`. Almost every question that waits for a yes
+or no takes `--yes`, for example in `apply`, `undo`, `upgrade`, `capture`,
+`import` and `uninstall`. `apply` also takes `--replace` for replacing apps,
+`capture` takes `--to` for the target layer, `capture` and `files add` take
+`--allow-text` for new lines in a file with references, and `record` takes
+`--wait` and `--no-prompt`. Questions go to stderr, so heimr asks only when
+stdin and stderr are a terminal. `apply`, `capture`, `upgrade` and other
+commands that show a table first need stdout to be one as well. Otherwise it
+stops with exit code 2 and names the flag. `bootstrap` takes `--yes` for the
+line it adds to `~/.zprofile`; when it cannot ask, it leaves the file alone,
+names the flag and carries on, because the rest of the run does not depend on
+that line.
 
-`remote allow`, `remote setup` and `fleet add` are the exception. Switching
-remote control on is left to a person, so these three commands have no
-`--yes`. Without a terminal they stop with exit code 2 and change nothing.
+`fleet apply --ssh --sudo once` asks for a password, so the same rule holds for
+it. When stdin is a pipe, heimr takes the password from there, with `--quiet` as
+well. `--sudo each` leaves the question to each Mac and stops with `--quiet`.
+
+`remote allow`, `remote setup`, `remote direct on` and `fleet add` are the
+exception. Switching remote control on is left to a person, and so is letting a
+key into `~/.ssh/authorized_keys`. These commands have no `--yes`. Without a terminal they stop with exit code 2 and change nothing.
 `remote allow` needs `--mode` and `--key` on the command line and asks only
 whether to switch on. In `fleet add` and `remote setup`, `--key` and `--mode`
 answer the questions about the key and the mode, and `--web` answers the one
 about the web address of the Git host. `fleet add` also takes `--ssh` for the
 SSH address, and `remote setup` takes `--domains` for the preference domains
-that requests may write. `remote off` needs no question.
+that requests may write. `remote off` and `remote direct off` need no question.
+
+`agent install` has no flag for its question whether reports may go to the
+`notify` address in `heimr.toml`, because a person on that Mac has to agree to
+the address. Without a terminal it installs the agent, sends no messages, says
+so and ends with exit code 0.
 
 A question for administrator rights comes from macOS, and its Touch ID dialog
 always names sudo, because macOS takes no reason from the program that asks.
@@ -264,9 +287,9 @@ title.
 ## Lists to pick from
 
 In a terminal, `capture` with more than one entry shows a list before it
-writes, and `apply` and `upgrade` offer the same list when their question is
-answered with `p`. Every planned entry starts out chosen. The list of `apply`
-also holds the entries a plain `apply` leaves out (new in the repo, in
+writes, and `apply`, `undo` and `upgrade` offer the same list when their
+question is answered with `p`. Every planned entry starts out chosen. The list
+of `apply` also holds the entries a plain `apply` leaves out (new in the repo, in
 conflict or changed on this Mac), and none of them is chosen at first. When
 those are all there is, `apply` asks whether to pick from them. The active
 line starts with `>` and is bold, without a background. A chosen entry shows
@@ -304,7 +327,8 @@ Every error goes to stderr in the same form. What happened comes first, after
 `×` and in red and bold, then why it happened, indented by two columns. The
 command that helps follows after a blank line, indented by four columns and in
 the normal text color; the indent marks it for copying. Suggested commands
-keep the `--repo`, `--machine` and `--state` the command was started with.
+keep the `--project`, `--repo`, `--machine` and `--state` the command was
+started with.
 
 ```text
 × Nothing applied
@@ -325,63 +349,56 @@ as they are, and the subcommands of a group may share one list of them.
 `--help` goes to stdout with code 0; `--version` prints the number and
 nothing else.
 
-## Why it is like this
-
-### COMMANDS
-
-Command groups such as `dock`, `files`, `agent` and `fleet` list their
-subcommands in a COMMANDS section after OPTIONS.
+## Decisions
 
 ### Exit code 2 for something to do
 
-[Reading the output](output.md#exit-codes) lists all codes. `plan`, `fleet plan` and `docs --check` exit with 2 when there is something to
-apply or rewrite. That includes conflicts and new entries, which `apply` and
-`fleet apply` leave to a person. When `apply` applies nothing while such
-entries wait, it exits with 2 as well, so that a script does not mistake a Mac
-with unresolved entries for one that is set up. `git diff --exit-code` also
-reports changes through its exit code, but it uses 1, which heimr keeps for
-failure. Wrong usage also exits with 2 and prints the error form on stderr.
+[Reading the output](output.md#exit-codes) lists all codes. `plan`,
+`fleet plan` and `docs --check` exit with 2 when there is something to apply or
+rewrite, conflicts and new entries included. `apply` does the same when it
+applies nothing while such entries wait. A script can then tell a Mac with
+unresolved entries from one that is set up. Wrong usage also exits with 2 and
+prints the error form on stderr.
 
-### `--json` for `status` and `plan`
+### `--json` for `status`, `plan`, the lists and three fleet commands
 
-heimr offers `--json` where scripts, the agent and `fleet` read the answer.
-The other commands print for people, and those that edit `heimr.toml` leave
-changes that `git diff` shows.
+Scripts, the agent and `fleet` read the first two. `login-items` has it because
+its list is data that no file in the repository holds, and `services list` and
+`default-app list` for the same reason. `machine list` and `profile list` have
+it so that a script can go through the Macs without reading `heimr.toml` itself.
+`fleet status`, `fleet plan` and `fleet doctor` have it for monitoring. These
+three print the same fields, and one that doesn't apply is `null`. The other
+commands print for people.
 
 ### No `--dry-run`
 
-`plan` is the dry run of `apply`, `prune` previews unless it gets `--yes`,
-and `capture` shows its table before it writes. Commands that edit
-`heimr.toml` change only the repository, so `git diff` shows what they did
-and `git checkout` undoes it.
+`plan` is the dry run of `apply`, `prune` previews unless it gets `--yes`, and
+`capture` shows its table before it writes. Commands that edit `heimr.toml`
+change only the repository, where `git diff` shows the result and `git checkout`
+undoes it. `heimr uninstall` is the exception: no other command shows what it
+would take away, and most of that can't be brought back with Git.
 
-### Command names
+### Names
 
-heimr's everyday commands are the verbs of the sync itself: `status`, `diff`,
-`plan`, `apply`, `capture`, `sync`, `commit`. Commands that manage an object
-name it first and the verb second: `dock add`, `files remove`,
-`hook install`, `agent run`, `fleet status`, `cask pin`.
+The everyday commands are the verbs of the sync itself: `status`, `diff`,
+`plan`, `apply`, `capture`, `sync`, `commit`. Commands that manage an object name
+it first and the verb second, as in `dock add` or `hook install`. Such groups
+list their subcommands in a COMMANDS section after OPTIONS.
 
 ### Next steps after setting up
 
-`init`, `bootstrap` and `fleet add` exist to set something up, and what to run
-next is part of their result. They list the next steps on stdout under a dim
-NEXT STEPS heading, in the form of a help page and with more than two commands
-where the setup needs them. Every other command says what helps next in at most
-two hints.
+`init`, `bootstrap` and `fleet add` list the next steps on stdout under a dim
+NEXT STEPS heading, in the form of a help page. `machine rename` does the same,
+because the rest of a rename may happen on other Macs. Every other command gives
+at most two hints.
 
-### `on` and `off` in lists
+### Lists and log lines
 
-Where heimr lets you choose several entries, each line says `on` or `off`
-after the active-line mark, so that the choice reads without color and
-without a symbol.
-
-### Events as sentences
-
-heimr's events are steps and warnings, so an event line carries the sentence
-a terminal would show, with the time and the level in front.
+In a list with several choices, each line says `on` or `off` after the mark of
+the active line. A log line carries the sentence a terminal would show, with the
+time and the level in front.
 
 ### Short flags
 
-Short forms exist for the five most frequent flags: `-q`, `-v`, `-y`, `-a`
-(for `status --all` only) and `-m`. The argument parser adds `-h` and `-V`.
+Short forms exist for five flags: `-q`, `-v`, `-y`, `-a` (for `status --all`
+only) and `-m`. The argument parser adds `-h` and `-V`.

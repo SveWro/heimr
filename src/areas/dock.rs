@@ -1,10 +1,12 @@
 use crate::areas::defaults::{read_domain, try_read_domain, UNREADABLE};
-use crate::areas::{self, Area, AreaKind, Done};
+use crate::areas::{self, Area, AreaKind, Done, PutBack};
 use crate::ctx::Ctx;
 use crate::model::{DockSide, Entry, EntryId, Unreadable, Val};
+use crate::output::shell_quote;
 use crate::plistutil;
 use crate::system::System;
 use crate::tomlutil::{self, Layer};
+use crate::unicode::composed;
 use anyhow::{anyhow, bail, Result};
 use plist::{Dictionary, Value};
 use std::path::Path;
@@ -12,6 +14,9 @@ use toml_edit::{DocumentMut, Item, TableLike};
 
 pub struct Dock;
 pub const DOMAIN: &str = "com.apple.dock";
+
+const NOT_SETTLED: &str =
+    "the Dock has not settled on the new list; check `heimr status dock` in a moment";
 pub const SKIPPED: &str = "not on this Mac, skipped: ";
 
 pub fn percent_decode(s: &str) -> String {
@@ -56,11 +61,14 @@ pub fn url_to_path(url: &str) -> String {
 }
 
 pub fn tidy_spec(spec: &str) -> String {
-    if spec.len() > 1 {
-        spec.trim_end_matches('/').to_string()
-    } else {
-        spec.to_string()
+    let mut out = composed(spec);
+    while out.contains("//") {
+        out = out.replace("//", "/");
     }
+    if out.len() > 1 {
+        out.truncate(out.trim_end_matches('/').len());
+    }
+    out
 }
 
 pub fn path_to_url(path: &str) -> String {
@@ -81,7 +89,9 @@ fn repaired(mut tile: Value, spec: &str, ctx: &Ctx) -> Value {
         .and_then(|t| t.get("tile-type"))
         .and_then(Value::as_string)
         == Some("file-tile");
-    let want = tile_url(&expand(spec, &ctx.home), ctx.sys);
+    let path = expand(spec, &ctx.home);
+    let want = tile_url(&path, ctx.sys);
+    let path = composed(&path);
     if !document || want.ends_with('/') {
         return tile;
     }
@@ -93,7 +103,8 @@ fn repaired(mut tile: Value, spec: &str, ctx: &Ctx) -> Value {
         .and_then(Value::as_dictionary_mut)
         .and_then(|f| f.get_mut("_CFURLString"))
     {
-        if url.as_string().is_some_and(|u| u == format!("{want}/")) {
+        let same = |u: &str| u.ends_with('/') && tidy_spec(&url_to_path(u)) == path;
+        if url.as_string().is_some_and(same) {
             *url = Value::String(want);
         }
     }
@@ -101,8 +112,9 @@ fn repaired(mut tile: Value, spec: &str, ctx: &Ctx) -> Value {
 }
 
 pub fn contract(path: &str, home: &Path) -> String {
-    let h = home.to_string_lossy();
-    if let Some(rest) = path.strip_prefix(h.as_ref()) {
+    let path = composed(path);
+    let h = composed(&home.to_string_lossy());
+    if let Some(rest) = path.strip_prefix(&h) {
         if rest.is_empty() {
             return "~".into();
         }
@@ -110,14 +122,14 @@ pub fn contract(path: &str, home: &Path) -> String {
             return format!("~{rest}");
         }
     }
-    path.to_string()
+    path
 }
 
 fn expand(spec: &str, home: &Path) -> String {
     if spec == "~" {
         home.to_string_lossy().into_owned()
     } else if let Some(r) = spec.strip_prefix("~/") {
-        home.join(r).to_string_lossy().into_owned()
+        crate::ctx::in_home(home, r).to_string_lossy().into_owned()
     } else {
         spec.to_string()
     }
@@ -141,7 +153,7 @@ pub fn tile_to_spec(tile: &Value, home: &Path) -> String {
                 .and_then(|fd| fd.get("_CFURLString"))
                 .and_then(Value::as_string);
             match url {
-                Some(u) => contract(&url_to_path(u), home),
+                Some(u) => contract(&tidy_spec(&url_to_path(u)), home),
                 None => format!("other:{tt}"),
             }
         }
@@ -249,21 +261,21 @@ pub fn effective_below(
     side: &str,
 ) -> Option<Vec<String>> {
     crate::layers::deciding(&ctx.below(layer), &|l| {
-        tomlutil::layer_table_ref(doc, l)
+        ctx.table(doc, l)
             .map(|t| has_side(t, side))
             .unwrap_or(false)
     })
-    .map(|l| side_list(doc, &l, side))
+    .map(|l| side_list(ctx, doc, &l, side))
 }
 
 pub fn layer_side(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, side: &str) -> Vec<String> {
     let declared = |l: &Layer| {
-        tomlutil::layer_table_ref(doc, l)
+        ctx.table(doc, l)
             .map(|t| has_side(t, side))
             .unwrap_or(false)
     };
     if declared(layer) {
-        return side_list(doc, layer, side);
+        return side_list(ctx, doc, layer, side);
     }
     match layer {
         Layer::Machine(m) => ctx
@@ -272,33 +284,41 @@ pub fn layer_side(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, side: &str) -> Ve
             .ok()
             .and_then(|d| d.dock)
             .and_then(|d| if side == "right" { d.right } else { d.left })
+            .map(|l| l.iter().map(|s| composed(s)).collect())
             .unwrap_or_default(),
-        Layer::Profile(_) if declared(&Layer::Shared) => side_list(doc, &Layer::Shared, side),
+        Layer::Profile(_) if declared(&Layer::Shared) => side_list(ctx, doc, &Layer::Shared, side),
+        _ if declared(&Layer::Base) => side_list(ctx, doc, &Layer::Base, side),
         _ => Vec::new(),
     }
 }
 
-fn side_list(doc: &DocumentMut, layer: &Layer, side: &str) -> Vec<String> {
-    tomlutil::layer_table_ref(doc, layer)
+fn side_list(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, side: &str) -> Vec<String> {
+    ctx.table(doc, layer)
         .and_then(|t| tomlutil::nested_ref(t, &["dock"]))
         .and_then(|d| d.get(side))
         .and_then(Item::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        })
+        .map(|a| a.iter().filter_map(|v| v.as_str().map(composed)).collect())
         .unwrap_or_default()
+}
+
+fn occurrences(list: &[String], spec: &str) -> usize {
+    list.iter().filter(|s| *s == spec).count()
 }
 
 pub fn keep_missing(
     old: &[String],
     list: &mut Vec<String>,
-    is_missing: &dyn Fn(&str) -> bool,
+    is_missing: &dyn Fn(&str, usize) -> bool,
 ) -> Vec<String> {
     let mut kept = Vec::new();
     for (i, s) in old.iter().enumerate() {
-        if list.contains(s) || !is_missing(s) {
+        let nth = occurrences(&old[..=i], s);
+        let there = if s.starts_with("other:") {
+            occurrences(list, s) >= nth
+        } else {
+            list.contains(s)
+        };
+        if there || !is_missing(s, nth) {
             continue;
         }
         let anchor = old[..i]
@@ -476,13 +496,7 @@ impl Area for Dock {
                 break;
             }
         }
-        if !settled {
-            done.notes.push(
-                "the Dock has not settled on the new list; check `heimr status dock` in a moment"
-                    .into(),
-            );
-        }
-        done.keys.extend(sel.iter().map(|(e, _)| e.key()));
+        count_kept(ctx, (&sel, &wanted), settled, &mut done);
         Ok(done)
     }
 
@@ -514,28 +528,19 @@ impl Area for Dock {
             let side = side.name();
             let layer = areas::place(ctx, doc, to, &|t| has_side(t, side));
             let mut list = mac.clone();
-            if !matches!(layer, Layer::Machine(_)) {
-                let old = side_list(doc, &layer, side);
-                let wanted: Vec<String> = match &e.repo {
-                    Some(Val::List(l)) => l.clone(),
-                    _ => Vec::new(),
-                };
-                let kept = keep_missing(&old, &mut list, &|s| {
-                    !s.starts_with("spacer")
-                        && if s.starts_with("other:") {
-                            !wanted.iter().any(|w| w == s)
-                        } else {
-                            !ctx.sys.exists(Path::new(&expand(s, &ctx.home)))
-                        }
-                });
-                if !kept.is_empty() {
-                    done.notes.push(format!(
-                        "{}: kept {} in {} because this Mac does not have them",
-                        e.label,
-                        kept.join(", "),
-                        layer.label()
-                    ));
-                }
+            let declared =
+                tomlutil::layer_table_ref(doc, &layer).is_some_and(|t| has_side(t, side));
+            let old = if declared {
+                side_list(ctx, doc, &layer, side)
+            } else {
+                effective_below(ctx, doc, &layer, side).unwrap_or_default()
+            };
+            if matches!(layer, Layer::Machine(_)) {
+                done.notes
+                    .extend(dropped_notes(ctx, e, (&layer, side), &old, &list));
+            } else {
+                done.notes
+                    .extend(keep_in_layer(ctx, e, &layer, &old, &mut list));
             }
             let lt = tomlutil::layer_table_mut(doc, &layer, true)
                 .ok_or_else(|| anyhow!("cannot open layer {}", layer.label()))?;
@@ -553,6 +558,122 @@ impl Area for Dock {
         }
         Ok(done)
     }
+}
+
+pub fn earlier_tiles(ctx: &Ctx, old: Option<&Value>) -> (Vec<Value>, Vec<String>) {
+    let mut tiles = Vec::new();
+    let mut gone = Vec::new();
+    for tile in old.and_then(Value::as_array).into_iter().flatten() {
+        let spec = tile_to_spec(tile, &ctx.home);
+        if spec.starts_with("other:") || !not_here(ctx, &spec) {
+            tiles.push(tile.clone());
+        } else {
+            gone.push(spec);
+        }
+    }
+    (tiles, gone)
+}
+
+fn as_shown_now(ctx: &Ctx, tiles: Vec<Value>, now: Option<&Value>) -> Vec<Value> {
+    let mut now = now.and_then(Value::as_array).cloned().unwrap_or_default();
+    tiles
+        .into_iter()
+        .map(|tile| {
+            let spec = tile_to_spec(&tile, &ctx.home);
+            let here = now.iter().position(|t| tile_to_spec(t, &ctx.home) == spec);
+            here.map_or(tile, |at| now.remove(at))
+        })
+        .collect()
+}
+
+pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
+    let mut done = Done::default();
+    let mut dict = read_domain(ctx.sys, DOMAIN, false);
+    if dict.is_empty() {
+        bail!("cannot read com.apple.dock");
+    }
+    let mut sides = Vec::new();
+    let mut wanted = Vec::new();
+    for p in sel {
+        let EntryId::Dock(side) = p.entry.id else {
+            continue;
+        };
+        let (tiles, gone) = earlier_tiles(ctx, p.old.as_ref());
+        if !gone.is_empty() {
+            done.notes.push(format!(
+                "{}: no longer on this Mac, so left out: {}",
+                p.entry.label,
+                gone.join(", ")
+            ));
+        }
+        let now = dict.get(side.plist_key());
+        let tiles = Value::Array(as_shown_now(ctx, tiles, now));
+        wanted.push(parse_tiles(Some(&tiles), &ctx.home));
+        dict.insert(side.plist_key().into(), tiles);
+        sides.push((&p.entry, side));
+    }
+    import_dock(ctx, dict)?;
+    let settled = dock_settled(ctx, &sides, &wanted);
+    count_kept(ctx, (&sides, &wanted), settled, &mut done);
+    Ok(done)
+}
+
+fn not_here(ctx: &Ctx, spec: &str) -> bool {
+    !spec.starts_with("spacer") && !ctx.sys.exists(Path::new(&expand(spec, &ctx.home)))
+}
+
+fn keep_in_layer(
+    ctx: &Ctx,
+    e: &Entry,
+    layer: &Layer,
+    old: &[String],
+    list: &mut Vec<String>,
+) -> Option<String> {
+    let wanted: &[String] = match &e.repo {
+        Some(Val::List(l)) => l,
+        _ => &[],
+    };
+    let old: Vec<String> = old
+        .iter()
+        .map(|s| contract(&tidy_spec(s), &ctx.home))
+        .collect();
+    let kept = keep_missing(&old, list, &|s, nth| {
+        if s.starts_with("other:") {
+            nth > occurrences(wanted, s)
+        } else {
+            not_here(ctx, s)
+        }
+    });
+    (!kept.is_empty()).then(|| {
+        format!(
+            "{}: kept {} in {} because this Mac does not have them",
+            e.label,
+            kept.join(", "),
+            layer.label()
+        )
+    })
+}
+
+fn dropped_notes(
+    ctx: &Ctx,
+    e: &Entry,
+    (layer, side): (&Layer, &str),
+    old: &[String],
+    list: &[String],
+) -> Vec<String> {
+    let right = if side == "right" { " --right" } else { "" };
+    old.iter()
+        .map(|s| contract(&tidy_spec(s), &ctx.home))
+        .filter(|s| !s.starts_with("other:") && !list.contains(s) && not_here(ctx, s))
+        .map(|s| {
+            format!(
+                "{}: {s} is not on this Mac and is no longer in {}; `heimr dock add {}{right} --to here` adds it again",
+                e.label,
+                layer.label(),
+                shell_quote(&s)
+            )
+        })
+        .collect()
 }
 
 fn dock_entry(side: DockSide, repo: Option<Val>, mac: Vec<String>, note: Option<String>) -> Entry {
@@ -601,7 +722,8 @@ fn present_specs(
             continue;
         }
         if s.starts_with("other:") {
-            if mac.contains(s) || last.contains(s) {
+            let here = occurrences(mac, s).max(occurrences(last, s));
+            if occurrences(&repo, s) < here {
                 repo.push(s.clone());
             } else {
                 missing.push(s.clone());
@@ -626,19 +748,18 @@ fn wanted_lists(
     let wanted = sel
         .iter()
         .zip(before)
-        .map(|((e, _), mac)| match &e.repo {
-            Some(Val::List(l)) => l
-                .iter()
-                .filter(|s| {
-                    let lacking = s.starts_with("other:") && !mac.contains(s);
-                    if lacking {
-                        unmade.push((*s).clone());
+        .map(|((e, _), mac)| {
+            let mut made: Vec<String> = Vec::new();
+            if let Some(Val::List(l)) = &e.repo {
+                for s in l {
+                    if s.starts_with("other:") && occurrences(&made, s) >= occurrences(mac, s) {
+                        unmade.push(s.clone());
+                    } else {
+                        made.push(s.clone());
                     }
-                    !lacking
-                })
-                .cloned()
-                .collect(),
-            _ => vec![],
+                }
+            }
+            made
         })
         .collect();
     (wanted, unmade)
@@ -663,10 +784,31 @@ fn import_dock(ctx: &Ctx, d: Dictionary) -> Result<()> {
     Ok(())
 }
 
+fn lists_now(ctx: &Ctx, sel: &[(&Entry, DockSide)]) -> Vec<Vec<String>> {
+    let now = read_domain(ctx.sys, DOMAIN, false);
+    sel.iter()
+        .map(|(_, side)| parse_tiles(now.get(side.plist_key()), &ctx.home))
+        .collect()
+}
+
+fn count_kept(
+    ctx: &Ctx,
+    (sides, wanted): (&[(&Entry, DockSide)], &[Vec<String>]),
+    settled: bool,
+    done: &mut Done,
+) {
+    let now = lists_now(ctx, sides);
+    if !settled {
+        done.notes.push(NOT_SETTLED.into());
+    }
+    let kept = (0..sides.len()).filter(|at| settled || now[*at] == wanted[*at]);
+    done.keys.extend(kept.map(|at| sides[at].0.key()));
+}
+
 fn dock_settled(ctx: &Ctx, sel: &[(&Entry, DockSide)], wanted: &[Vec<String>]) -> bool {
     let mut stable = 0;
     for _ in 0..40 {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        ctx.sys.pause(500);
         let now = read_domain(ctx.sys, DOMAIN, false);
         let lists: Vec<Vec<String>> = sel
             .iter()

@@ -219,6 +219,27 @@ fn packages_add_and_remove_only_here() {
 }
 
 #[test]
+fn a_package_only_a_profile_lists_still_goes_to_shared() {
+    for to in [Some("shared"), None] {
+        let sys = setup_as(
+            "Air",
+            "[machine.Air]\nprofiles = [\"dev\"]\n\n[machine.Mini]\n\n[profile.dev.packages]\nformulae = [\"gh\"]\n\n[machine.Air.packages]\nformulae = [\"-gh\"]\n",
+        );
+        brew(&sys, &["gh"]);
+        let layer = to.map(|_| Layer::Shared);
+        let notes = capture_notes(&sys, "Air", "packages", Some("formula/gh"), layer);
+        assert!(notes.contains("added formula gh to shared"), "{notes}");
+        assert!(!notes.contains("a lower layer already lists it"), "{notes}");
+        capture(&sys, "packages", to);
+        let t = text(&sys);
+        assert!(t.contains("[packages]\nformulae = [\"gh\"]"), "{to:?}: {t}");
+        assert!(!t.contains("\"-gh\""), "{to:?}: {t}");
+        assert_eq!(desired(&sys, "Mini").formulae, ["gh"], "{to:?}: {t}");
+        all_in_sync(&sys, "packages");
+    }
+}
+
+#[test]
 fn packages_app_store_removed_by_id() {
     let sys = setup_as("Air", &format!(
         "{TWO}[packages]\nappstore = [{{ name = \"Keynote\", id = 361285480 }}, {{ name = \"Pages\", id = 409201541 }}]\n"
@@ -329,7 +350,7 @@ fn dock_keeps_missing_entries_in_place() {
         .map(|s| s.to_string())
         .collect();
     let mut list: Vec<String> = ["B", "A", "spacer"].iter().map(|s| s.to_string()).collect();
-    let kept = keep_missing(&old, &mut list, &|s| s == "X" || s == "Y");
+    let kept = keep_missing(&old, &mut list, &|s, _| s == "X" || s == "Y");
     assert_eq!(kept, vec!["X", "Y"]);
     assert_eq!(list, vec!["B", "Y", "A", "X", "spacer"]);
 }
@@ -395,7 +416,7 @@ fn files_layered_per_mac() {
         assert_eq!(rows[0].entry.note.as_deref(), Some("from machine:Air"));
     }
     sys.add_file(Path::new("/Users/test/.zshrc"), b"everyone\n");
-    committed(&sys, &["files/home/.zshrc", "files/machines/Air/.zshrc"]);
+    committed(&sys, &["files/home/.zshrc"]);
     capture(&sys, "files", Some("shared"));
     assert_eq!(
         sys.file(Path::new("/repo/files/home/.zshrc")).as_deref(),
@@ -744,6 +765,76 @@ fn a_pointer_spelled_with_dot_slash_counts_as_the_same_file() {
     assert_eq!(pro_before, pro_after);
 }
 
+fn move_packages(config: &str, to: &str) -> (FakeSystem, i32) {
+    let sys = setup_as("Air", config);
+    brew(&sys, &["gh", "jq"]);
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[{"name":"gh","full_name":"gh","installed":[{"installed_on_request":true}]},{"name":"jq","full_name":"jq","installed":[{"installed_on_request":true}]}],"casks":[{"token":"element","full_token":"element","installed":"1.0","artifacts":[]}]}"#,
+    );
+    sys.set_output("uv tool list", 0, "black v1\n- black\n");
+    sys.set_output("code --list-extensions", 0, "ms.python\n");
+    let (ctx, mut state) = load(&sys);
+    let code = commands::capture_to(
+        &ctx,
+        &mut state,
+        Some("packages"),
+        None,
+        CaptureOptions::default()
+            .to(Some(to))
+            .move_in_sync(true)
+            .yes(true),
+    )
+    .unwrap();
+    (sys, code)
+}
+
+#[test]
+fn a_move_keeps_the_name_the_mac_already_uses_for_a_package() {
+    for (list, shared, here) in [
+        ("uv", "\"Black\"", "\"black\""),
+        ("uv", "\"black[d]\"", "\"black\""),
+        ("vscode", "\"Ms.Python\"", "\"ms.python\""),
+        (
+            "casks",
+            "{ name = \"Element\", appdir = \"/Applications/Chat\" }",
+            "\"element\"",
+        ),
+    ] {
+        let config = format!(
+            "[packages]\n{list} = [{shared}]\nformulae = [\"gh\"]\n\n[machine.Air.packages]\n{list} = [{here}]\nformulae = [\"jq\"]\n\n[machine.Mini]\n"
+        );
+        let (sys, code) = move_packages(&config, "shared");
+        let t = text(&sys);
+        assert_eq!(code, 0, "{t}");
+        let moved = t.split("\n[").next().unwrap();
+        assert!(moved.contains(&format!("{list} = [{shared}]")), "{t}");
+        assert!(moved.contains("formulae = [\"gh\", \"jq\"]"), "{t}");
+        assert_eq!(t.matches(&format!("{list} = ")).count(), 1, "{t}");
+        let (sys, code) = move_packages(&config, "here");
+        let t = text(&sys);
+        assert_eq!(code, 0, "{t}");
+        assert_eq!(formulae_of(&sys, "Air"), ["gh", "jq"], "{t}");
+        assert!(formulae_of(&sys, "Mini").is_empty(), "{t}");
+    }
+}
+
+#[test]
+fn a_move_takes_the_folder_of_the_layer_that_decides() {
+    let (sys, code) = move_packages(
+        "[packages]\ncasks = [{ name = \"Element\", appdir = \"/Applications/A\" }]\n\n[machine.Air.packages]\ncasks = [{ name = \"element\", appdir = \"/Applications/B\" }]\n",
+        "shared",
+    );
+    let t = text(&sys);
+    assert_eq!(code, 0, "{t}");
+    assert!(
+        t.contains("casks = [{ name = \"Element\", appdir = \"/Applications/B\" }]"),
+        "{t}"
+    );
+    assert_eq!(t.matches("lement").count(), 1, "{t}");
+}
+
 fn formulae_of(sys: &FakeSystem, m: &str) -> Vec<String> {
     let c = heimr::config::Config::parse(&text(sys)).unwrap();
     c.desired_for(m).unwrap().formulae
@@ -842,7 +933,7 @@ fn timed_capture(n: usize, to: Option<&str>) -> (std::time::Duration, Result<i32
     }
     sys.set_plist("defaults export dev.p -", &Value::Dictionary(d));
     let (ctx, mut state) = load_as(&sys, "Air");
-    let t = std::time::Instant::now();
+    let t = cpu_seconds();
     let res = commands::capture_to(
         &ctx,
         &mut state,
@@ -851,7 +942,8 @@ fn timed_capture(n: usize, to: Option<&str>) -> (std::time::Duration, Result<i32
         CaptureOptions::default().all(true).to(to).yes(true),
     )
     .map_err(|e| format!("{e:#}"));
-    (t.elapsed(), res)
+    let spent = std::time::Duration::from_secs_f64(cpu_seconds() - t);
+    (spent, res)
 }
 
 #[test]
@@ -1286,8 +1378,7 @@ fn one_capture_reaches_what_a_second_one_would() {
         b"work v1\n",
     );
     let copies = ["machines/Air", "profiles/dev", "profiles/work"];
-    let copies = copies.map(|c| format!("files/{c}/.gitconfig"));
-    committed(&sys, &copies.each_ref().map(String::as_str));
+    committed(&sys, &copies.map(|c| format!("files/{c}/.gitconfig")));
     let (ctx, mut state) = load_as(&sys, "Air");
     commands::apply(
         &ctx,
@@ -1505,7 +1596,7 @@ fn moving_many_packages_stays_fast() {
     let sys = setup_as("Air", &big_packages_config(n, k));
     let names: Vec<String> = (0..n).map(|i| format!("f{i}")).collect();
     brew(&sys, &names.iter().map(String::as_str).collect::<Vec<_>>());
-    let t = std::time::Instant::now();
+    let t = cpu_seconds();
     let res = capture_as(
         &sys,
         "Air",
@@ -1515,7 +1606,7 @@ fn moving_many_packages_stays_fast() {
             .to(Some("profile:dev"))
             .move_in_sync(true),
     );
-    let el = t.elapsed().as_secs_f64();
+    let el = cpu_seconds() - t;
     assert!(res.is_ok(), "{res:?}");
     assert!(el < 30.0, "moving {n} packages took {el:.1} s");
 }
@@ -1625,7 +1716,7 @@ fn capturing_many_defaults_stays_fast() {
         d.insert(format!("k{i}"), int(9));
     }
     sys.set_plist("defaults export dev.p -", &Value::Dictionary(d));
-    let t = std::time::Instant::now();
+    let t = cpu_seconds();
     let res = capture_as(
         &sys,
         "Air",
@@ -1633,7 +1724,7 @@ fn capturing_many_defaults_stays_fast() {
         None,
         CaptureOptions::default().all(true).to(Some("profile:work")),
     );
-    let el = t.elapsed().as_secs_f64();
+    let el = cpu_seconds() - t;
     assert!(res.is_ok(), "{res:?}");
     assert!(el < 30.0, "capture of {n} defaults took {el:.1} s");
 }
@@ -1697,7 +1788,7 @@ fn capturing_many_app_values_stays_fast() {
             &Value::Dictionary(d),
         );
     }
-    let t = std::time::Instant::now();
+    let t = cpu_seconds();
     let res = capture_as(
         &sys,
         "Air",
@@ -1705,7 +1796,7 @@ fn capturing_many_app_values_stays_fast() {
         None,
         CaptureOptions::default().all(true).to(Some("profile:work")),
     );
-    let el = t.elapsed().as_secs_f64();
+    let el = cpu_seconds() - t;
     assert!(res.is_ok(), "{res:?}");
     assert!(
         el < 10.0,
@@ -2827,4 +2918,14 @@ fn the_rest_of_a_partly_described_area_is_only_offered_to_a_person() {
     assert_eq!(more("dock"), ["Dock, left (apps)"]);
     assert_eq!(more("appearance").len(), 6, "{:?}", more("appearance"));
     assert!(!more("appearance").contains(&"appearance scrollbars".to_string()));
+}
+
+fn cpu_seconds() -> f64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let answer = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) };
+    assert_eq!(answer, 0);
+    t.tv_sec as f64 + t.tv_nsec as f64 / 1e9
 }

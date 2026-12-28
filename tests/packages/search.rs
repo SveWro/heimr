@@ -1,6 +1,7 @@
 use crate::support::{child, load, printed, text};
 use heimr::fake::FakeSystem;
 use heimr::search::{AddOptions, Kind, SearchOptions};
+use heimr::system::System;
 use std::path::Path;
 
 const CACHE: &str = "/Users/test/Library/Caches/Homebrew/api/internal";
@@ -549,6 +550,117 @@ fn the_newest_of_several_index_files_is_read() {
 }
 
 #[test]
+fn the_index_for_the_chip_of_this_mac_is_read() {
+    let sys = mac();
+    sys.add_file(Path::new("/opt/homebrew/bin/brew"), b"");
+    let intel = Path::new(CACHE).join("packages.test.jws.json");
+    sys.add_file(&intel, index(now() + 60, "intel").as_bytes());
+    let read = |sys: &FakeSystem| heimr::search::load_index(sys).unwrap().unwrap();
+    assert!(read(&sys).has(Kind::Formula, "fresh"));
+    sys.remove(&Path::new(CACHE).join("packages.arm64_test.jws.json"))
+        .unwrap();
+    assert!(read(&sys).has(Kind::Formula, "intel"));
+
+    let sys = mac();
+    sys.add_file(Path::new("/usr/local/bin/brew"), b"");
+    sys.add_file(&intel, index(1000, "intel").as_bytes());
+    assert!(read(&sys).has(Kind::Formula, "intel"));
+}
+
+#[test]
+fn no_index_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = mac();
+    sys.remove(&Path::new(CACHE).join("packages.arm64_test.jws.json"))
+        .unwrap();
+    sys.set_output("brew search wget", 0, "wget\nwgetpaste\n\nnova\nwgetcask\n");
+    sys.set_output("brew search --cask wget", 0, "nova\nwgetcask\nwgetmore\n");
+    sys.set_output("brew search --formula wget", 0, "wget\nwgetpaste\n");
+    let only = |kinds: &[Kind], limit: usize| SearchOptions {
+        kinds: kinds.to_vec(),
+        with_mas: false,
+        offline: false,
+        limit,
+    };
+    println!("== cask");
+    run(&sys, "wget", only(&[Kind::Cask], 1));
+    heimr::ui::flush_hints();
+    println!("== formula");
+    run(&sys, "wget", only(&[Kind::Formula], 15));
+    println!("== both");
+    run(&sys, "wget", only(&[Kind::Formula, Kind::Cask], 3));
+}
+
+#[test]
+fn a_search_without_an_index_keeps_the_kind_and_the_limit() {
+    let printed = printed!("no_index_scenario");
+    let part = |name: &str| {
+        let from = printed.split(&format!("== {name}\n")).nth(1).unwrap();
+        section(from, "wget")
+    };
+    let cask = part("cask");
+    assert_eq!(rows(&cask).len(), 1, "{cask}");
+    assert!(row(&cask, "nova").starts_with("Homebrew "), "{cask}");
+    assert!(cask.contains("1 match for \"wget\", 2 more"), "{cask}");
+    assert!(
+        printed.contains("heimr search wget --cask --limit 3"),
+        "{printed}"
+    );
+    let formula = part("formula");
+    assert_eq!(rows(&formula).len(), 2, "{formula}");
+    assert!(
+        row(&formula, "wget").starts_with("Homebrew tool"),
+        "{formula}"
+    );
+    assert_eq!(rows(&part("both")).len(), 3, "{}", part("both"));
+}
+
+#[test]
+fn a_brew_search_that_fails_is_no_empty_result() {
+    let sys = mac();
+    sys.remove(&Path::new(CACHE).join("packages.arm64_test.jws.json"))
+        .unwrap();
+    let search = |code: i32, stderr: &str| {
+        sys.set_output_full("brew search foo", code, "", stderr);
+        let (ctx, _) = load(&sys);
+        heimr::search::search(&ctx, "foo", options())
+    };
+    let none = "Error: No formulae or casks found for \"foo\".\n";
+    assert_eq!(search(1, none).unwrap(), 0);
+    let err = search(
+        1,
+        "Warning: something else\nError: Failed to download https://formulae.brew.sh/x\n",
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "brew search failed: Failed to download https://formulae.brew.sh/x"
+    );
+}
+
+#[test]
+fn capitals_in_the_tap_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = mac();
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        CONFIG.replace("me/mac", "Me/Mac").as_bytes(),
+    );
+    run(&sys, "editor", options());
+}
+
+#[test]
+fn an_own_cask_is_installed_although_the_tap_is_written_with_capitals() {
+    let out = section(&printed!("capitals_in_the_tap_scenario"), "editor");
+    let line = row(&out, "Me/Mac/editor@2");
+    assert!(line.contains("repo (shared), installed"), "{out}");
+}
+
+#[test]
 fn a_blank_search_text_is_refused() {
     let sys = mac();
     let (ctx, _) = load(&sys);
@@ -764,7 +876,7 @@ fn a_formula_that_goes_away_within_a_year_gets_a_warning() {
 }
 
 #[test]
-fn check_names_capital_letters_and_the_formula_behind_another_name() {
+fn check_names_capital_letters_and_accepts_another_name_of_a_formula() {
     let sys = mac();
     sys.add_file(
         Path::new("/repo/heimr.toml"),
@@ -773,10 +885,8 @@ fn check_names_capital_letters_and_the_formula_behind_another_name() {
     let (ctx, _) = load(&sys);
     let problems = heimr::commands::problems(&ctx).unwrap();
     let said = |part: &str| problems.iter().any(|p| p.contains(part));
-    assert!(
-        said("formula rg is not in the Homebrew index (another name for ripgrep; list ripgrep"),
-        "{problems:?}"
-    );
+    assert!(!said("formula rg"), "Homebrew knows it: {problems:?}");
+    assert!(!said("would never find"), "heimr does find it");
     assert!(
         said("\"Acme/Tools/widget\" has capital letters; Homebrew lists it as acme/tools/widget"),
         "{problems:?}"
@@ -806,4 +916,102 @@ fn homebrew_names_link_to_their_page_and_tap_packages_have_none() {
         heimr::search::store_url(497799835),
         "https://apps.apple.com/app/id497799835"
     );
+}
+
+#[test]
+fn hints_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = mac();
+    let some = |kinds: &[Kind], offline: bool, limit: usize| SearchOptions {
+        kinds: kinds.to_vec(),
+        with_mas: false,
+        offline,
+        limit,
+    };
+    run(&sys, "wid", some(&[Kind::Formula], false, 1));
+    heimr::ui::flush_hints();
+    run(&sys, "widg", some(&[Kind::Formula, Kind::Cask], true, 1));
+    heimr::ui::flush_hints();
+}
+
+#[test]
+fn the_hint_for_more_matches_keeps_the_other_options() {
+    let out = printed!("hints_scenario");
+    assert!(
+        out.contains("heimr search wid --formula --limit 2"),
+        "{out}"
+    );
+    assert!(
+        out.contains("heimr search widg --offline --limit 3"),
+        "{out}"
+    );
+}
+
+fn service_index() -> String {
+    let formula = |service: serde_json::Value| serde_json::json!({"desc": "", "stable_version": "1", "service_args": service});
+    let payload = serde_json::json!({
+        "metadata": {"generated_at": now()},
+        "formulae": {
+            "redis": formula(serde_json::json!([[":run", ["redis-server"]]])),
+            "jq": formula(serde_json::json!([]))
+        },
+        "casks": {}, "formula_aliases": {}, "formula_renames": {}, "cask_renames": {}
+    });
+    serde_json::json!({"payload": payload.to_string(), "signatures": []}).to_string()
+}
+
+fn served(config: &str) -> FakeSystem {
+    let sys = mac();
+    let file = Path::new(CACHE).join("packages.arm64_test.jws.json");
+    sys.add_file(&file, service_index().as_bytes());
+    let config = format!("[machine.TestMac]\n\n{config}");
+    sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+    sys
+}
+
+#[test]
+fn service_hint_scenario() {
+    if !child() {
+        return;
+    }
+    for (name, config) in [
+        ("redis", ""),
+        ("jq", ""),
+        ("redis", "[manage]\nservices = false\n"),
+    ] {
+        println!("== {name} {config}");
+        let sys = served(config);
+        let (ctx, mut state) = load(&sys);
+        heimr::search::add(&ctx, &mut state, name, AddOptions::default(), "shared").unwrap();
+    }
+}
+
+#[test]
+fn adding_a_formula_with_a_service_names_the_command_for_it() {
+    let out = printed!("service_hint_scenario");
+    assert_eq!(out.matches("heimr services add redis").count(), 1, "{out}");
+    assert!(!out.contains("heimr services add jq"), "{out}");
+}
+
+#[test]
+fn a_formula_without_a_service_is_not_listed_as_one() {
+    use heimr::service_commands::{self, Named};
+    let add = |sys: &FakeSystem, name: &str| {
+        let (ctx, mut state) = load(sys);
+        let names = [name.to_string()];
+        let named = Named {
+            names: &names,
+            kind: None,
+        };
+        service_commands::add(&ctx, &mut state, named, None)
+    };
+    let sys = served("");
+    let why = add(&sys, "jq").unwrap_err().to_string();
+    assert!(why.contains("has no service"), "{why}");
+    assert!(add(&sys, "nosuch").is_err());
+    assert!(!text(&sys).contains("services"), "{}", text(&sys));
+    assert_eq!(add(&sys, "redis").unwrap(), 0);
+    assert!(text(&sys).contains("brew = [\"redis\"]"), "{}", text(&sys));
 }

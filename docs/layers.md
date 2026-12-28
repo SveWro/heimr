@@ -6,7 +6,7 @@ below.
 
 ## Say which layer you mean
 
-Every command that adds something takes `--to`:
+Commands that add, change or remove an entry take `--to`:
 
 | `--to` | Writes to |
 |---|---|
@@ -18,6 +18,11 @@ Every command that adds something takes `--to`:
 `capture` and `record` take their values from the Mac they run on, so they only
 write to layers this Mac uses. `heimr unset` works the other way and removes a
 key from every layer this Mac uses, or only from the one `--to` names.
+
+If the repository has a [`base.toml`](projects.md#share-settings-between-projects),
+`heimr diff` calls its layer `base`. No command writes there, and `--to base` is
+refused, because the file is a copy. A change to one of its values goes to the
+shared part, or to the layer you name.
 
 ## Where capture writes on its own
 
@@ -39,7 +44,8 @@ defaults  com.apple.dock tilesize  shared all Macs
 A Mac that has just joined often lacks things the others have. `capture` notes
 those only for this Mac, as a reset or with `"-name"`, and doesn't touch the
 shared part. An explicit `--to shared`, or the answer `s`, removes them for
-everyone.
+everyone. A [whole domain](settings.md#take-over-a-whole-domain) this Mac has no
+settings in is left out until you name a target with `--to`.
 
 ## A standing answer
 
@@ -68,9 +74,24 @@ above and applies wherever nothing else is set.
 | dotfile | a copy in `files/machines/<name>/`, which wins over `files/home/` | `files/home/`, and this Mac's own copy is removed |
 | Terminal, whole domains | a file of its own, `name.<machine>.plist` | the shared file, with everything from this Mac's Terminal |
 
+An app value under `[apps]` has no reset. If you delete such a key on one Mac,
+`--to here` leaves it as it is. Remove it for everyone with `--to shared`, or give
+this Mac its own value. An app value that comes from
+[`base.toml`](projects.md#different-in-one-project) is the exception: heimr records
+a reset for it.
+
+A [setting per computer](settings.md#settings-per-computer) is left as it is too
+when you capture with `--to here`. `heimr reset <domain> <key> --host --to here`
+records that this Mac has to be without it.
+
 When you capture for all Macs, heimr also clears this Mac's own value, so that
 the new one applies here too. It leaves a layer alone when clearing it would
 change another Mac, and tells you which layer still decides.
+
+An exclusion such as `"-redis"` in a profile that another Mac uses stays, even if
+you capture for all Macs or move the entry there. heimr names the profile. This
+Mac gets the entry with `--to here`, and every Mac with the profile gets it when
+you name the profile with `--to`.
 
 ## Move something that is already in sync
 
@@ -107,41 +128,53 @@ A whole area only takes what changed on one side. When you name an entry in
 full, the command you run decides it, even if both sides changed:
 
 ```bash
-heimr apply defaults com.apple.dock/tilesize     # take the repository's value
-heimr capture defaults com.apple.dock/tilesize   # take this Mac's value
+heimr apply defaults com.apple.dock/tilesize
+heimr capture defaults com.apple.dock/tilesize
 ```
 
-A domain or a folder, such as `com.apple.dock` or `.ssh`, only narrows the
-command and decides nothing.
+`apply` takes the repository's value and `capture` the one from this Mac. A
+domain or a folder, such as `com.apple.dock` or `.ssh`, only narrows the command
+and decides nothing.
 
 heimr remembers the last value both sides agreed on. `capture` leaves that
 memory alone until the next `status`, so if you throw a capture away with
-`git checkout`, the change on your Mac is still pending. Editing the section of
-another Mac never touches the memory of this one.
+`git checkout`, the change on your Mac is still pending. `heimr sync` and
+`heimr commit --push` update the memory before they take new commits, so a
+captured value that another Mac changes later shows as `apply`. If you captured
+a removal and another Mac adds the entry again, it shows as `new`. Editing the
+section of another Mac never touches the memory of this one.
 
 ## What status calls unmanaged
 
 An area the repository doesn't mention shows as `unmanaged`, and
 `heimr capture <area>` takes it over. Once the repository describes part of the
-Dock or the appearance, `status` is silent about the rest. Run
-`heimr capture dock` or `heimr capture appearance` in a terminal, and heimr
-still offers it. The desktop picture shows up as unmanaged only when the
-`wallpaper` formula is installed.
+Dock, the menu bar or the appearance, `status` is silent about the rest. Run
+`heimr capture dock`, `heimr capture menubar` or `heimr capture appearance` in a
+terminal, and heimr still offers it. An entry you name, as in
+`heimr capture menubar VPN`, is taken with `--yes` as well. The desktop picture
+shows up as unmanaged only when the `wallpaper` formula is installed.
 
 ## What status calls unreadable
 
 heimr doesn't compare what it can't read. That happens with apps such as Safari,
 whose settings macOS keeps from a terminal without Full Disk Access, and with a
 package tool that gives no answer. `apply` and `capture` leave these entries out
-until they can be read.
+until they can be read. The same goes for a dotfile Git couldn't merge, until
+the conflict in it is settled.
 
 If a package tool isn't installed at all, its list counts as empty. A first
 `heimr apply --all` therefore installs VS Code and then its extensions.
 
 ## A Mac without a section
 
-A Mac that isn't in `heimr.toml` uses the shared part, and heimr says so.
-`heimr init` adds a section, and so does `heimr capture --to here`. heimr finds
-the section by the computer name. `--machine` or `HEIMR_MACHINE` sets another
-name, which has to exist in the file. An agent installed with such a name keeps
-it.
+If `heimr.toml` has sections for other Macs but none for this one,
+`heimr status` and `heimr plan` compare this Mac with the shared part and print
+a warning. `heimr apply` changes nothing until the Mac has a section.
+`heimr init` adds one, and so does `heimr capture --to here`. A repository
+without any
+`[machine]` sections applies to every Mac. heimr finds the section by the
+computer name. `--machine` or `HEIMR_MACHINE` sets another name. If the file has
+machine sections and none with that name, `heimr status`, `plan` and `apply`
+stop. An agent installed with such a name keeps it. After a rename on another
+Mac, `heimr machine rename` gives this one its
+[new name](machines.md#rename-a-mac).

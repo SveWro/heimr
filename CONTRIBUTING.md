@@ -6,14 +6,15 @@ key in `heimr.toml`, please open an issue first, so we can agree on the idea
 before you spend time on the code.
 
 heimr only runs on macOS, and it has to work on Macs and repositories I have
-never seen. A change that only makes sense for one particular setup won't be
+never seen. A change that only helps one particular setup won't be
 merged.
 
 Contributions are accepted under the license of heimr itself, GPL-3.0-only.
 
 ## Before you push
 
-CI runs these three on every pull request, so run them locally first:
+CI checks the same on every pull request and also runs `cargo package --locked`,
+so run these three first:
 
 ```bash
 cargo fmt
@@ -62,12 +63,13 @@ HEIMR_WRITE_COMMANDS=1 cargo test --test command_reference
 
 heimr changes real Macs, so a pull request has to keep a few things true.
 
-heimr shows what it is about to change before it changes anything, and it
-only removes things on an explicit command. It asks questions only in a
+In a terminal, heimr shows what it is about to change before it changes
+anything, and it only removes things on an explicit command. It asks questions only in a
 terminal. Without one it asks nothing, exits with code 2 and names the flag
 that answers the question. The background agent and requests from other
-Macs never do more than a run in a terminal would, and heimr never asks for
-root.
+Macs never do more than a run in a terminal would, and neither of them uses
+`sudo`. In a terminal, heimr asks for administrator rights right before the
+step that needs them and says what for.
 
 Paths from the repository stay inside the repository, paths on the Mac stay
 inside the home folder, and symbolic links don't lead out of either. Text

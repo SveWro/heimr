@@ -1,5 +1,5 @@
 [heimr]
-requires = "0.3.0"
+requires = "0.4.0"
 
 [settings]
 account = "me"
@@ -21,9 +21,19 @@ interval = 900
 [capture]
 wallpaper = "machine"
 
+[manage]
+terminal = true
+
 [machine.Laptop]
 profiles = ["dev"]
 wallpaper = { source = "url", url = "https://cdn.esawebb.org/archives/images/large/weic2205a.jpg", sha256 = "99771479d4d83f439c95792b54069e7fd368f416c021346b1aa85058b3ca4d79", title = "Cosmic Cliffs" }
+
+[machine.Laptop.system]
+computer_name = "Laptop"
+local_hostname = "laptop"
+battery_sleep = 10
+battery_display_sleep = 5
+low_power = "battery"
 
 [machine.Studio]
 profiles = ["dev", "media"]
@@ -70,11 +80,18 @@ showhidden = true
 "com.apple.mouse.scaling" = 0.6875
 AppleShowAllExtensions = true
 
+[defaults."com.example.editor"]
+trialStart = 2026-12-24T08:30:00Z
+accentColor = { base64 = "AP8Q" }
+
 [defaults_host."NSGlobalDomain"]
 "com.apple.trackpad.scrollBehavior" = 2
 
 [defaults_reset]
 "com.apple.finder" = ["FXPreferredViewStyle"]
+
+[defaults_host_reset]
+"com.apple.screensaver" = ["idleTime"]
 
 [defaults_whole]
 "com.apple.symbolichotkeys" = "files/defaults/com.apple.symbolichotkeys.plist"
@@ -101,9 +118,20 @@ domain = "com.apphousekitchen.aldente-pro"
 [apps.AlDente.values]
 chargeVal = 80.0
 
+[services]
+brew = ["redis"]
+agents = ["com.example.backup"]
+
+[default_apps]
+browser = "com.apple.Safari"
+mail = "com.apple.mail"
+".md" = "com.microsoft.VSCode"
+"ssh:" = "com.apple.Terminal"
+"public.plain-text" = "com.apple.TextEdit"
+
 [menubar]
 hide_extras = ["TimeMachine"]
-show_extras = ["TimeMachine"]
+show_extras = ["VPN"]
 
 [dock]
 left = ["/System/Applications/System Settings.app", "spacer:small", "/Applications/Stats.app"]
@@ -115,7 +143,15 @@ plist = "files/defaults/com.apple.Terminal.plist"
 [sudo]
 touch_id = true
 
+[system]
+firewall = true
+firewall_stealth = true
+shell = "/bin/zsh"
+timezone = "Europe/Berlin"
+
 [files]
 dir = "files/home"
 early = [".ssh/config"]
 mode = { ".ssh/config" = "600" }
+secrets = [".npmrc"]
+not_secret = ["op://Private/artifactory/username"]

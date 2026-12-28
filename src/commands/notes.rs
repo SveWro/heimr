@@ -1,6 +1,6 @@
 use super::*;
 use crate::areas::packages::PackageKind;
-use crate::config::{cask_name, tap_name, Config, MasSpec, RawLayer, RawPackages};
+use crate::config::{cask_name, same_listed, tap_name, Config, MasSpec, RawLayer, RawPackages};
 
 fn listed(p: &RawPackages, kind: PackageKind) -> Vec<String> {
     match kind {
@@ -48,19 +48,21 @@ fn exclusion_notes(cfg: &Config) -> Vec<String> {
     let mut notes = Vec::new();
     for kind in PackageKind::ALL {
         let known = everywhere(cfg, kind);
+        let lowest = cfg.all_layers().remove(0).0;
         for (layer, p) in cfg.all_packages() {
             let here = listed(p, kind);
             let key = kind.list_key();
             for rest in here.iter().filter_map(|n| n.strip_prefix('-')) {
-                if layer == "shared" {
-                    notes.push(format!(
-                        "shared: {key} -{rest} has no effect, because shared is the first layer; a profile or a machine writes -{rest} to leave it out"
-                    ));
-                } else if here.iter().any(|n| n == rest) {
+                if here.iter().any(|n| same_listed(kind, n, rest)) {
                     notes.push(format!(
                         "{layer}: {key} lists {rest} and -{rest}; the later of the two wins"
                     ));
-                } else if !known.iter().any(|n| n == rest) {
+                } else if layer == lowest {
+                    let above = if layer == "shared" { "" } else { "shared, " };
+                    notes.push(format!(
+                        "{layer}: {key} -{rest} has no effect, because {layer} is the first layer; {above}a profile or a machine writes -{rest} to leave it out"
+                    ));
+                } else if !known.iter().any(|n| same_listed(kind, n, rest)) {
                     let near = known
                         .iter()
                         .find(|n| n.eq_ignore_ascii_case(rest))
@@ -94,15 +96,46 @@ fn version_notes(cfg: &Config) -> Vec<String> {
     for (layer, p) in cfg.all_packages() {
         for kind in PackageKind::ALL {
             for name in listed(p, kind) {
-                if let Some(bare) = tool_version(kind, name.trim_start_matches('-')) {
+                if kind == PackageKind::Cargo && check::names_heimr(&name) {
+                    continue;
+                }
+                let excluded = name.strip_prefix('-').and_then(|n| tool_version(kind, n));
+                if let Some(bare) = excluded {
                     notes.push(format!(
-                        "{layer}: {kind} {name} carries a version; heimr compares names, so the entry never counts as installed and the installed tool shows as not in the repo. List it as {bare}"
+                        "{layer}: {kind} {name} carries a version; heimr compares names, so the line leaves out only an entry with the same version. Write it as -{bare}"
+                    ));
+                } else if let Some(bare) = tool_version(kind, &name) {
+                    notes.push(format!(
+                        "{layer}: {kind} {name} carries a version; heimr compares names, so the entry never counts as installed, heimr apply offers it again each time, and the installed tool shows as not in the repo. List it as {bare}{}",
+                        if kind == PackageKind::Cargo {
+                            ""
+                        } else {
+                            ", unless heimr upgrade is meant to leave the installed version alone"
+                        }
                     ));
                 }
             }
         }
     }
     notes
+}
+
+fn files_dir_notes(cfg: &Config) -> Vec<String> {
+    let shared = cfg.files_dir_along(&[crate::tomlutil::Layer::Shared]);
+    cfg.all_layers()
+        .into_iter()
+        .filter(|(layer, _)| layer != "shared")
+        .filter_map(|(layer, l)| {
+            let dir = l.files.as_ref()?.dir.as_ref()?;
+            let other = crate::copies::dir_problem(dir).is_none()
+                && areas::norm_rel(dir) != shared;
+            other.then(|| {
+                format!(
+                    "{layer}: files.dir {dir:?} moves the shared files as well; the Macs of this layer look for them in {dir} and not in {shared}, and what they add to shared reaches no other Mac. Set files.dir once, under [files]"
+                )
+            })
+        })
+        .collect()
 }
 
 fn tap_notes(ctx: &Ctx) -> Vec<String> {
@@ -139,24 +172,46 @@ fn global(domain: &str) -> bool {
     matches!(domain, "NSGlobalDomain" | ".GlobalPreferences" | "-g")
 }
 
-fn app_keys<'a>(cfg: &'a Config, domain: &str) -> Vec<(&'a String, &'a String)> {
-    let mut found = Vec::new();
-    for (_, l) in cfg.all_layers() {
-        for (name, app) in &l.apps {
-            let known = if app.domain.is_empty() {
-                cfg.all_layers()
-                    .into_iter()
-                    .filter_map(|(_, x)| x.apps.get(name))
-                    .any(|a| a.domain == domain)
+fn app_with(cfg: &Config, layer: &str, domain: &str, key: &str) -> Option<String> {
+    let layers = cfg.all_layers();
+    let of_the_base = |l: &str| l == crate::base::LABEL;
+    let named = |app: &str| {
+        let mut all = layers.iter().filter_map(|(_, l)| l.apps.get(app));
+        all.any(|a| same_domain(&a.domain, domain))
+    };
+    layers
+        .iter()
+        .filter(|(l, _)| of_the_base(l) == of_the_base(layer))
+        .flat_map(|(_, l)| &l.apps)
+        .filter(|(_, app)| app.values.contains_key(key))
+        .find(|(name, app)| {
+            if app.domain.is_empty() {
+                named(name)
             } else {
-                app.domain == domain
-            };
-            if known {
-                found.extend(app.values.keys().map(|k| (name, k)));
+                same_domain(&app.domain, domain)
             }
-        }
-    }
-    found
+        })
+        .map(|(name, _)| name.clone())
+}
+
+fn interval_notes(cfg: &Config) -> Option<String> {
+    let interval = cfg.root.automation.interval.filter(|every| *every < 60)?;
+    Some(format!(
+        "[automation] interval = {interval} is below 60, and the agent runs every 60 seconds then"
+    ))
+}
+
+fn both_lists_notes(layer: &str, l: &RawLayer) -> Vec<String> {
+    let Some(m) = &l.menubar else {
+        return Vec::new();
+    };
+    let both = m.hide_extras.iter().filter(|n| m.show_extras.contains(n));
+    both.map(|name| {
+        format!(
+            "{layer}: menubar {name} is in both hide_extras and show_extras, so heimr shows it; keep it in one of the two"
+        )
+    })
+    .collect()
 }
 
 fn doubled_notes(cfg: &Config, layer: &str, l: &RawLayer) -> Vec<String> {
@@ -172,7 +227,7 @@ fn doubled_notes(cfg: &Config, layer: &str, l: &RawLayer) -> Vec<String> {
                     "{layer}: defaults {domain} {key} is the key behind [appearance] {friendly}; keep it in one of the two places, or they can disagree"
                 ));
             }
-            if let Some((app, _)) = app_keys(cfg, domain).into_iter().find(|(_, k)| *k == key) {
+            if let Some(app) = app_with(cfg, layer, domain, key) {
                 notes.push(format!(
                     "{layer}: defaults {domain} {key} is also set under [apps.{app}.values]; keep it in one of the two places, or they can disagree"
                 ));
@@ -180,6 +235,54 @@ fn doubled_notes(cfg: &Config, layer: &str, l: &RawLayer) -> Vec<String> {
         }
     }
     notes
+}
+
+fn undone_reset_notes(cfg: &Config, layer: &str, l: &RawLayer) -> Vec<String> {
+    let mut machines = cfg.managed_machines();
+    if cfg.machine_names().is_empty() {
+        machines.push(String::new());
+    }
+    let undoing = |domain: &str, key: &str| {
+        machines.iter().find_map(|m| {
+            let d = cfg.desired_for(m).ok()?;
+            d.app_undoing_reset(domain, key).map(|a| a.name.clone())
+        })
+    };
+    l.defaults_reset
+        .iter()
+        .flat_map(|(domain, keys)| keys.iter().map(move |key| (domain, key)))
+        .filter(|(domain, key)| app_with(cfg, layer, domain, key).is_some())
+        .filter_map(|(domain, key)| {
+            let app = undoing(domain, key)?;
+            Some(format!(
+                "{layer}: defaults_reset {domain} {key} is also set under [apps.{app}.values]; keep it in one of the two places, or heimr apply deletes the key and writes it again in turn"
+            ))
+        })
+        .collect()
+}
+
+fn undone_look_reset_notes(cfg: &Config, layer: &str, l: &RawLayer) -> Vec<String> {
+    let mut machines = cfg.managed_machines();
+    if cfg.machine_names().is_empty() {
+        machines.push(String::new());
+    }
+    machines.retain(|m| cfg.chain_for(m).iter().any(|l| l.label() == layer));
+    let undoing = |domain: &str, key: &str| {
+        machines.iter().find_map(|m| {
+            let d = cfg.desired_for(m).ok()?;
+            crate::reset_look::undone_by(&d, domain, key)
+        })
+    };
+    l.defaults_reset
+        .iter()
+        .flat_map(|(domain, keys)| keys.iter().map(move |key| (domain, key)))
+        .filter_map(|(domain, key)| {
+            let friendly = undoing(domain, key)?;
+            Some(format!(
+                "{layer}: defaults_reset {domain} {key} is the key behind [appearance] {friendly}; keep it in one of the two places, or heimr apply deletes the key and writes it again in turn"
+            ))
+        })
+        .collect()
 }
 
 fn webhook_notes(cfg: &Config) -> Vec<String> {
@@ -203,8 +306,8 @@ fn webhook_notes(cfg: &Config) -> Vec<String> {
 
 fn appearance_notes(cfg: &Config) -> Vec<String> {
     let on = |v: Option<&toml::Value>| v.and_then(toml::Value::as_bool) == Some(true);
-    let mut machines = cfg.machine_names();
-    if machines.is_empty() {
+    let mut machines = cfg.managed_machines();
+    if cfg.machine_names().is_empty() {
         machines.push(String::new());
     }
     let mut notes = Vec::new();
@@ -224,6 +327,13 @@ fn appearance_notes(cfg: &Config) -> Vec<String> {
                 if dark { "dark" } else { "light" }
             ));
         }
+        for (domain, key) in single_keys(&d) {
+            if let Some(area) = areas::area_writing(&d, domain, key) {
+                notes.push(format!(
+                    "{prefix}{domain} {key} is managed by [{area}] as well; keep it in one of the two places, or they can disagree"
+                ));
+            }
+        }
         for domain in d.defaults_whole.keys() {
             let also = writers_of(&d, domain);
             if !also.is_empty() {
@@ -237,14 +347,30 @@ fn appearance_notes(cfg: &Config) -> Vec<String> {
     notes
 }
 
+fn single_keys(d: &crate::config::Desired) -> impl Iterator<Item = (&str, &str)> {
+    let values = d
+        .defaults
+        .iter()
+        .filter(|((_, host), _)| !host)
+        .flat_map(|((domain, _), keys)| keys.keys().map(|k| (domain.as_str(), k.as_str())));
+    let resets = d
+        .defaults_reset
+        .iter()
+        .flat_map(|(domain, keys)| keys.iter().map(|k| (domain.as_str(), k.as_str())));
+    values.chain(resets)
+}
+
+pub(crate) const GLOBAL_NAMES: [&str; 3] = ["NSGlobalDomain", ".GlobalPreferences", "-g"];
+
 fn global_alias(domain: &str) -> &str {
-    match domain {
-        ".GlobalPreferences" | "-g" => "NSGlobalDomain",
-        other => other,
+    if GLOBAL_NAMES.contains(&domain) {
+        GLOBAL_NAMES[0]
+    } else {
+        domain
     }
 }
 
-fn same_domain(a: &str, b: &str) -> bool {
+pub(crate) fn same_domain(a: &str, b: &str) -> bool {
     global_alias(a) == global_alias(b)
 }
 
@@ -287,6 +413,11 @@ fn writers_of(d: &crate::config::Desired, domain: &str) -> Vec<String> {
     also
 }
 
+fn clash_notes(ctx: &Ctx) -> Vec<String> {
+    let folders = crate::copies::layer_folders(ctx).unwrap_or_default();
+    crate::copies::clashes(ctx, &folders).elsewhere
+}
+
 pub fn config_notes(ctx: &Ctx) -> Vec<String> {
     let cfg = &ctx.config;
     let mut notes = exclusion_notes(cfg);
@@ -294,8 +425,17 @@ pub fn config_notes(ctx: &Ctx) -> Vec<String> {
     notes.extend(appearance_notes(cfg));
     notes.extend(version_notes(cfg));
     notes.extend(tap_notes(ctx));
+    notes.extend(files_dir_notes(cfg));
+    notes.extend(crate::by_area::stray_notes(ctx));
+    notes.extend(crate::copies::skipped_links(ctx));
+    notes.extend(clash_notes(ctx));
+    notes.extend(crate::secrets::upkeep::notes(ctx));
+    notes.extend(interval_notes(cfg));
     for (layer, l) in cfg.all_layers() {
+        notes.extend(both_lists_notes(&layer, l));
         notes.extend(doubled_notes(cfg, &layer, l));
+        notes.extend(undone_reset_notes(cfg, &layer, l));
+        notes.extend(undone_look_reset_notes(cfg, &layer, l));
     }
     notes
 }

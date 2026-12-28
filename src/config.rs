@@ -1,8 +1,12 @@
 use crate::areas::packages::PackageKind;
+use crate::areas::AreaKind;
+use crate::model::EntryId;
+use crate::system::System;
 use crate::tomlutil::Layer;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::collections::BTreeMap;
+use std::path::Path;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -75,6 +79,10 @@ pub struct RawFiles {
     pub early: Vec<String>,
     #[serde(default)]
     pub mode: BTreeMap<String, String>,
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    #[serde(default)]
+    pub not_secret: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -95,6 +103,14 @@ pub struct RawMenubar {
     pub hide_extras: Vec<String>,
     #[serde(default)]
     pub show_extras: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RawServices {
+    #[serde(default)]
+    pub brew: Vec<String>,
+    #[serde(default)]
+    pub agents: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
@@ -134,6 +150,8 @@ pub struct RawLayer {
     #[serde(default)]
     pub defaults_reset: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub defaults_host_reset: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     pub defaults_whole: BTreeMap<String, String>,
     #[serde(default)]
     pub apps: BTreeMap<String, RawApp>,
@@ -142,7 +160,13 @@ pub struct RawLayer {
     #[serde(default)]
     pub headless: BTreeMap<String, toml::Value>,
     #[serde(default)]
+    pub system: BTreeMap<String, toml::Value>,
+    #[serde(default)]
     pub menubar: Option<RawMenubar>,
+    #[serde(default)]
+    pub services: Option<RawServices>,
+    #[serde(default)]
+    pub default_apps: BTreeMap<String, String>,
     #[serde(default)]
     pub dock: Option<RawDock>,
     #[serde(default)]
@@ -165,6 +189,8 @@ pub struct RawMachine {
     pub profiles: Vec<String>,
     #[serde(default)]
     pub ssh: Option<String>,
+    #[serde(default)]
+    pub control: bool,
     #[serde(flatten)]
     pub layer: RawLayer,
 }
@@ -287,27 +313,80 @@ pub struct Desired {
     pub uv: Vec<String>,
     pub ignore: Vec<String>,
     pub defaults: BTreeMap<(String, bool), BTreeMap<String, toml::Value>>,
-    pub shadowed: BTreeMap<(String, String), toml::Value>,
+    pub shadowed: BTreeMap<(String, bool, String), toml::Value>,
     pub defaults_reset: BTreeMap<String, Vec<String>>,
+    pub defaults_host_reset: BTreeMap<String, Vec<String>>,
     pub defaults_whole: BTreeMap<String, String>,
     pub apps: BTreeMap<String, App>,
     pub appearance: BTreeMap<String, toml::Value>,
     pub headless: BTreeMap<String, toml::Value>,
+    pub system: BTreeMap<String, toml::Value>,
     pub hide_extras: Vec<String>,
     pub show_extras: Vec<String>,
+    pub services_brew: Vec<String>,
+    pub services_agents: Vec<String>,
+    pub default_apps: BTreeMap<String, String>,
     pub dock: Option<Dock>,
     pub wallpaper: Option<Wallpaper>,
     pub terminal_plist: Option<String>,
+    pub terminal_keys: Vec<String>,
     pub sudo_touch_id: bool,
     pub files_dir: String,
     pub files_early: Vec<String>,
     pub files_mode: BTreeMap<String, String>,
+    pub files_secrets: Vec<String>,
+    pub files_not_secret: Vec<String>,
     pub manage: BTreeMap<String, bool>,
+}
+
+impl Desired {
+    pub fn has_packages(&self) -> bool {
+        let lists = [
+            &self.formulae,
+            &self.vscode,
+            &self.cargo,
+            &self.go,
+            &self.npm,
+            &self.uv,
+        ];
+        !self.taps.is_empty()
+            || !self.casks.is_empty()
+            || !self.appstore.is_empty()
+            || lists.iter().any(|l| !l.is_empty())
+    }
+
+    pub fn resets(&self, host: bool) -> &BTreeMap<String, Vec<String>> {
+        if host {
+            &self.defaults_host_reset
+        } else {
+            &self.defaults_reset
+        }
+    }
+
+    fn resets_mut(&mut self, host: bool) -> &mut BTreeMap<String, Vec<String>> {
+        if host {
+            &mut self.defaults_host_reset
+        } else {
+            &mut self.defaults_reset
+        }
+    }
+
+    pub fn app_undoing_reset(&self, domain: &str, key: &str) -> Option<&App> {
+        let keys = self.defaults_reset.get(domain)?;
+        if !keys.iter().any(|k| k == key) {
+            return None;
+        }
+        self.apps
+            .values()
+            .find(|a| a.domain == domain && a.values.contains_key(key))
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Config {
     pub root: RawRoot,
+    pub base: crate::base::Shared,
+    terminal_files: BTreeMap<String, Vec<String>>,
 }
 
 pub fn tap_name(t: &TapSpec) -> &str {
@@ -339,11 +418,62 @@ fn merge_alike(list: &mut Vec<String>, items: &[String], same: impl Fn(&str, &st
 }
 
 fn merge_packages(list: &mut Vec<String>, items: &[String], kind: PackageKind) {
-    merge_alike(list, items, |a, b| match kind {
+    merge_alike(list, items, |a, b| same_listed(kind, a, b));
+}
+
+fn merge_ignored(list: &mut Vec<String>, items: &[String]) {
+    for it in items {
+        match it.strip_prefix('-') {
+            Some(rest) => list.retain(|x| !same_listed(PackageKind::Formula, x, rest)),
+            None if list.contains(it) => {}
+            None => list.push(it.clone()),
+        }
+    }
+}
+
+pub fn same_listed(kind: PackageKind, a: &str, b: &str) -> bool {
+    match kind {
         PackageKind::Uv | PackageKind::Cargo => crate::areas::packages::same_package(kind, a, b),
-        PackageKind::Go | PackageKind::Npm => a == b,
+        PackageKind::Go | PackageKind::Npm | PackageKind::Mas => a == b,
         _ => a.eq_ignore_ascii_case(b),
-    });
+    }
+}
+
+pub const FILES_DIR: &str = "files/home";
+
+pub const MAX_CONFIG: usize = 2 * 1024 * 1024;
+
+pub const DEFAULT_TAPS: [&str; 2] = ["homebrew/core", "homebrew/cask"];
+
+pub fn default_tap(name: &str) -> bool {
+    DEFAULT_TAPS.iter().any(|t| t.eq_ignore_ascii_case(name))
+}
+
+pub fn plain_name(name: &str) -> String {
+    let (minus, bare) = match name.strip_prefix('-') {
+        Some(rest) => ("-", rest),
+        None => ("", name),
+    };
+    match bare.rsplit_once('/') {
+        Some((tap, short)) if default_tap(tap) => format!("{minus}{short}"),
+        _ => name.to_string(),
+    }
+}
+
+fn plain_names(root: &mut RawRoot) {
+    let layers = std::iter::once(&mut root.shared)
+        .chain(root.profile.values_mut().map(|p| &mut p.layer))
+        .chain(root.machine.values_mut().map(|m| &mut m.layer));
+    for p in layers.filter_map(|l| l.packages.as_mut()) {
+        for name in p.formulae.iter_mut().chain(p.ignore.iter_mut()) {
+            *name = plain_name(name);
+        }
+        for cask in &mut p.casks {
+            match cask {
+                CaskSpec::Name(name) | CaskSpec::Full { name, .. } => *name = plain_name(name),
+            }
+        }
+    }
 }
 
 const TOP_LEVEL: [&str; 30] = [
@@ -357,18 +487,16 @@ fn top_level(domain: &str) -> bool {
         || TOP_LEVEL.contains(&domain)
 }
 
-fn dotted_name(domain: &str, key: &str, value: &toml::Value) -> String {
+fn dotted_name(domain: &str, key: &str, item: &toml_edit::Item) -> String {
     let mut name = format!("{domain}.{key}");
-    let mut value = value;
-    while let toml::Value::Table(t) = value {
-        match t.iter().next() {
-            Some((k, inner @ toml::Value::Table(_))) if t.len() == 1 => {
-                name.push('.');
-                name.push_str(k);
-                value = inner;
-            }
-            _ => break,
-        }
+    let mut table = item.as_table_like();
+    while let Some(t) = table.filter(|t| t.len() == 1) {
+        let Some((k, inner)) = t.iter().next().filter(|(_, v)| v.is_table_like()) else {
+            break;
+        };
+        name.push('.');
+        name.push_str(k);
+        table = inner.as_table_like();
     }
     name
 }
@@ -385,19 +513,21 @@ fn reads_as_domain(domain: &str, key: &str) -> bool {
         && (top_level(domain) || (lowercase_token(domain) && lowercase_token(key)))
 }
 
-fn domain_problems(section: &str, map: &DefaultsMap) -> Vec<String> {
-    let mut out = Vec::new();
-    for (domain, keys) in map {
-        for (k, v) in keys.iter().filter(|(_, v)| v.is_table()) {
+fn domain_problems(section: &str, domain: &str, keys: &dyn toml_edit::TableLike) -> Vec<String> {
+    keys.iter()
+        .filter(|(k, v)| {
+            let header = v
+                .as_table()
+                .is_some_and(|t| !t.is_dotted() || top_level(domain));
+            (header || (keys.is_dotted() && v.is_table_like())) && reads_as_domain(domain, k)
+        })
+        .map(|(k, v)| {
             let name = dotted_name(domain, k, v);
-            if reads_as_domain(domain, k) {
-                out.push(format!(
-                    "[{section}.{name}] reads as the domain {domain:?}; a domain with dots needs quotes: [{section}.\"{name}\"]"
-                ));
-            }
-        }
-    }
-    out
+            format!(
+                "[{section}.{name}] reads as the domain {domain:?}; a domain with dots needs quotes: [{section}.\"{name}\"]"
+            )
+        })
+        .collect()
 }
 
 fn dotted_key(place: &str, key: &str, table: &dyn toml_edit::TableLike) -> String {
@@ -439,10 +569,9 @@ fn dotted_problems(layer: &dyn toml_edit::TableLike) -> Vec<String> {
             let Some(keys) = item.as_table_like() else {
                 continue;
             };
-            if keys
-                .iter()
-                .any(|(k, v)| v.is_table_like() && reads_as_domain(domain, k))
-            {
+            let split = domain_problems(section, domain, keys);
+            if !split.is_empty() {
+                out.extend(split);
                 continue;
             }
             out.extend(dotted_in(&format!("[{section}.\"{domain}\"]"), keys));
@@ -482,10 +611,15 @@ fn mark_dotted(root: &mut RawRoot, text: &str) {
 }
 
 pub fn split_domains(l: &RawLayer) -> Vec<String> {
-    let mut out = domain_problems("defaults", &l.defaults);
-    out.extend(domain_problems("defaults_host", &l.defaults_host));
-    out.extend(l.dotted.iter().cloned());
-    out
+    l.dotted.clone()
+}
+
+fn plain_dir(dir: &str) -> String {
+    if crate::ctx::safe_rel(dir) {
+        crate::areas::norm_rel(dir)
+    } else {
+        dir.to_string()
+    }
 }
 
 fn apply_layer(d: &mut Desired, l: &RawLayer) {
@@ -496,11 +630,17 @@ fn apply_layer(d: &mut Desired, l: &RawLayer) {
     apply_apps(d, &l.apps);
     d.appearance.extend(l.appearance.clone());
     d.headless.extend(l.headless.clone());
+    d.default_apps.extend(l.default_apps.clone());
+    d.system.extend(l.system.clone());
     if let Some(m) = &l.menubar {
         d.show_extras.retain(|n| !m.hide_extras.contains(n));
         merge_names(&mut d.hide_extras, &m.hide_extras);
         d.hide_extras.retain(|n| !m.show_extras.contains(n));
         merge_names(&mut d.show_extras, &m.show_extras);
+    }
+    if let Some(s) = &l.services {
+        merge_packages(&mut d.services_brew, &s.brew, PackageKind::Formula);
+        merge_names(&mut d.services_agents, &s.agents);
     }
     if let Some(dock) = &l.dock {
         let current = d.dock.get_or_insert_with(Dock::default);
@@ -522,9 +662,11 @@ fn apply_layer(d: &mut Desired, l: &RawLayer) {
     }
     if let Some(f) = &l.files {
         if let Some(dir) = &f.dir {
-            d.files_dir = dir.clone();
+            d.files_dir = plain_dir(dir);
         }
         merge_names(&mut d.files_early, &f.early);
+        merge_names(&mut d.files_secrets, &f.secrets);
+        merge_names(&mut d.files_not_secret, &f.not_secret);
         d.files_mode.extend(f.mode.clone());
     }
     d.manage.extend(l.manage.clone());
@@ -540,7 +682,7 @@ fn apply_packages(d: &mut Desired, p: &RawPackages) {
     merge_packages(&mut d.go, &p.go, PackageKind::Go);
     merge_packages(&mut d.npm, &p.npm, PackageKind::Npm);
     merge_packages(&mut d.uv, &p.uv, PackageKind::Uv);
-    merge_packages(&mut d.ignore, &p.ignore, PackageKind::Formula);
+    merge_ignored(&mut d.ignore, &p.ignore);
 }
 
 fn merge_taps(d: &mut Desired, taps: &[TapSpec]) {
@@ -613,46 +755,49 @@ fn merge_appstore(d: &mut Desired, apps: &[MasSpec]) {
 }
 
 fn apply_defaults(d: &mut Desired, l: &RawLayer) {
-    for (domain, keys) in &l.defaults {
-        d.defaults
-            .entry((domain.clone(), false))
-            .or_default()
-            .extend(keys.clone());
-        if let Some(list) = d.defaults_reset.get_mut(domain) {
-            list.retain(|k| !keys.contains_key(k));
+    let resets = [&l.defaults_reset, &l.defaults_host_reset];
+    for ((host, values), resets) in [(false, &l.defaults), (true, &l.defaults_host)]
+        .into_iter()
+        .zip(resets)
+    {
+        for (domain, keys) in values {
+            d.defaults
+                .entry((domain.clone(), host))
+                .or_default()
+                .extend(keys.clone());
+            if let Some(list) = d.resets_mut(host).get_mut(domain) {
+                list.retain(|k| !keys.contains_key(k));
+            }
+            for k in keys.keys() {
+                d.shadowed.remove(&(domain.clone(), host, k.clone()));
+            }
         }
-        for k in keys.keys() {
-            d.shadowed.remove(&(domain.clone(), k.clone()));
+        for (domain, keys) in resets {
+            apply_resets(d, (domain, host), keys);
         }
+        d.resets_mut(host).retain(|_, keys| !keys.is_empty());
     }
-    for (domain, keys) in &l.defaults_host {
-        d.defaults
-            .entry((domain.clone(), true))
-            .or_default()
-            .extend(keys.clone());
-    }
-    for (domain, keys) in &l.defaults_reset {
-        apply_resets(d, domain, keys);
-    }
-    d.defaults_reset.retain(|_, keys| !keys.is_empty());
     d.defaults.retain(|_, values| !values.is_empty());
     d.defaults_whole.extend(l.defaults_whole.clone());
 }
 
-fn apply_resets(d: &mut Desired, domain: &str, keys: &[String]) {
-    let list = d.defaults_reset.entry(domain.to_string()).or_default();
+fn apply_resets(d: &mut Desired, (domain, host): (&str, bool), keys: &[String]) {
+    let list = d.resets_mut(host).entry(domain.to_string()).or_default();
     merge_names(list, keys);
-    if let Some(values) = d.defaults.get_mut(&(domain.to_string(), false)) {
+    if let Some(values) = d.defaults.get_mut(&(domain.to_string(), host)) {
         for k in keys.iter().filter(|k| !k.starts_with('-')) {
             if let Some(v) = values.remove(k) {
-                d.shadowed.insert((domain.to_string(), k.clone()), v);
+                d.shadowed.insert((domain.to_string(), host, k.clone()), v);
             }
         }
     }
     for k in keys.iter().filter_map(|k| k.strip_prefix('-')) {
-        if let Some(v) = d.shadowed.remove(&(domain.to_string(), k.to_string())) {
+        if let Some(v) = d
+            .shadowed
+            .remove(&(domain.to_string(), host, k.to_string()))
+        {
             d.defaults
-                .entry((domain.to_string(), false))
+                .entry((domain.to_string(), host))
                 .or_default()
                 .entry(k.to_string())
                 .or_insert(v);
@@ -781,19 +926,94 @@ pub(crate) fn without_source(e: &anyhow::Error) -> String {
     told.collect::<Vec<_>>().join(": ")
 }
 
+pub(crate) fn shown_where_it_runs(e: anyhow::Error) -> anyhow::Error {
+    let started_by = [crate::fleet::FOR_FLEET, crate::fleet::NAME_RUN];
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    match started_by.into_iter().any(set) {
+        true => anyhow::anyhow!(without_source(&e)),
+        false => e,
+    }
+}
+
+fn read_root(text: &str, file: &str) -> Result<RawRoot> {
+    let error = match toml::from_str::<RawRoot>(text) {
+        Ok(mut root) => {
+            mark_dotted(&mut root, text);
+            plain_names(&mut root);
+            return Ok(root);
+        }
+        Err(e) => e,
+    };
+    let what = format!("cannot parse {file}");
+    let told = match located(text, error.message()) {
+        Some(better) => anyhow::Error::new(better),
+        None => anyhow::Error::new(error),
+    };
+    Err(shown_where_it_runs(told)).context(what)
+}
+
+pub fn shared_layer(text: &str, file: &str) -> Result<RawLayer> {
+    Ok(read_root(text, file)?.shared)
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Config> {
-        let error = match toml::from_str::<RawRoot>(text) {
-            Ok(mut root) => {
-                mark_dotted(&mut root, text);
-                return Ok(Config { root });
-            }
-            Err(e) => e,
-        };
-        match located(text, error.message()) {
-            Some(better) => Err(better).context("cannot parse heimr.toml"),
-            None => Err(error).context("cannot parse heimr.toml"),
+        if text.len() > MAX_CONFIG {
+            anyhow::bail!(
+                "heimr.toml is {} bytes, larger than the {} heimr reads; a file this large is not meant as a configuration",
+                text.len(),
+                MAX_CONFIG
+            );
         }
+        let config = Config {
+            root: read_root(text, crate::ctx::CONFIG_FILE)?,
+            base: None,
+            terminal_files: BTreeMap::new(),
+        };
+        crate::names::refuse_options(&config)?;
+        Ok(config)
+    }
+
+    pub fn with_base(self, base: crate::base::Shared) -> Config {
+        Config { base, ..self }
+    }
+
+    pub fn with_files(self, sys: &dyn System, repo: &Path) -> Config {
+        let layers = self.all_layers();
+        let named = layers.iter().filter_map(|(_, l)| l.terminal.as_ref());
+        let terminal_files = named
+            .map(|t| {
+                let keys = crate::areas::terminal::keys_in(sys, repo, &t.plist);
+                (t.plist.clone(), keys)
+            })
+            .collect();
+        Config {
+            terminal_files,
+            ..self
+        }
+    }
+
+    pub fn beside(&self, text: &str) -> Result<Config> {
+        Ok(Config {
+            base: self.base.clone(),
+            terminal_files: self.terminal_files.clone(),
+            ..Config::parse(text)?
+        })
+    }
+
+    pub fn table<'a>(
+        &'a self,
+        doc: &'a toml_edit::DocumentMut,
+        layer: &Layer,
+    ) -> Option<&'a dyn toml_edit::TableLike> {
+        match (layer, &self.base) {
+            (Layer::Base, Some(base)) => Some(base.doc.as_table()),
+            _ => crate::tomlutil::layer_table_ref(doc, layer),
+        }
+    }
+
+    fn base_layer(&self) -> Option<&RawLayer> {
+        self.base.as_ref().map(|b| &b.layer)
     }
 
     pub fn requires(&self) -> Option<&str> {
@@ -804,8 +1024,22 @@ impl Config {
         self.root.machine.keys().cloned().collect()
     }
 
+    pub fn controls(&self, machine: &str) -> bool {
+        self.root.machine.get(machine).is_some_and(|m| m.control)
+    }
+
+    pub fn managed_machines(&self) -> Vec<String> {
+        self.machine_names()
+            .into_iter()
+            .filter(|m| !self.controls(m))
+            .collect()
+    }
+
     pub fn trust_claims(&self) -> Vec<String> {
-        let layers = std::iter::once(&self.root.shared)
+        let layers = self
+            .base_layer()
+            .into_iter()
+            .chain(std::iter::once(&self.root.shared))
             .chain(self.root.profile.values().map(|p| &p.layer))
             .chain(self.root.machine.values().map(|m| &m.layer));
         let mut names: Vec<String> = layers
@@ -862,12 +1096,27 @@ impl Config {
         }
     }
 
+    pub fn raw_layer(&self, layer: &crate::tomlutil::Layer) -> Option<&RawLayer> {
+        use crate::tomlutil::Layer;
+        match layer {
+            Layer::Base => self.base_layer(),
+            Layer::Shared => Some(&self.root.shared),
+            Layer::Profile(p) => self.root.profile.get(p).map(|p| &p.layer),
+            Layer::Machine(m) => self.root.machine.get(m).map(|m| &m.layer),
+        }
+    }
+
     pub fn noise(&self) -> &[String] {
         &self.root.settings.noise
     }
 
     pub fn chain_for(&self, machine: &str) -> Vec<Layer> {
-        crate::layers::chain(&self.profiles_for(machine), machine)
+        self.over_base(crate::layers::chain(&self.profiles_for(machine), machine))
+    }
+
+    pub fn over_base(&self, chain: Vec<Layer>) -> Vec<Layer> {
+        let base = self.base.as_ref().map(|_| Layer::Base);
+        base.into_iter().chain(chain).collect()
     }
 
     pub fn desired_for(&self, machine: &str) -> Result<Desired> {
@@ -875,12 +1124,41 @@ impl Config {
     }
 
     pub fn desired_along(&self, machine: &str, layers: &[Layer]) -> Result<Desired> {
+        let d = self.layered(machine, layers)?;
+        if let Some(app) = d.apps.values().find(|a| a.domain.is_empty()) {
+            bail!(
+                "[apps.{}] has no domain in any layer that applies to {machine}",
+                app.name
+            );
+        }
+        Ok(d)
+    }
+
+    pub(crate) fn layered(&self, machine: &str, layers: &[Layer]) -> Result<Desired> {
+        let mut d = self.stacked(machine, layers)?;
+        crate::areas::system::check::give_way(self, layers, &mut d);
+        if layers.contains(&Layer::Base) {
+            let mut own = layers.to_vec();
+            own.retain(|l| *l != Layer::Base);
+            crate::precedence::give_way(&mut d, self.stacked(machine, &own)?);
+        }
+        if self.controls(machine) {
+            d.manage = AreaKind::ALL
+                .iter()
+                .map(|a| (a.name().to_string(), false))
+                .collect();
+        }
+        Ok(d)
+    }
+
+    fn stacked(&self, machine: &str, layers: &[Layer]) -> Result<Desired> {
         let mut d = Desired {
-            files_dir: "files/home".into(),
+            files_dir: FILES_DIR.into(),
             ..Default::default()
         };
         for l in layers {
             let raw = match l {
+                Layer::Base => self.base_layer(),
                 Layer::Shared => Some(&self.root.shared),
                 Layer::Profile(p) => {
                     let Some(layer) = self.root.profile.get(p) else {
@@ -898,17 +1176,81 @@ impl Config {
             }
             apply_layer(&mut d, raw);
         }
-        if let Some(app) = d.apps.values().find(|a| a.domain.is_empty()) {
-            bail!(
-                "[apps.{}] has no domain in any layer that applies to {machine}",
-                app.name
-            );
-        }
+        let file = d.terminal_plist.as_ref();
+        d.terminal_keys = file
+            .and_then(|rel| self.terminal_files.get(rel))
+            .cloned()
+            .unwrap_or_default();
         Ok(d)
     }
 
+    pub fn without_base(&self, machine: &str) -> Option<Desired> {
+        self.base.as_ref()?;
+        let mut own = self.chain_for(machine);
+        own.retain(|l| *l != Layer::Base);
+        self.stacked(machine, &own).ok()
+    }
+
+    pub fn from_base(&self, machine: &str, id: &EntryId) -> bool {
+        let held = |d: Desired| crate::areas::entry_value(&d, id).is_some();
+        self.base.is_some() && !self.without_base(machine).is_some_and(held)
+    }
+
+    pub fn base_values(&self, machine: &str, domain: &str, key: &str) -> Vec<EntryId> {
+        if self.base.is_none() {
+            return Vec::new();
+        }
+        let Ok(mut base) = self.stacked(machine, &[Layer::Base]) else {
+            return Vec::new();
+        };
+        let chain = self.chain_for(machine);
+        for app in base.apps.values_mut() {
+            let named = chain.iter().rev().find_map(|l| {
+                let domain = &self.raw_layer(l)?.apps.get(&app.name)?.domain;
+                (!domain.is_empty()).then(|| domain.clone())
+            });
+            app.domain = named.unwrap_or_default();
+        }
+        let mut found = crate::precedence::writers(&base, domain, key);
+        let absent = Some(crate::areas::ABSENT.to_string());
+        found.retain(|id| crate::areas::entry_value(&base, id) != absent);
+        found
+    }
+
+    pub fn files_dir_along(&self, layers: &[Layer]) -> String {
+        layers
+            .iter()
+            .rev()
+            .find_map(|l| self.raw_layer(l)?.files.as_ref()?.dir.as_deref())
+            .map_or_else(|| FILES_DIR.to_string(), plain_dir)
+    }
+
+    pub fn files_dirs(&self) -> Vec<(String, Vec<String>)> {
+        let mut dirs = vec![(self.files_dir_along(&[Layer::Shared]), Vec::new())];
+        let mut note = |dir: String, mac: Option<&String>| {
+            let at = dirs.iter().position(|(d, _)| *d == dir);
+            let at = at.unwrap_or_else(|| {
+                dirs.push((dir, Vec::new()));
+                dirs.len() - 1
+            });
+            dirs[at].1.extend(mac.cloned());
+        };
+        for p in self.root.profile.keys() {
+            note(
+                self.files_dir_along(&[Layer::Shared, Layer::Profile(p.clone())]),
+                None,
+            );
+        }
+        for m in self.root.machine.keys() {
+            note(self.files_dir_along(&self.chain_for(m)), Some(m));
+        }
+        dirs
+    }
+
     pub fn all_layers(&self) -> Vec<(String, &RawLayer)> {
-        let mut v = vec![("shared".to_string(), &self.root.shared)];
+        let base = self.base_layer().map(|l| (Layer::Base.label(), l));
+        let mut v: Vec<(String, &RawLayer)> = base.into_iter().collect();
+        v.push(("shared".to_string(), &self.root.shared));
         for (p, l) in &self.root.profile {
             v.push((format!("profile:{p}"), &l.layer));
         }
@@ -926,7 +1268,7 @@ impl Config {
     }
 
     pub fn covers(&self, existing: &str, target: &Layer) -> bool {
-        if existing == "shared" || existing == target.label() {
+        if existing == "shared" || existing == crate::base::LABEL || existing == target.label() {
             return true;
         }
         match target {

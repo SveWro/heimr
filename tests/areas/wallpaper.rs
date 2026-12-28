@@ -426,10 +426,18 @@ fn the_wallpaper_script_escapes_backslashes_and_status_compares_content() {
         "Air",
         "[machine.Air]\nwallpaper = { source = \"path\", path = \"/tmp/a\\\\\\\"b.jpg\" }\n",
     );
+    sys.add_file(Path::new("/tmp/a\\\"b.jpg"), b"PIC");
+    let (ctx, _) = load(&sys);
+    let problems = commands::problems(&ctx).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let sys = setup_as(
+        "Air",
+        "[machine.Air]\nwallpaper = { source = \"path\", path = \"/tmp/a\\nb.jpg\" }\n",
+    );
     let (ctx, _) = load(&sys);
     let problems = commands::problems(&ctx).unwrap();
     assert!(
-        problems.iter().any(|p| p.contains("quotes or backslashes")),
+        problems.iter().any(|p| p.contains("control characters")),
         "{problems:?}"
     );
 }
@@ -514,7 +522,7 @@ fn stuck_copy_scenario() {
     let old = heimr::areas::files::sha256(b"VERSION ONE");
     let old_copy = format!("/Users/test/Pictures/beach.{}.jpg", &old[..8]);
     sys.add_file(Path::new(&old_copy), b"VERSION ONE");
-    sys.set_output("wallpaper get", 0, format!("{old_copy}\n"));
+    sys.set_output("wallpaper get", 0, "/Users/test/Pictures/else.png\n");
     sys.add_file(
         Path::new("/Users/test/Library/Application Support/com.apple.wallpaper/Store/Index.plist"),
         b"bplist00 file:///Users/test/Pictures/beach.jpg",
@@ -548,11 +556,13 @@ fn an_older_wallpaper_copy_that_stays_is_reported() {
 
 const V3: &[u8] = b"\x89PNG\r\n\x1a\nVERSION THREE";
 
+const V4: &[u8] = b"\x89PNG\r\n\x1a\nVERSION FOUR";
+
 fn short(bytes: &[u8]) -> String {
     heimr::areas::files::sha256(bytes)[..8].to_string()
 }
 
-fn three_versions(settings: &str) -> (Vec<String>, Vec<String>) {
+fn four_versions(settings: &str) -> (Vec<String>, Vec<String>) {
     let config = format!(
         "{settings}[machine.Air]\nwallpaper = {{ source = \"file\", path = \"files/wallpaper/beach.png\" }}\n"
     );
@@ -566,7 +576,14 @@ fn three_versions(settings: &str) -> (Vec<String>, Vec<String>) {
         0,
         "/System/Library/Desktop Pictures/Sonoma.heic\n",
     );
-    for v in [V1, V2, V3] {
+    for v in [V1, V2, V3, V4] {
+        if v == V4 {
+            assert!(!sys.called("/usr/bin/trash"), "{:?}", sys.calls());
+            for at in 1..=3 {
+                let record = format!("/state.undo/{at:08}.json");
+                assert!(sys.remove(Path::new(&record)).unwrap());
+            }
+        }
         sys.add_file(Path::new("/repo/files/wallpaper/beach.png"), v);
         let (ctx, mut state) = load(&sys);
         let rows = commands::collect(&ctx, &state, Some("wallpaper"), None).unwrap();
@@ -595,10 +612,10 @@ fn three_versions(settings: &str) -> (Vec<String>, Vec<String>) {
 }
 
 #[test]
-fn own_wallpaper_folder_keeps_the_first_and_the_shown_version() {
-    let (own, own_trash) = three_versions("");
+fn own_wallpaper_folder_keeps_the_first_and_what_undo_can_bring_back() {
+    let (own, own_trash) = four_versions("");
     let (named, named_trash) =
-        three_versions("[settings]\nwallpaper_dir = \"~/Pictures/heimr\"\n\n");
+        four_versions("[settings]\nwallpaper_dir = \"~/Pictures/heimr\"\n\n");
     let v2 = format!("beach.{}.png", short(V2));
     assert!(
         !named.contains(&v2),
@@ -610,7 +627,8 @@ fn own_wallpaper_folder_keeps_the_first_and_the_shown_version() {
     );
     let mut kept = own.clone();
     kept.sort();
-    let mut want = vec!["beach.png".to_string(), format!("beach.{}.png", short(V3))];
+    let copy = |v: &[u8]| format!("beach.{}.png", short(v));
+    let mut want = vec!["beach.png".to_string(), copy(V3), copy(V4)];
     want.sort();
     assert_eq!(
         kept, want,
@@ -744,6 +762,28 @@ fn a_checksum_in_capitals_still_matches_the_download() {
 }
 
 #[test]
+fn a_download_stays_on_https_and_below_a_size_that_large_pictures_do_not_reach() {
+    let url = "https://pictures.example/beach.jpg";
+    let sum = heimr::areas::files::sha256(BEACH);
+    let config = format!(
+        "[machine.TestMac]\n\n[wallpaper]\nsource = \"url\"\nurl = \"{url}\"\nsha256 = \"{sum}\"\n"
+    );
+    let sys = setup_as("TestMac", &config);
+    sys.set_output("wallpaper get", 0, "/Users/test/Pictures/old.jpg\n");
+    sys.set_output_prefix("curl ", 63, "");
+    let (ctx, mut state) = load(&sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    let why = commands::apply(&ctx, &mut state, Some("wallpaper"), None, options).unwrap_err();
+    assert!(format!("{why:#}").contains("larger than 500 MB"), "{why:#}");
+    let calls = sys.calls();
+    let curl = calls.iter().find(|c| c.starts_with("curl ")).unwrap();
+    assert!(curl.contains(" --proto =https "), "{curl}");
+    let limit = curl.split(" --max-filesize ").nth(1).unwrap();
+    let limit: u64 = limit.split(' ').next().unwrap().parse().unwrap();
+    assert!(limit >= 500_000_000, "{limit}");
+}
+
+#[test]
 fn a_wallpaper_never_overwrites_a_different_picture_of_the_same_name() {
     let sys = setup_as("TestMac", 
         "[settings]\nwallpaper_dir = \"~/Pictures\"\n\n[machine.TestMac]\n\n[wallpaper]\nsource = \"file\"\npath = \"files/wallpaper/beach.jpg\"\n",
@@ -829,6 +869,23 @@ fn a_captured_picture_heimr_cannot_store_becomes_a_path_and_blocks_nothing() {
 }
 
 #[test]
+fn a_picture_that_is_gone_is_not_captured() {
+    let config =
+        "[machine.Air]\nwallpaper = { source = \"path\", path = \"~/Pictures/old.jpg\" }\n";
+    let sys = setup_as("Air", config);
+    sys.set_output("wallpaper get", 0, "/Users/test/Pictures/wall.jpg\n");
+    let notes = crate::support::capture_notes(&sys, "Air", "wallpaper", None, None);
+    assert!(
+        notes.contains("names /Users/test/Pictures/wall.jpg, but that file is no longer there"),
+        "{notes}"
+    );
+    assert!(!notes.contains("not a kind of picture"), "{notes}");
+    let (ctx, mut state) = load(&sys);
+    let code = commands::capture(&ctx, &mut state, Some("wallpaper"), None, true).unwrap();
+    assert_eq!((code, text(&sys).as_str()), (1, config));
+}
+
+#[test]
 fn an_unreadable_picture_of_the_same_name_blocks_nothing() {
     let sys = setup_as("TestMac", 
         "[settings]\nwallpaper_dir = \"~/Pictures\"\n\n[machine.TestMac]\n\n[wallpaper]\nsource = \"file\"\npath = \"files/wallpaper/beach.jpg\"\n\n[defaults.\"dev.t\"]\nk = 2\n",
@@ -875,7 +932,7 @@ fn a_new_wallpaper_version_moves_heimrs_older_copy_to_the_trash() {
     sys.add_file(Path::new(&old_copy), b"VERSION ONE");
     let stranger = "/Users/test/Pictures/beach.0badc0de.jpg";
     sys.add_file(Path::new(stranger), b"NOT WHAT THE TAG SAYS");
-    sys.set_output("wallpaper get", 0, format!("{old_copy}\n"));
+    sys.set_output("wallpaper get", 0, "/Users/test/Pictures/else.png\n");
     sys.add_file(Path::new(SPACES_INDEX), PLAIN_INDEX);
     let (ctx, mut state) = load(&sys);
     let _ = commands::apply(
@@ -904,6 +961,11 @@ fn a_new_wallpaper_version_moves_heimrs_older_copy_to_the_trash() {
     );
 }
 
+fn without_records(sys: &FakeSystem) {
+    sys.add_dir(Path::new("/elsewhere"));
+    sys.add_dir_link(Path::new("/state.undo"), Path::new("/elsewhere"));
+}
+
 #[test]
 fn an_older_copy_still_shown_somewhere_is_not_trashed() {
     use heimr::areas::files::sha256;
@@ -921,10 +983,13 @@ fn an_older_copy_still_shown_somewhere_is_not_trashed() {
         "wallpaper get",
         &[
             (0, format!("{old_copy}\n").into_bytes()),
+            (0, format!("{old_copy}\n").into_bytes()),
+            (0, format!("{old_copy}\n").into_bytes()),
             (0, format!("{new_copy}\n{old_copy}\n").into_bytes()),
         ],
     );
     sys.add_file(Path::new(SPACES_INDEX), PLAIN_INDEX);
+    without_records(&sys);
     let (ctx, mut state) = load(&sys);
     let _ = commands::apply(
         &ctx,
@@ -934,6 +999,41 @@ fn an_older_copy_still_shown_somewhere_is_not_trashed() {
         ApplyOptions::default().all(true).yes(true),
     )
     .unwrap();
+    assert!(sys.called("wallpaper set"), "{:?}", sys.calls());
+    assert!(!sys.called("/usr/bin/trash"), "{:?}", sys.calls());
+}
+
+#[test]
+fn an_older_copy_with_an_umlaut_still_shown_somewhere_is_not_trashed() {
+    use heimr::areas::files::sha256;
+    let sys = setup_as(
+        "TestMac",
+        "[machine.TestMac]\n\n[wallpaper]\nsource = \"file\"\npath = \"files/wallpaper/k\u{fc}ste.jpg\"\n",
+    );
+    sys.add_file(
+        Path::new("/repo/files/wallpaper/k\u{fc}ste.jpg"),
+        VERSION_TWO,
+    );
+    let copy = |stem: &str| {
+        let old = sha256(b"VERSION ONE");
+        format!("/Users/test/Pictures/heimr/{stem}.{}.jpg", &old[..8])
+    };
+    sys.add_file(Path::new(&copy("k\u{fc}ste")), b"VERSION ONE");
+    let shown = format!(
+        "/Users/test/Pictures/heimr/ku\u{308}ste.jpg\n{}\n",
+        copy("ku\u{308}ste")
+    );
+    sys.without_tool("wallpaper");
+    sys.set_output_prefix("osascript -e tell application", 0, "");
+    sys.set_output_prefix("osascript -e set out to {}", 0, shown.as_str());
+    sys.add_file(Path::new(SPACES_INDEX), PLAIN_INDEX);
+    without_records(&sys);
+    let (ctx, mut state) = load(&sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    let _ = commands::apply(&ctx, &mut state, Some("wallpaper"), None, options);
+    assert!(sys
+        .file(Path::new("/Users/test/Pictures/heimr/k\u{fc}ste.jpg"))
+        .is_some());
     assert!(!sys.called("/usr/bin/trash"), "{:?}", sys.calls());
 }
 
@@ -971,7 +1071,7 @@ fn old_copy_mac() -> (FakeSystem, String) {
     let old = sha256(b"VERSION ONE");
     let old_copy = format!("/Users/test/Pictures/beach.{}.jpg", &old[..8]);
     sys.add_file(Path::new(&old_copy), b"VERSION ONE");
-    sys.set_output("wallpaper get", 0, format!("{old_copy}\n"));
+    sys.set_output("wallpaper get", 0, "/Users/test/Pictures/else.png\n");
     (sys, old_copy)
 }
 
@@ -1029,6 +1129,21 @@ fn an_older_copy_the_wallpaper_store_does_not_name_is_trashed() {
         "{:?}",
         sys.calls()
     );
+}
+
+#[test]
+fn no_older_copy_is_trashed_while_one_wallpaper_store_cannot_be_read() {
+    let (sys, old_copy) = old_copy_mac();
+    let index = Path::new(SPACES_INDEX);
+    sys.add_file(index, format!("bplist00 file://{old_copy}").as_bytes());
+    sys.set_unreadable(index);
+    let database = "/Users/test/Library/Application Support/Dock/desktoppicture.db";
+    sys.add_file(Path::new(database), b"names no picture");
+    let (ctx, mut state) = load(&sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    commands::apply(&ctx, &mut state, Some("wallpaper"), None, options).unwrap();
+    assert!(sys.called("wallpaper set"), "{:?}", sys.calls());
+    assert!(!sys.called("/usr/bin/trash"), "{:?}", sys.calls());
 }
 
 #[test]
@@ -1394,6 +1509,32 @@ fn an_unreadable_wallpaper_gets_its_own_reason() {
     assert!(!out.contains("headless setting"), "{out}");
 }
 
+fn capture_unlisted(sys: &FakeSystem) -> i32 {
+    let (mut ctx, mut state) = load(sys);
+    ctx.interactive = true;
+    let options = CaptureOptions::default();
+    commands::capture_to(&ctx, &mut state, Some("wallpaper"), None, options).unwrap()
+}
+
+#[test]
+fn refused_capture_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup_as("Air", "[machine.Air]\n");
+    sys.without_tool("wallpaper");
+    println!("exit {}", capture_unlisted(&sys));
+}
+
+#[test]
+fn capturing_a_picture_macos_does_not_name_says_so_and_fails() {
+    let out = printed!("refused_capture_scenario");
+    assert!(out.contains("Nothing captured"), "{out}");
+    assert!(out.contains("Privacy & Security, Automation"), "{out}");
+    assert!(!out.contains("Nothing to capture"), "{out}");
+    assert!(out.contains("exit 1"), "{out}");
+}
+
 #[test]
 fn a_new_mac_with_the_wallpaper_of_macos_is_not_unreadable_and_the_picture_is_tried_again() {
     let sys = setup_as(
@@ -1435,7 +1576,13 @@ fn a_picture_macos_reports_a_moment_later_is_in_sync_after_one_apply() {
     let (ctx, mut state) = load(&sys);
     sys.set_outputs_in_order(
         "wallpaper get",
-        &[(0, old.clone()), (0, old.clone()), (0, old), (0, new)],
+        &[
+            (0, old.clone()),
+            (0, old.clone()),
+            (0, old.clone()),
+            (0, old),
+            (0, new),
+        ],
     );
     let options = ApplyOptions::default().all(true).yes(true);
     let code = commands::apply(&ctx, &mut state, Some("wallpaper"), None, options).unwrap();
@@ -1443,4 +1590,61 @@ fn a_picture_macos_reports_a_moment_later_is_in_sync_after_one_apply() {
     assert!(sys.called("pause 250"), "{:?}", sys.calls());
     let rows = commands::collect(&ctx, &state, Some("wallpaper"), None).unwrap();
     assert_eq!(rows[0].status, Status::InSync, "{:?}", rows[0].entry);
+}
+
+#[test]
+fn a_picture_path_with_an_umlaut_matches_the_one_macos_reports() {
+    let sys = setup_as(
+        "Air",
+        "[machine.Air]\nwallpaper = { source = \"path\", path = \"~/Pictures/\u{fc}.png\" }\n",
+    );
+    sys.add_file(Path::new("/Users/test/Pictures/\u{fc}.png"), V1);
+    sys.without_tool("wallpaper");
+    sys.set_output_prefix("osascript -e tell application", 0, "");
+    let told = "/Users/test/Pictures/u\u{308}.png\n";
+    sys.set_output_prefix("osascript -e set out to {}", 0, told);
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("wallpaper"), None).unwrap();
+    assert_eq!(rows[0].status, Status::InSync, "{:?}", rows[0].entry);
+    let sel: Vec<&commands::Row> = rows.iter().collect();
+    commands::apply_selected(&ctx, &mut state, &sel, true).unwrap();
+    assert!(!sys.called("pause 250"), "{:?}", sys.calls());
+}
+
+#[test]
+fn a_named_wallpaper_is_offered_without_the_formula() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let picture = "/System/Library/Desktop Pictures/Sonoma.heic";
+    sys.set_output_prefix("osascript -e", 0, format!("{picture}\n"));
+    let (ctx, _) = load(&sys);
+    let offered = commands::undeclared(&ctx, &[], Some("wallpaper"), None);
+    assert_eq!(offered.len(), 1);
+    assert!(offered[0].entry.mac_canon().contains(picture));
+    assert!(commands::undeclared(&ctx, &[], Some("dock"), None).is_empty());
+}
+
+#[test]
+fn a_picture_with_a_hash_or_a_question_mark_in_its_name_keeps_it() {
+    for name in ["Sunset #2.png", "What now?.png"] {
+        let sys = setup_as("TestMac", "[machine.TestMac]\n");
+        let mine = format!("/Users/test/Pictures/{name}");
+        sys.add_file(Path::new(&mine), b"\x89PNG\r\n\x1a\nMINE");
+        sys.set_output("wallpaper get", 0, format!("{mine}\n"));
+        let (ctx, mut state) = load(&sys);
+        commands::capture(&ctx, &mut state, Some("wallpaper"), None, true).unwrap();
+        let (ctx, mut state) = load(&sys);
+        assert_eq!(commands::problems(&ctx).unwrap(), Vec::<String>::new());
+        let copy = format!("/Users/test/Pictures/heimr/{name}");
+        sys.set_output(
+            "wallpaper get",
+            0,
+            "/System/Library/Desktop Pictures/Foo.heic\n",
+        );
+        let set = format!("wallpaper set --screen all --scale fill {copy}");
+        sys.set_output(&set, 0, "");
+        let options = ApplyOptions::default().all(true).yes(true);
+        commands::apply(&ctx, &mut state, Some("wallpaper"), None, options).unwrap();
+        assert!(sys.called(&set), "{:?}", sys.calls());
+        assert!(sys.exists(Path::new(&copy)));
+    }
 }

@@ -5,7 +5,7 @@ body:
     id: problem
     attributes:
       label: What do you want to do?
-      description: Describe the situation on your Macs, so we can look for the best way together.
+      description: Describe the situation on your Macs.
     validations:
       required: true
   - type: textarea

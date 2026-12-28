@@ -136,7 +136,10 @@ fn git_signs_with(ctx: &Ctx) -> Option<String> {
     }
     let key = config("user.signingkey")?;
     let given = key.strip_prefix("key::").unwrap_or(&key);
-    remote::read_key(ctx, given).ok().map(|l| print_of(&l))
+    [given.to_string(), format!("{given}.pub")]
+        .iter()
+        .find_map(|k| remote::read_key(ctx, k).ok())
+        .map(|line| print_of(&line))
 }
 
 pub fn key_choices(ctx: &Ctx) -> Vec<KeyChoice> {
@@ -426,20 +429,44 @@ fn with_agent(ctx: &Ctx, line: String) -> Signer {
 }
 
 pub(super) fn signer_for(ctx: &Ctx, given: Option<&str>) -> Result<Option<Signer>> {
-    let signer = if let Some(text) = given {
-        checked_signer(ctx, text)?
-    } else if let Some(stored) = remote::load_fleet(ctx).signer {
-        ui::mark(Mark::Ok, &signed_with(&stored.line));
-        return Ok(Some(stored));
-    } else {
-        let Some(chosen) = choose_signer(ctx)? else {
-            return Ok(None);
-        };
-        chosen
+    let stored = remote::load_fleet(ctx).signer;
+    let signer = match (given, &stored) {
+        (Some(text), _) => Some(checked_signer(ctx, text)?),
+        (None, Some(stored)) => Some(stored.clone()),
+        (None, None) => choose_signer(ctx)?,
     };
-    remote::remember_signer(ctx, &signer)?;
+    if let Some(same) = signer.as_ref().filter(|s| stored.as_ref() == Some(*s)) {
+        ui::mark(Mark::Ok, &signed_with(&same.line));
+    }
+    Ok(signer)
+}
+
+pub(super) fn say_new_signer(ctx: &Ctx, before: Option<&Signer>, signer: &Signer) {
+    if before == Some(signer) {
+        return;
+    }
     ui::mark(Mark::Ok, &signed_with(&signer.line));
-    Ok(Some(signer))
+    if let Some(old) = before {
+        note_old_key(ctx, old, signer);
+    }
+}
+
+fn note_old_key(ctx: &Ctx, old: &Signer, signer: &Signer) {
+    if print_of(&old.line) == print_of(&signer.line) {
+        return;
+    }
+    ui::note("Macs that allow the old key refuse requests from the new one until `heimr fleet add <machine>` offers it to them");
+    if remote::commits_signed_with(ctx, signer) {
+        return;
+    }
+    let earlier = remote::load_fleet(ctx).commit_signer;
+    if [Some(old), earlier.as_ref()]
+        .into_iter()
+        .flatten()
+        .any(|s| remote::commits_signed_with(ctx, s))
+    {
+        ui::note("Git still signs the commits in this repository with the old key; `heimr fleet add <machine> --mode manage` changes that too");
+    }
 }
 
 fn signed_with(line: &str) -> String {
@@ -478,8 +505,8 @@ pub fn key(ctx: &Ctx, given: Option<&str>) -> Result<i32> {
         return Ok(2);
     };
     remote::remember_signer(ctx, &signer)?;
-    if stored.is_some_and(|s| print_of(&s.line) != print_of(&signer.line)) {
-        ui::note("Macs that allow the old key refuse requests from the new one until heimr fleet add <machine> offers it to them");
+    if let Some(old) = &stored {
+        note_old_key(ctx, old, &signer);
     }
     ui::done(Mark::Ok, &format!("{}.", signed_with(&signer.line)));
     Ok(0)

@@ -2,9 +2,10 @@ use crate::support::{load, setup_as};
 use anyhow::Result;
 use heimr::ctx::Ctx;
 use heimr::fake::FakeSystem;
-use heimr::system::{Lock, Output, System};
+use heimr::system::{Lock, Output, RealSystem, System};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 struct GitThrough {
     fake: FakeSystem,
@@ -13,12 +14,21 @@ struct GitThrough {
 
 impl GitThrough {
     fn real_git(&self, args: &[&str]) -> Result<Output> {
-        let o = Command::new("git")
+        self.fed_git(args, b"")
+    }
+
+    fn fed_git(&self, args: &[&str], input: &[u8]) -> Result<Output> {
+        let mut child = Command::new("git")
             .args(args)
             .env("GIT_CONFIG_GLOBAL", &self.gitconfig)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_TERMINAL_PROMPT", "0")
-            .output()?;
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        let _ = child.stdin.take().unwrap().write_all(input);
+        let o = child.wait_with_output()?;
         Ok(Output {
             code: o.status.code().unwrap_or(1),
             stdout: o.stdout,
@@ -62,6 +72,9 @@ impl System for GitThrough {
         self.fake.run_inherit(cmd, args)
     }
     fn run_input(&self, cmd: &str, args: &[&str], input: &[u8]) -> Result<Output> {
+        if cmd == "git" {
+            return self.fed_git(args, input);
+        }
         self.fake.run_input(cmd, args, input)
     }
     fn run_lines(
@@ -94,11 +107,11 @@ impl System for GitThrough {
     fn temp_file(&self, name: &str, data: &[u8], mode: u32) -> Result<PathBuf> {
         self.fake.temp_file(name, data, mode)
     }
-    fn private_dir(&self, base: &Path, name: &str) -> Result<PathBuf> {
-        self.fake.private_dir(base, name)
+    fn private_dir(&self, _base: &Path, name: &str) -> Result<PathBuf> {
+        RealSystem.private_dir(&std::env::temp_dir(), name)
     }
     fn remove_private_dir(&self, path: &Path) -> Result<()> {
-        self.fake.remove_private_dir(path)
+        RealSystem.remove_private_dir(path)
     }
     fn resolve(&self, path: &Path) -> PathBuf {
         self.fake.resolve(path)
@@ -201,6 +214,51 @@ fn check_staged_reads_the_staged_file_in_a_subfolder() {
         code, 1,
         "the staged heimr.toml names a missing profile, yet check --staged passes"
     );
+}
+
+#[test]
+fn a_sync_that_brings_nothing_new_reads_the_mac_once() {
+    let base = std::env::temp_dir().join(format!("heimr-once-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let gitconfig = write_gitconfig(&base);
+    let config = "[machine.Air]\n\n[manage]\npackages = false\n\n[defaults.\"dev.t\"]\nk = 1\n";
+    git(
+        &base,
+        &gitconfig,
+        &["init", "--quiet", "--bare", "remote.git"],
+    );
+    git(
+        &base,
+        &gitconfig,
+        &["clone", "--quiet", "remote.git", "repo"],
+    );
+    let repo = base.join("repo");
+    std::fs::write(repo.join("heimr.toml"), config).unwrap();
+    git(&repo, &gitconfig, &["add", "heimr.toml"]);
+    git(&repo, &gitconfig, &["commit", "--quiet", "-m", "start"]);
+    git(&repo, &gitconfig, &["push", "--quiet", "origin", "HEAD"]);
+    let fake = FakeSystem::new("Air");
+    fake.add_file(&repo.join("heimr.toml"), config.as_bytes());
+    let export = "defaults export dev.t -";
+    fake.set_plist(
+        export,
+        &crate::support::dict(&[("k", crate::support::int(1))]),
+    );
+    let sys = GitThrough { fake, gitconfig };
+    let ctx = Ctx::load(
+        &sys,
+        Some(repo),
+        Some("Air".into()),
+        Some(PathBuf::from("/state.json")),
+    )
+    .unwrap();
+    let mut state = heimr::state::State::load(&sys, &ctx.state_path).unwrap();
+    let code = heimr::repo::sync(&ctx, &mut state, heimr::merge::Prefer::Neither);
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(code.unwrap(), 0);
+    let read = sys.fake.calls().iter().filter(|c| *c == export).count();
+    assert_eq!(read, 1, "{:?}", sys.fake.calls());
 }
 
 #[test]
@@ -396,9 +454,16 @@ fn commit_stages_the_casks_folder() {
         b"cask \"nova@12\" do\nend\n",
     );
     sys.set_output("git -C /repo rev-parse --is-inside-work-tree", 0, "true\n");
+    sys.set_output(
+        "git -C /repo -c rebase.autoStash=false -c core.quotePath=false write-tree",
+        0,
+        "4b825dc\n",
+    );
+    sys.set_output("git -C /repo ls-files -- heimr.toml", 0, "");
+    sys.set_output_prefix("git -C /repo diff --cached --raw", 0, "");
     sys.set_output("git -C /repo diff --cached --name-only", 0, "");
     sys.set_output(
-        "git -C /repo add -- heimr.toml Casks :(exclude,glob)**/.DS_Store",
+        "git -C /repo add -- heimr.toml :(literal)Casks :(exclude,glob)**/.DS_Store",
         0,
         "",
     );
@@ -409,7 +474,7 @@ fn commit_stages_the_casks_folder() {
         .into_iter()
         .find(|c| c.starts_with("git -C /repo add --"))
         .expect("git add");
-    assert!(add.contains(" Casks"), "{add}");
+    assert!(add.contains(" :(literal)Casks"), "{add}");
 }
 
 #[test]
@@ -434,8 +499,12 @@ fn commit_message_from_toml_diff() {
             "files/home/.zshrc".to_string(),
             "docs/catalog.md".to_string(),
         ],
+        "docs/catalog.md",
     );
     assert_eq!(msg, "heimr: a, p.x, p.y, files/home/.zshrc");
+    let staged = ["docs/home/.zshrc", "other.md"].map(String::from);
+    let msg = commit_message(&sys, Path::new("/repo"), &staged, "other.md");
+    assert_eq!(msg, "heimr: docs/home/.zshrc");
     let mut doc: toml_edit::DocumentMut = "[machine.A]\n".parse().unwrap();
     assert!(ensure_machine(&mut doc, "B"));
     assert!(doc.to_string().contains("[machine.B]"));
@@ -458,6 +527,11 @@ fn commit_takes_the_wallpaper_file_and_leaves_notes_and_finder_files() {
     sys.add_file(Path::new("/repo/docs/catalog.md"), b"old\n");
     sys.add_file(Path::new("/repo/files/home/.zshrc"), b"x\n");
     sys.set_output("git -C /repo rev-parse --is-inside-work-tree", 0, "true\n");
+    sys.set_output(
+        "git -C /repo -c rebase.autoStash=false -c core.quotePath=false write-tree",
+        0,
+        "4b825dc\n",
+    );
     sys.set_output("git -C /repo diff --cached --name-only", 0, "");
     let (ctx, _) = load(&sys);
     let _ = heimr::repo::commit(&ctx, None, false, heimr::merge::Prefer::Neither);
@@ -467,10 +541,117 @@ fn commit_takes_the_wallpaper_file_and_leaves_notes_and_finder_files() {
         .find(|c| c.starts_with("git -C /repo add --"))
         .expect("git add");
     let words: Vec<&str> = add.split(' ').collect();
-    assert!(words.contains(&"wallpapers/hill.heic"), "{add}");
-    assert!(words.contains(&"docs/catalog.md"), "{add}");
-    assert!(!words.contains(&"docs"), "{add}");
+    assert!(words.contains(&":(literal)wallpapers/hill.heic"), "{add}");
+    assert!(words.contains(&":(literal)docs/catalog.md"), "{add}");
+    assert!(!words.contains(&":(literal)docs"), "{add}");
     assert!(add.ends_with(":(exclude,glob)**/.DS_Store"), "{add}");
+}
+
+#[test]
+fn what_an_interrupted_write_left_is_no_uncommitted_change() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    sys.set_output(
+        "git -C /repo -c core.quotePath=false status --porcelain -z --no-renames --ignore-submodules=dirty --untracked-files=all -- :(literal)heimr.toml :(exclude,glob)**/.DS_Store",
+        0,
+        "?? files/home/..f1.heimr-67986-0\0?? .heimr.toml.tmp.heimr-67986-0\0?? files/home/.a b.heimr-67986-0\0?? files/home/.heimr-notes\0 D files/home/..f2.heimr-67986-0\0",
+    );
+    let (ctx, _) = load(&sys);
+    assert_eq!(
+        heimr::repo::uncommitted(&ctx),
+        ["files/home/.heimr-notes", "files/home/..f2.heimr-67986-0"]
+    );
+}
+
+fn commit_managed(
+    tag: &str,
+    prepare: impl Fn(&Path, &Path, &FakeSystem),
+) -> (anyhow::Result<i32>, String) {
+    let base = std::env::temp_dir().join(format!("heimr-managed-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let repo = base.join("repo");
+    std::fs::create_dir_all(repo.join("files/home/.vscode")).unwrap();
+    let gitconfig = write_gitconfig(&base);
+    let config = "[machine.Air]\n\n[manage]\npackages = false\n";
+    std::fs::write(repo.join("heimr.toml"), config).unwrap();
+    git(&repo, &gitconfig, &["init", "--quiet"]);
+    let fake = FakeSystem::new("Air");
+    fake.add_file(&repo.join("heimr.toml"), config.as_bytes());
+    for (rel, data) in [
+        (".gitignore", "*.local\n.vscode/\n"),
+        (".zshrc.local", "x\n"),
+        (".vscode/settings.json", "{}\n"),
+    ] {
+        let path = repo.join("files/home").join(rel);
+        std::fs::write(&path, data).unwrap();
+        fake.add_file(&path, data.as_bytes());
+    }
+    prepare(&repo, &gitconfig, &fake);
+    let sys = GitThrough {
+        fake,
+        gitconfig: gitconfig.clone(),
+    };
+    let ctx = Ctx::load(
+        &sys,
+        Some(repo.clone()),
+        Some("Air".into()),
+        Some(PathBuf::from("/state.json")),
+    )
+    .unwrap();
+    let code = heimr::repo::commit(&ctx, None, false, heimr::merge::Prefer::Neither);
+    let held = git_out(&repo, &gitconfig, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    let _ = std::fs::remove_dir_all(&base);
+    (code, held)
+}
+
+#[test]
+fn commit_takes_managed_files_that_git_would_ignore() {
+    let (code, held) = commit_managed("ignored", |repo, _, _| {
+        std::fs::write(repo.join("files/home/.DS_Store"), b"finder").unwrap();
+        std::fs::write(repo.join("notes.local"), b"mine").unwrap();
+    });
+    assert_eq!(code.unwrap(), 0);
+    let held: Vec<&str> = held.lines().collect();
+    assert_eq!(
+        held,
+        [
+            "files/home/.gitignore",
+            "files/home/.vscode/settings.json",
+            "files/home/.zshrc.local",
+            "heimr.toml"
+        ]
+    );
+}
+
+#[test]
+fn commit_refuses_a_managed_file_a_root_gitignore_hides() {
+    let (code, held) = commit_managed("rootignore", |repo, _, fake| {
+        std::fs::write(repo.join(".gitignore"), "*.secret\n").unwrap();
+        let p = repo.join("files/home/.token.secret");
+        std::fs::write(&p, "TOKEN\n").unwrap();
+        fake.add_file(&p, b"TOKEN\n");
+    });
+    let err = code.expect_err("a root-ignored managed file is not force-committed");
+    assert!(err.to_string().contains(".token.secret"), "{err}");
+    let rule = "the rule *.secret in .gitignore";
+    assert!(err.to_string().contains(rule), "{err}");
+    assert!(!err.to_string().contains("a .git of its own"), "{err}");
+    assert!(!held.contains(".token.secret"), "{held}");
+}
+
+#[test]
+fn commit_names_managed_files_that_git_leaves_out() {
+    let (code, held) = commit_managed("nested", |repo, gitconfig, fake| {
+        let inner = repo.join("files/home/.plugin");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("init.lua"), b"x\n").unwrap();
+        fake.add_file(&inner.join("init.lua"), b"x\n");
+        git(&inner, gitconfig, &["init", "--quiet"]);
+        git(&inner, gitconfig, &["add", "-A"]);
+        git(&inner, gitconfig, &["commit", "--quiet", "-m", "start"]);
+    });
+    let err = code.expect_err("the folder is missing from the commit");
+    assert!(err.to_string().contains("files/home/.plugin"), "{err}");
+    assert_eq!(held, "");
 }
 
 #[test]

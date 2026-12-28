@@ -5,11 +5,12 @@ use heimr::areas::packages::PackageKind;
 use heimr::bootstrap::BootstrapOptions;
 use heimr::commands::UpgradeOptions;
 use heimr::commands::{self, Row};
-use heimr::commands::{ApplyOptions, CaptureOptions};
+use heimr::commands::{ApplyOptions, CaptureOptions, PlanOptions};
 use heimr::fake::FakeSystem;
 use heimr::model::Status;
 use heimr::prune::PruneOptions;
 use heimr::search::AddOptions;
+use heimr::system::System;
 use heimr::tomlutil::Layer;
 use std::path::Path;
 
@@ -569,6 +570,23 @@ fn app_store_password_scenario() {
 }
 
 #[test]
+fn quiet_app_store_scenario() {
+    if child() {
+        crate::support::quiet();
+        app_store_password_scenario();
+    }
+}
+
+#[test]
+fn a_quiet_prune_of_everything_says_that_an_app_was_left_out() {
+    let out = printed!("quiet_app_store_scenario");
+    assert!(
+        out.contains("Nothing removed; 1 App Store app was left out."),
+        "{out}"
+    );
+}
+
+#[test]
 fn prune_says_how_to_enter_the_password_for_app_store_apps() {
     let out = printed!("app_store_password_scenario");
     assert!(
@@ -855,7 +873,10 @@ fn failed_cargo_install_scenario() {
 #[test]
 fn a_failed_cargo_install_is_not_reported_as_upgraded() {
     let out = printed!("failed_cargo_install_scenario");
-    assert!(out.contains("not checked: trunk"), "{out}");
+    assert!(
+        out.contains("still behind: trunk (0.21.14 installed, 0.21.20 available)"),
+        "{out}"
+    );
     assert!(!out.lines().any(|l| l.starts_with("trunk")), "{out}");
     assert!(!out.contains("although every package is current"), "{out}");
     assert!(!out.contains("Upgraded 1 package."), "{out}");
@@ -984,6 +1005,62 @@ fn prune_does_not_trust_again_what_it_just_removed() {
 }
 
 #[test]
+fn a_removed_package_stays_untrusted_while_its_tap_stays() {
+    let sys = trust_mac(
+        r#"{"taps":[],"formulae":["me/mac/jq","me/mac/tool"],"casks":[],"commands":[]}"#,
+        Some(r#"[{"name":"me/mac","remote":"/mac"}]"#),
+    );
+    for name in ["jq", "tool"] {
+        sys.set_output(&format!("brew trust --formula me/mac/{name}"), 0, "");
+    }
+    let (ctx, _) = load(&sys);
+    let _ = commands::prune(&ctx, PruneOptions::default().yes(true)).unwrap();
+    let trusted = |name: &str| sys.called(&format!("brew trust --formula me/mac/{name}"));
+    assert!(trusted("tool"), "{:?}", sys.calls());
+    assert!(!trusted("jq"), "{:?}", sys.calls());
+}
+
+fn interrupted_mac(kept: &str) -> FakeSystem {
+    let sys = setup(ONLY_PACKAGES);
+    sys.add_file(Path::new("/state.trust"), kept.as_bytes());
+    sys.set_output("brew trust --json=v1", 0, "{}");
+    sys.set_output(
+        "brew tap-info --json --installed",
+        0,
+        r#"[{"name":"foo/bar","remote":""}]"#,
+    );
+    for name in ["baz", "qux"] {
+        sys.set_output(&format!("brew trust --cask foo/bar/{name}"), 0, "");
+    }
+    sys
+}
+
+#[test]
+fn trust_kept_before_a_prune_comes_back_without_what_is_gone() {
+    let casks = r#"[["--cask","foo/bar/baz"],["--cask","foo/bar/qux"]]"#;
+    let removing = format!(r#"{{"trusted":{casks},"removing":["baz"]}}"#);
+    for (kept, list, gone, file) in [
+        (casks, None, false, false),
+        (removing.as_str(), Some("baz\nother\n"), false, false),
+        (removing.as_str(), Some("other\n"), true, false),
+        (removing.as_str(), None, true, true),
+    ] {
+        let sys = interrupted_mac(kept);
+        if let Some(list) = list {
+            sys.set_output("brew list --cask", 0, list);
+        }
+        let (ctx, _) = load(&sys);
+        commands::recover_trust(&ctx);
+        let baz = sys.called("brew trust --cask foo/bar/baz");
+        assert_eq!(baz, !gone, "{kept} {list:?}");
+        let qux = sys.called("brew trust --cask foo/bar/qux");
+        assert_eq!(qux, !file, "{kept} {list:?}");
+        let left = sys.file_text(Path::new("/state.trust")).is_some();
+        assert_eq!(left, file, "{kept} {list:?}");
+    }
+}
+
+#[test]
 fn except_curl_scenario() {
     if !child() {
         return;
@@ -1000,9 +1077,14 @@ fn except_curl_scenario() {
     ],"casks":[]}"#,
     );
     sys.set_output(
-        "brew deps --installed --for-each curl",
+        "brew deps --for-each curl",
         0,
         "curl: brotli libnghttp2 openssl@3\n",
+    );
+    sys.set_output(
+        "brew deps --installed --for-each curl",
+        0,
+        "curl: brotli libnghttp2\n",
     );
     let (ctx, mut state) = load(&sys);
     let _ = commands::upgrade_named(
@@ -1094,6 +1176,35 @@ fn status_outdated_names_what_it_could_not_check() {
     assert!(!out.contains("Every package is up to date"), "{out}");
     assert!(out.contains("not checked: Keynote"), "{out}");
     assert!(out.contains("exit 1"), "{out}");
+}
+
+#[test]
+fn heimr_no_answer_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nformulae = []\n"));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        br#"{"installs":{"heimr 0.2.0 (git+ssh://git.example.com/me/heimr.git#aaaaaaa)":{}}}"#,
+    );
+    let (ctx, mut state) = load(&sys);
+    for json in [false, true] {
+        let code = commands::outdated(&ctx, &mut state, None, None, json).unwrap();
+        println!("exit {code}");
+    }
+    let survey = commands::version_survey(&ctx, &mut state).unwrap();
+    println!("survey {:?} {:?}", survey.unchecked, survey.behind);
+}
+
+#[test]
+fn a_heimr_whose_repository_does_not_answer_is_named() {
+    let out = printed!("heimr_no_answer_scenario");
+    assert!(out.contains("not checked: heimr."), "{out}");
+    assert!(out.contains("could not be checked: heimr\n"), "{out}");
+    assert!(out.contains("survey [\"heimr\"] []"), "{out}");
+    assert_eq!(out.matches("exit 1").count(), 2, "{out}");
 }
 
 #[test]
@@ -1219,6 +1330,72 @@ fn a_cask_held_by_its_repo_pin_is_not_sent_to_brew_unpin() {
     );
 }
 
+const TREE_GOES: &str = "Would uninstall formulae:\ntree\n";
+
+const UNTRUSTS: &str = "Would untrust taps:\nother/tools\nWould untrust formulae:\nheimr/tap/heimr\nWould untrust casks:\nother/tools/fine\nWould mend links:\nsome\nWould reset nothing\nsome\n";
+
+const CLEANS: &str =
+    "Would `brew cleanup`:\nWould remove: /opt/homebrew/Cellar/gh/2.0 (10 files, 1MB)\n";
+
+const RUN_IT: &str = "Run `brew bundle cleanup --force` to make these changes.\n";
+
+#[test]
+fn prune_reads_no_names_below_a_heading_it_does_not_know() {
+    for (before, after) in [("", ""), ("", CLEANS), (CLEANS, "")] {
+        let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nformulae = [\"gh\"]\n"));
+        sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+        let first = format!("{before}{TREE_GOES}{UNTRUSTS}{after}{RUN_IT}");
+        sys.set_output(CLEANUP, 1, first);
+        let force = format!("{CLEANUP} --force");
+        sys.set_output(&force, 0, "");
+        let then = format!("{UNTRUSTS}{RUN_IT}");
+        sys.set_output_after(&force, CLEANUP, 0, then);
+        let trust = "brew trust --json=v1";
+        let trusted = r#"{"formulae":["heimr/tap/heimr"],"casks":["other/tools/fine"]}"#;
+        sys.set_output(trust, 0, trusted);
+        sys.set_output_after(&force, trust, 0, "{}");
+        sys.set_output("brew trust --formula heimr/tap/heimr", 0, "");
+        sys.set_output("brew trust --cask other/tools/fine", 0, "");
+        let (ctx, _) = load(&sys);
+        let kept = ctx.state_path.with_extension("trust");
+        let code = commands::prune(&ctx, PruneOptions::default().yes(true)).unwrap();
+        assert_eq!(code, 0);
+        let removing = &sys.removed_texts(&kept)[0];
+        assert!(removing.contains(r#""removing":["tree"]"#), "{removing}");
+        assert!(sys.called("brew trust --cask other/tools/fine"));
+        assert!(sys.called("brew trust --formula heimr/tap/heimr"));
+    }
+}
+
+#[test]
+fn untrusted_cleanup_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nformulae = [\"gh\"]\n"));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output_full(
+        CLEANUP,
+        1,
+        "",
+        "Error: Refusing to load formula me/tap/foo from untrusted tap me/tap.\nRun `brew trust --formula me/tap/foo` or `brew trust me/tap` to trust it.\n",
+    );
+    let (ctx, _) = load(&sys);
+    println!(
+        "{:#}",
+        commands::prune(&ctx, PruneOptions::default()).unwrap_err()
+    );
+}
+
+#[test]
+fn a_cleanup_that_fails_for_missing_trust_names_the_command() {
+    let out = printed!("untrusted_cleanup_scenario");
+    assert!(
+        out.contains("from untrusted tap me/tap. Run `brew trust --formula me/tap/foo`"),
+        "{out}"
+    );
+}
+
 fn trust_mac(trusted: &str, tap_info: Option<&str>) -> FakeSystem {
     let sys = setup(&format!("{ONLY_PACKAGES}[packages]\nformulae = [\"gh\"]\n"));
     sys.set_output(INFO_CALL, 0, EMPTY_INFO);
@@ -1243,6 +1420,60 @@ fn trust_mac(trusted: &str, tap_info: Option<&str>) -> FakeSystem {
         None => sys.set_output("brew tap-info --json --installed", 1, ""),
     }
     sys
+}
+
+fn trust_taps() -> FakeSystem {
+    trust_mac(
+        r#"{"taps":["hashicorp/tap"],"formulae":["me/mac/tool"],"casks":[],"commands":[]}"#,
+        Some(
+            r#"[{"name":"hashicorp/tap","remote":"https://github.com/hashicorp/homebrew-tap"},{"name":"me/mac","remote":"/mac"}]"#,
+        ),
+    )
+}
+
+fn interrupted_prune(sys: &FakeSystem) {
+    let (ctx, _) = load(sys);
+    let force = format!("{CLEANUP} --force");
+    let trust = "brew trust --json=v1";
+    sys.set_output_after(&force, trust, 1, "");
+    let _ = commands::prune(&ctx, PruneOptions::default().yes(true)).unwrap();
+    assert!(!sys.called("brew trust --tap hashicorp/tap"));
+}
+
+#[test]
+fn the_trust_list_waits_on_disk_until_it_is_back() {
+    let sys = trust_taps();
+    interrupted_prune(&sys);
+    let (ctx, _) = load(&sys);
+    let kept = ctx.state_path.with_extension("trust");
+    assert!(sys.exists(&kept), "{:?}", sys.calls());
+    commands::recover_trust(&ctx);
+    assert!(sys.exists(&kept), "Homebrew has not answered yet");
+    sys.set_output(
+        "brew trust --json=v1",
+        0,
+        r#"{"taps":[],"formulae":[],"casks":[],"commands":[]}"#,
+    );
+    sys.set_output("brew trust --tap hashicorp/tap", 0, "");
+    sys.set_output("brew trust --formula me/mac/tool", 0, "");
+    commands::recover_trust(&ctx);
+    assert!(sys.called("brew trust --tap hashicorp/tap"));
+    assert!(sys.called("brew trust --formula me/mac/tool"));
+    assert!(!sys.exists(&kept));
+    let calls = sys.calls().len();
+    commands::recover_trust(&ctx);
+    assert_eq!(sys.calls().len(), calls);
+}
+
+#[test]
+fn a_finished_prune_leaves_no_trust_list_behind() {
+    let sys = trust_taps();
+    sys.set_output("brew trust --tap hashicorp/tap", 0, "");
+    sys.set_output("brew trust --formula me/mac/tool", 0, "");
+    let (ctx, _) = load(&sys);
+    let _ = commands::prune(&ctx, PruneOptions::default().yes(true)).unwrap();
+    assert!(sys.called("brew trust --tap hashicorp/tap"));
+    assert!(!sys.exists(&ctx.state_path.with_extension("trust")));
 }
 
 #[test]
@@ -1287,6 +1518,43 @@ fn prune_restores_all_trust_when_it_cannot_list_the_taps() {
     );
 }
 
+const BY_ADDRESS: &str = r#"{"taps":[],"formulae":["git@git.example:me/homebrew-mac.git/tool"],"casks":["https://git.example/third/x/fine","https://git.example/third/y/fine"],"commands":[]}"#;
+
+const ADDRESS_TAPS: &str = r#"[{"name":"me/mac","remote":"git@git.example:me/homebrew-mac.git"},{"name":"third/x","remote":"https://git.example/Third/x"},{"name":"third/y","remote":"git@git.example:third/y"}]"#;
+
+#[test]
+fn prune_trusts_a_package_again_that_homebrew_kept_under_the_address_of_its_tap() {
+    let sys = trust_mac(BY_ADDRESS, Some(ADDRESS_TAPS));
+    let (ctx, _) = load(&sys);
+    let _ = commands::prune(&ctx, PruneOptions::default().yes(true)).unwrap();
+    let calls = sys.calls();
+    assert!(sys.called("brew trust --formula me/mac/tool"), "{calls:?}");
+    assert!(sys.called("brew trust --cask third/x/fine"), "{calls:?}");
+    assert!(!sys.called("brew trust --cask third/y"), "{calls:?}");
+}
+
+#[test]
+fn a_package_under_the_address_of_its_tap_stays_untrusted_once_it_is_gone() {
+    for (removing, list, back) in [
+        ("third/x/fine", "other\n", false),
+        ("fine", "other\n", false),
+        ("third/x/fine", "fine\n", true),
+        ("other", "fine\n", true),
+    ] {
+        let kept = format!(
+            r#"{{"trusted":[["--cask","https://git.example/third/x/fine"]],"removing":["{removing}"]}}"#
+        );
+        let sys = interrupted_mac(&kept);
+        sys.set_output("brew tap-info --json --installed", 0, ADDRESS_TAPS);
+        sys.set_output("brew list --cask", 0, list);
+        sys.set_output("brew trust --cask third/x/fine", 0, "");
+        let (ctx, _) = load(&sys);
+        commands::recover_trust(&ctx);
+        let ran = sys.called("brew trust --cask third/x/fine");
+        assert_eq!(ran, back, "{removing} {list}");
+    }
+}
+
 #[test]
 fn trust_unnamed_without_tap_list_scenario() {
     if !child() {
@@ -1305,6 +1573,10 @@ fn prune_without_a_tap_list_explains_a_trust_it_cannot_restore() {
     let out = printed!("trust_unnamed_without_tap_list_scenario");
     assert!(
         out.contains("brew trust does not take names that contain a tap URL or path"),
+        "{out}"
+    );
+    assert!(
+        out.contains("brew trust --formula <user>/<tap>/tool trusts it again"),
         "{out}"
     );
     assert!(!out.contains("what prune removed"), "{out}");
@@ -1390,6 +1662,8 @@ fn capture_keeps_synced_entries_of_a_tool_that_does_not_answer() {
     );
 }
 
+const INSTALLER: &str = "script=\"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\" || exit; NONINTERACTIVE=1 /bin/bash -c \"$script\"";
+
 #[test]
 fn bootstrap_asks_for_the_password_before_the_noninteractive_installer() {
     let sys = FakeSystem::new("TestMac");
@@ -1399,7 +1673,7 @@ fn bootstrap_asks_for_the_password_before_the_noninteractive_installer() {
         "/Library/Developer/CommandLineTools\n",
     );
     sys.set_output("uname -m", 0, "arm64\n");
-    let script = "NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"";
+    let script = INSTALLER;
     sys.set_output(&format!("/bin/bash -c {script}"), 0, "");
     sys.set_file_after(
         &format!("/bin/bash -c {script}"),
@@ -1412,7 +1686,7 @@ fn bootstrap_asks_for_the_password_before_the_noninteractive_installer() {
     let calls = sys.calls();
     let installer = calls
         .iter()
-        .position(|c| c.starts_with("/bin/bash -c NONINTERACTIVE=1"))
+        .position(|c| c.contains("NONINTERACTIVE=1"))
         .expect("installer ran");
     let sudo_before = calls[..installer]
         .iter()
@@ -1428,7 +1702,7 @@ fn bootstrap_over_ssh(tools_after: bool) -> (FakeSystem, anyhow::Result<i32>) {
     sys.set_variable("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22");
     sys.set_output("xcode-select -p", 2, "");
     sys.set_output("uname -m", 0, "arm64\n");
-    let script = "NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"";
+    let script = INSTALLER;
     let installer = format!("/bin/bash -c {script}");
     sys.set_output(&installer, 0, "");
     sys.set_file_after(
@@ -1455,15 +1729,32 @@ fn bootstrap_over_ssh_leaves_the_command_line_tools_to_the_homebrew_installer() 
     let (sys, result) = bootstrap_over_ssh(true);
     assert_eq!(result.unwrap(), 0);
     assert!(!sys.called("xcode-select --install"), "{:?}", sys.calls());
-    assert!(sys
-        .calls()
-        .iter()
-        .any(|c| c.starts_with("/bin/bash -c NONINTERACTIVE=1")));
+    assert!(sys.calls().iter().any(|c| c.contains("NONINTERACTIVE=1")));
 
     let (sys, result) = bootstrap_over_ssh(false);
     let err = result.unwrap_err();
     assert!(format!("{err:#}").contains("still missing"), "{err:#}");
     assert!(!sys.called("xcode-select --install"));
+}
+
+#[test]
+fn bootstrap_over_ssh_runs_the_installer_for_the_tools_although_homebrew_is_there() {
+    let sys = FakeSystem::new("TestMac");
+    sys.set_variable("SSH_CONNECTION", "100.64.0.1 50000 100.64.0.2 22");
+    sys.set_output("xcode-select -p", 2, "");
+    sys.add_file(Path::new("/opt/homebrew/bin/brew"), b"#!/bin/bash\n");
+    let installer = format!("/bin/bash -c {INSTALLER}");
+    sys.set_output(&installer, 0, "");
+    sys.set_output_after(
+        &installer,
+        "xcode-select -p",
+        0,
+        "/Library/Developer/CommandLineTools\n",
+    );
+    sys.set_output("/usr/bin/sudo -v", 0, "");
+    let options = BootstrapOptions::default().interactive(true).yes(true);
+    assert_eq!(heimr::bootstrap::run(&sys, None, options).unwrap(), 0);
+    assert!(sys.called(&installer), "{:?}", sys.calls());
 }
 
 #[test]
@@ -1760,6 +2051,15 @@ fn bootstrap_over_ssh_on_an_intel_mac_does_not_wait_for_homebrew_to_bring_the_to
     let err = heimr::bootstrap::run(&sys, None, options).unwrap_err();
     assert!(err.to_string().contains("would wait unseen"), "{err}");
     assert!(!sys.called("xcode-select --install"), "{:?}", sys.calls());
+
+    sys.add_file(Path::new("/usr/local/bin/brew"), b"#!/bin/bash\n");
+    let err = heimr::bootstrap::run(&sys, None, options).unwrap_err();
+    assert!(err.to_string().contains("would wait unseen"), "{err}");
+    assert!(
+        !sys.calls().iter().any(|c| c.starts_with("/bin/bash")),
+        "{:?}",
+        sys.calls()
+    );
 }
 
 #[test]
@@ -1840,6 +2140,69 @@ fn a_tap_that_a_selected_formula_needs_still_comes_along() {
         .expect("brewfile");
     assert!(brewfile.contains("tap \"hashicorp/tap\""), "{brewfile}");
     assert!(!brewfile.contains("tap \"other/tap\""), "{brewfile}");
+}
+
+fn own_cask_mac() -> FakeSystem {
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[packages]\ntaps = [\"me/mac\", \"other/tap\"]\ncasks = [\"me/mac/nova\"]\n"
+    ));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output("brew tap", 0, "");
+    sys.add_file(
+        Path::new("/state.json"),
+        br#"{"entries":{"packages/cask/me/mac/nova":{"value":"<absent>","at":1}}}"#,
+    );
+    sys
+}
+
+#[test]
+fn own_cask_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = own_cask_mac();
+    let (ctx, mut state) = load(&sys);
+    commands::plan(&ctx, &mut state, None, None, PlanOptions::default()).unwrap();
+}
+
+#[test]
+fn a_tap_that_comes_along_is_not_called_left_out() {
+    let out = printed!("own_cask_scenario");
+    assert!(out.contains("1 change to apply"), "{out}");
+    assert!(
+        out.contains("1 more entry differs and is left out"),
+        "{out}"
+    );
+    assert!(out.contains("packages: tap other/tap\n"), "{out}");
+    assert!(!out.contains("tap me/mac,"), "{out}");
+}
+
+#[test]
+fn rolled_back_install_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[packages]\ncasks = [\"blender\", \"iina\"]\n"
+    ));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output("brew tap", 0, "");
+    sys.set_output(
+        BUNDLE,
+        1,
+        "Installing blender\n==> Installing Cask blender\n==> Purging files for version 5.3.1 of Cask blender\nError: blender: It seems there is already an App at '/Applications/Blender.app'.\nInstalling blender has failed!\nInstalling iina\n==> Installing Cask iina\niina was successfully installed!\n",
+    );
+    let (ctx, mut state) = load(&sys);
+    let options = ApplyOptions::default().all(true).yes(true);
+    let _ = commands::apply(&ctx, &mut state, Some("packages"), None, options);
+}
+
+#[test]
+fn a_cask_homebrew_rolls_back_while_installing_gets_no_tick() {
+    let out = printed!("rolled_back_install_scenario");
+    assert!(out.contains("[x] blender: failed"), "{out}");
+    assert!(!out.lines().any(|l| l.trim() == "blender"), "{out}");
+    assert!(out.lines().any(|l| l.trim() == "iina"), "{out}");
 }
 
 #[test]
@@ -2138,7 +2501,7 @@ fn brew(sys: &FakeSystem, formulae: &[&str]) {
 }
 
 #[test]
-fn a_package_move_below_an_exclusion_is_refused() {
+fn a_package_moved_below_an_exclusion_stays_on_this_mac() {
     let config = "[machine.Air]\nprofiles = [\"work\"]\n\n[machine.Mini]\nprofiles = [\"dev\", \"work\"]\n\n[profile.dev]\n\n[profile.work.packages]\nformulae = [\"-jq\"]\n\n[machine.Mini.packages]\nformulae = [\"jq\"]\n";
     let sys = setup_as("Mini", config);
     brew(&sys, &["jq"]);
@@ -2155,20 +2518,20 @@ fn a_package_move_below_an_exclusion_is_refused() {
         )
         .unwrap();
     let notes = done.notes.join("\n");
-    let err = commands::capture_to(
-        &ctx,
-        &mut state,
-        Some("packages"),
-        None,
-        CaptureOptions::default()
-            .to(Some("profile:dev"))
-            .move_in_sync(true)
-            .yes(true),
-    )
-    .expect_err("the move would take jq off this Mac");
     assert!(
-        err.to_string().contains("this Mac would get nothing"),
-        "{err:#}\nnotes: {notes}"
+        notes.contains("profile:work also excludes it for other Macs and stays, and machine:Mini goes on listing it"),
+        "{notes}"
+    );
+    let options = CaptureOptions::default()
+        .to(Some("profile:dev"))
+        .move_in_sync(true)
+        .yes(true);
+    let code = commands::capture_to(&ctx, &mut state, Some("packages"), None, options);
+    assert_eq!(code.unwrap(), 0);
+    assert!(
+        text(&sys).contains("[machine.Mini.packages]\nformulae = [\"jq\"]"),
+        "{}",
+        text(&sys)
     );
     let (ctx, state) = load_as(&sys, "Mini");
     let rows = commands::collect(&ctx, &state, Some("packages"), Some("jq")).unwrap();
@@ -2361,6 +2724,52 @@ fn add_other_kinds() {
         state.get("packages/vscode/ms-python.python"),
         Some("<absent>")
     );
+}
+
+#[test]
+fn add_remembers_that_a_package_is_installed_already() {
+    let sys = setup_as("TestMac", "[machine.TestMac]\n");
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[{"name":"jq","full_name":"jq","tap":"homebrew/core","aliases":["jayq"],"versions":{"stable":"1.7"},"installed":[{"version":"1.7","installed_on_request":true}]}],"casks":[{"token":"stats","full_token":"stats","tap":"homebrew/cask","version":"2.0","installed":"2.0"}]}"#,
+    );
+    sys.set_output("brew tap", 0, "you/tools\n");
+    sys.set_output("code --list-extensions", 0, "MS-Python.python\n");
+    sys.set_output("mas list", 0, "361285480 Keynote (14.0)\n");
+    sys.set_output(
+        "npm ls -g --json --depth=0",
+        0,
+        r#"{"name":"lib","dependencies":{"typescript":{"version":"5.0.0"}}}"#,
+    );
+    sys.set_output("uv tool list", 0, "ruff v0.5.0\n- ruff\n");
+    sys.add_file(
+        &heimr::system::System::cargo_home(&sys).join(".crates2.json"),
+        br#"{"installs":{"cargo-edit 0.12.0 (registry+https://github.com/rust-lang/crates.io-index)":{"bins":["cargo-add"]}}}"#,
+    );
+    for (name, kind, expected) in [
+        ("jq", "formula", "present"),
+        ("jayq", "formula", "present"),
+        ("wget", "formula", "<absent>"),
+        ("stats", "cask", "present"),
+        ("you/tools", "tap", "present"),
+        ("me/other", "tap", "<absent>"),
+        ("ms-python.python", "vscode", "present"),
+        ("typescript", "npm", "present"),
+        ("eslint", "npm", "<absent>"),
+        ("Ruff", "uv", "present"),
+        ("cargo_edit", "cargo", "present"),
+    ] {
+        let (ctx, mut state) = load(&sys);
+        let options = AddOptions::default().kind(Some(kind));
+        heimr::search::add(&ctx, &mut state, name, options, "shared").unwrap();
+        let key = format!("packages/{kind}/{name}");
+        assert_eq!(state.get(&key), Some(expected), "{key}");
+    }
+    let (ctx, mut state) = load(&sys);
+    let keynote = AddOptions::default().mas_id(Some(361285480));
+    heimr::search::add(&ctx, &mut state, "Keynote", keynote, "shared").unwrap();
+    assert_eq!(state.get("packages/mas/361285480"), Some("present"));
 }
 
 #[test]
@@ -2592,6 +3001,49 @@ fn a_prune_that_only_clears_old_versions_says_so() {
     assert!(out.contains("exit 0"), "{out}");
 }
 
+#[test]
+fn cache_only_preview_scenario() {
+    if !child() {
+        return;
+    }
+    for ignore in ["", "vscode = []\n"] {
+        let sys = setup(&format!(
+            "{ONLY_PACKAGES}[packages]\nformulae = [\"gh\"]\n{ignore}"
+        ));
+        sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+        if !ignore.is_empty() {
+            sys.set_output("code --list-extensions", 0, "ms.python\n");
+        }
+        sys.set_output(
+            CLEANUP,
+            1,
+            "Would `brew cleanup`:\nWould remove: /opt/homebrew/Cellar/gh/2.0 (10 files, 1MB)\nRun `brew bundle cleanup --force` to make these changes.\n",
+        );
+        let (ctx, _) = load(&sys);
+        println!("== next");
+        let code = commands::prune(&ctx, PruneOptions::default()).unwrap();
+        heimr::ui::flush_hints();
+        println!("exit {code}");
+    }
+}
+
+#[test]
+fn a_preview_with_only_old_versions_does_not_speak_of_a_list() {
+    let out = printed!("cache_only_preview_scenario");
+    let parts: Vec<&str> = out.split("== next").skip(1).collect();
+    for part in &parts {
+        assert!(
+            part.contains("only brew cleanup runs, which deletes old versions"),
+            "{part}"
+        );
+        assert!(!part.contains("listed above"), "{part}");
+        assert!(!part.contains("also runs"), "{part}");
+        assert!(part.contains("exit 2"), "{part}");
+    }
+    assert!(parts[0].contains("every package is in the repo"), "{out}");
+    assert!(!parts[1].contains("every package is in the repo"), "{out}");
+}
+
 const JQ_AND_OWN: &str = r#"{"formulae":[
   {"name":"jq","full_name":"jq","installed":[{"version":"1.8.1","installed_on_request":true}],"versions":{"stable":"1.8.1"},"revision":0,"outdated":false,"pinned":false},
   {"name":"heimr","full_name":"me/tap/heimr","installed":[{"version":"0.2.9","installed_on_request":true}],"versions":{"stable":"0.2.9"},"revision":0,"outdated":false,"pinned":false},
@@ -2783,6 +3235,152 @@ fn appdir_belongs_to_a_cask() {
     assert!(err.to_string().contains("wget is a formula"), "{err}");
 }
 
+fn place_element(sys: &FakeSystem, dir: &str, to: &str) {
+    let (ctx, mut state) = load(sys);
+    let options = heimr::search::AddOptions::default()
+        .kind(Some("cask"))
+        .appdir(Some(dir));
+    heimr::search::add(&ctx, &mut state, "element", options, to).unwrap();
+    heimr::ui::flush_hints();
+}
+
+fn add_element(config: &str, dir: &str, to: &str) -> (String, Option<String>) {
+    let sys = setup(config);
+    place_element(&sys, dir, to);
+    let now = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
+    let folder = heimr::config::Config::parse(&now)
+        .unwrap()
+        .desired_for("TestMac")
+        .unwrap()
+        .casks
+        .into_iter()
+        .find(|c| c.name == "element")
+        .and_then(|c| c.appdir);
+    (now, folder)
+}
+
+#[test]
+fn adding_a_listed_cask_with_another_folder_writes_the_folder() {
+    let plain = "[packages]\ncasks = [\"element\"]\n\n[machine.TestMac]\n";
+    let (now, folder) = add_element(plain, "/Applications/Chat", "shared");
+    assert_eq!(folder.as_deref(), Some("/Applications/Chat"), "{now}");
+    assert_eq!(now.matches("element").count(), 1, "{now}");
+
+    let (now, folder) = add_element(plain, "/Applications/Chat", "here");
+    assert_eq!(folder.as_deref(), Some("/Applications/Chat"), "{now}");
+    assert!(
+        now.starts_with("[packages]\ncasks = [\"element\"]\n"),
+        "{now}"
+    );
+
+    let placed = "[packages]\ncasks = [{ name = \"element\", appdir = \"/Applications/A\" }]\n\n[machine.TestMac]\n";
+    for to in ["shared", "here"] {
+        let (now, folder) = add_element(placed, "/Applications/B", to);
+        assert_eq!(folder.as_deref(), Some("/Applications/B"), "{now}");
+        let (now, folder) = add_element(placed, "/Applications", to);
+        assert_eq!(folder.as_deref(), Some("/Applications"), "{now}");
+        let (now, _) = add_element(placed, "/Applications/A/", to);
+        assert_eq!(now, placed);
+    }
+    let (now, _) = add_element(plain, "/Applications", "here");
+    assert_eq!(now, plain);
+
+    let profiled = format!("{placed}profiles = [\"work\"]\n\n[profile.work]\n");
+    let (now, folder) = add_element(&profiled, "/Applications/B", "profile:work");
+    assert_eq!(folder.as_deref(), Some("/Applications/B"), "{now}");
+    assert!(now.contains("appdir = \"/Applications/A\""), "{now}");
+
+    let excluded = format!("{plain}\n[machine.TestMac.packages]\ncasks = [\"-element\"]\n");
+    let (now, folder) = add_element(&excluded, "/Applications/B", "here");
+    assert_eq!(folder.as_deref(), Some("/Applications/B"), "{now}");
+    assert!(!now.contains("-element"), "{now}");
+}
+
+#[test]
+fn add_folder_scenario() {
+    if !crate::support::child() {
+        return;
+    }
+    let config = "[packages]\ncasks = [\"element\"]\n\n[machine.TestMac]\n\n[machine.TestMac.packages]\ncasks = [{ name = \"element\", appdir = \"/Applications/A\" }]\n";
+    for to in ["here", "shared"] {
+        add_element(config, "/Applications/B", to);
+    }
+    let sys = setup(config);
+    let element = r#"{"formulae":[],"casks":[{"token":"element","full_token":"element","installed":"1","version":"1"}]}"#;
+    sys.set_output(INFO_CALL, 0, element);
+    place_element(&sys, "/Applications/C", "here");
+}
+
+#[test]
+fn a_new_folder_of_a_listed_cask_is_reported_with_the_layer_that_decides() {
+    let out = printed!("add_folder_scenario");
+    for said in [
+        "Homebrew app element now goes into /Applications/B for machine:TestMac",
+        "this Mac still gets it in /Applications/A, which another layer sets",
+        "Homebrew app element now goes into /Applications/B for shared",
+        "that copy stays where it is",
+        "heimr apply packages",
+    ] {
+        assert_eq!(out.matches(said).count(), 1, "{said}: {out}");
+    }
+    assert!(!out.contains("already in the repo"), "{out}");
+}
+
+#[test]
+fn an_add_without_the_type_it_needs_is_written_wrong() {
+    let both = |sys: &FakeSystem| {
+        let payload = serde_json::json!({
+            "metadata": {"generated_at": 1},
+            "formulae": {"twin": {"desc": "x"}, "real": {"desc": "x"}},
+            "formula_aliases": {"mixed": "real"},
+            "casks": {"twin": {"desc": "x", "version": "1"}, "mixed": {"desc": "x", "version": "1"}}
+        });
+        sys.add_file(
+            Path::new(
+                "/Users/test/Library/Caches/Homebrew/api/internal/packages.arm64_test.jws.json",
+            ),
+            serde_json::json!({"payload": payload.to_string(), "signatures": []})
+                .to_string()
+                .as_bytes(),
+        );
+    };
+    let fails = |sys: &FakeSystem, name: &str, kind: Option<&str>| {
+        let (ctx, mut state) = load(sys);
+        let options = heimr::search::AddOptions::default().kind(kind);
+        let err = heimr::search::add(&ctx, &mut state, name, options, "shared").unwrap_err();
+        (
+            err.downcast_ref::<heimr::ui::WrongUse>().is_some(),
+            err.to_string(),
+        )
+    };
+    let sys = setup("[machine.TestMac]\n");
+    both(&sys);
+    for (name, kind, said) in [
+        ("Twin", None, "Twin is both a formula and a cask"),
+        (
+            "mixed",
+            None,
+            "mixed is a cask and another name for the formula real",
+        ),
+        ("foo", Some("mas"), "--type must be formula"),
+        (
+            "someone/tap/foo",
+            None,
+            "pass --type formula or --type cask",
+        ),
+    ] {
+        let (wrong, text) = fails(&sys, name, kind);
+        assert!(wrong && text.contains(said), "{name}: {wrong} {text}");
+    }
+    let (wrong, text) = fails(&sys, "nothing", None);
+    assert!(
+        !wrong && text.contains("no formula or cask named"),
+        "{text}"
+    );
+    let (wrong, text) = fails(&setup("[machine.TestMac]\n"), "foo", None);
+    assert!(wrong && text.contains("no Homebrew index"), "{text}");
+}
+
 #[test]
 fn bundle_password_declined_scenario() {
     if !crate::support::child() {
@@ -2953,6 +3551,120 @@ fn the_prune_preview_names_what_homebrew_leaves_alone() {
     assert!(out.contains("uv tools  black"), "{out}");
 }
 
+#[test]
+fn prune_keeps_the_editor_that_holds_the_listed_extensions() {
+    let casks = |missing: &[&str], installed: &[&str], packages: &str| {
+        let sys = setup(&format!("{ONLY_PACKAGES}[packages]\n{packages}"));
+        for tool in missing {
+            sys.without_tool(tool);
+        }
+        let casks: Vec<String> = installed
+            .iter()
+            .map(|c| format!(r#"{{"token":"{c}","full_token":"{c}"}}"#))
+            .collect();
+        sys.set_output(
+            INFO_CALL,
+            0,
+            format!(r#"{{"formulae":[],"casks":[{}]}}"#, casks.join(",")),
+        );
+        for tool in ["code", "codium", "cursor", "code-insiders"] {
+            sys.set_output(&format!("{tool} --list-extensions"), 0, "");
+        }
+        sys.set_output(CLEANUP, 0, "");
+        let (ctx, _) = load(&sys);
+        commands::prune(&ctx, PruneOptions::default()).unwrap();
+        brewfile(&sys)
+            .lines()
+            .filter_map(|l| l.strip_prefix("cask "))
+            .map(|c| c.trim_matches('"').to_string())
+            .collect::<Vec<_>>()
+    };
+    let all = [
+        "visual-studio-code",
+        "vscodium",
+        "cursor",
+        "visual-studio-code@insiders",
+    ];
+    let extension = "vscode = [\"ms-python.python\"]\n";
+    assert_eq!(casks(&[], &all, extension), ["visual-studio-code"]);
+    assert_eq!(casks(&["code"], &all, extension), ["vscodium"]);
+    assert_eq!(casks(&["code", "codium"], &all, extension), ["cursor"]);
+    assert_eq!(
+        casks(&["code", "codium", "cursor"], &all, extension),
+        ["visual-studio-code@insiders"]
+    );
+    assert_eq!(
+        casks(&[], &["cursor"], extension),
+        ["cursor"],
+        "Cursor can install the command code as well"
+    );
+    assert!(casks(&["code"], &all, "").is_empty());
+}
+
+#[test]
+fn prune_never_removes_corepack_which_heimr_does_not_show() {
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[packages]\nnpm = [\"prettier\"]\n"
+    ));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    sys.set_output("npm ls -g --json --depth=0", 0, r#"{"dependencies":{}}"#);
+    sys.set_output(CLEANUP, 1, "Would uninstall npm packages:\nx\n");
+    let (ctx, _) = load(&sys);
+    let _ = commands::prune(&ctx, PruneOptions::default()).unwrap();
+    assert!(brewfile(&sys).contains("npm \"corepack\"\n"));
+}
+
+#[test]
+fn prune_stops_when_a_tool_with_ignored_packages_does_not_answer() {
+    for (ignore, stops) in [("ignore = [\"typescript\"]\n", true), ("", false)] {
+        let sys = setup(&format!(
+            "{ONLY_PACKAGES}[packages]\nnpm = [\"prettier\"]\n{ignore}"
+        ));
+        sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+        sys.set_output(CLEANUP, 1, "Would uninstall npm packages:\ntypescript\n");
+        sys.set_output("npm ls -g --json --depth=0", 1, "");
+        let (ctx, _) = load(&sys);
+        let done = commands::prune(&ctx, PruneOptions::default());
+        assert_eq!(done.is_err(), stops, "{done:?}");
+        if let Err(e) = done {
+            assert!(e.to_string().contains("npm"), "{e}");
+        }
+    }
+}
+
+#[test]
+fn extensions_are_read_from_the_editor_homebrew_would_ask() {
+    let sys = setup(&format!(
+        "{ONLY_PACKAGES}[packages]\nvscode = [\"a.one\"]\n"
+    ));
+    sys.set_output(INFO_CALL, 0, EMPTY_INFO);
+    for missing in ["code", "codium"] {
+        sys.without_tool(missing);
+    }
+    sys.set_output("cursor --list-extensions", 0, "a.one\nb.two\n");
+    let (ctx, _) = load(&sys);
+    let found = heimr::areas::packages::read_installed(ctx.sys).unwrap();
+    assert_eq!(
+        found.vscode,
+        Some(vec!["a.one".to_string(), "b.two".to_string()])
+    );
+    assert_eq!(heimr::areas::packages::editor(ctx.sys), "cursor");
+}
+
+#[test]
+fn prune_that_left_an_app_out_beside_a_removed_package_is_no_full_success() {
+    let sys = app_store_mac();
+    sys.set_output("/usr/bin/sudo -n true", 1, "");
+    let force = format!("{CLEANUP} --force --no-mas");
+    sys.set_output(&force, 0, "Uninstalling /opt/homebrew/Cellar/jq/1.8.1...\n");
+    let rest = "Would uninstall Mac App Store apps:\nFinal Cut Pro (424389933)\n";
+    sys.set_output_after(&force, CLEANUP, 1, rest);
+    let (ctx, _) = load(&sys);
+    let options = PruneOptions::default().yes(true);
+    assert_eq!(commands::prune(&ctx, options).unwrap(), 2);
+    assert!(sys.called(&force), "{:?}", sys.calls());
+}
+
 const LOCKED: &str = "Error: The following directories are not writable by your user:
   /usr/local/share/man/man8
   /usr/local/var/my log
@@ -2993,4 +3705,21 @@ fn doctor_names_folders_homebrew_cannot_write_to() {
     let unknown = "Error: No check available by the name: check_access_directories\n";
     assert!(found(ONLY_PACKAGES, 1, unknown).is_none());
     assert!(found("[manage]\npackages = false\n", 1, LOCKED).is_none());
+}
+
+#[test]
+fn a_homebrew_outside_the_path_is_a_problem_only_where_packages_are_on() {
+    use heimr::doctor::Level;
+    for (config, level) in [
+        (ONLY_PACKAGES, Level::Problem),
+        ("[manage]\npackages = false\n", Level::Note),
+    ] {
+        let sys = setup(config);
+        sys.set_output("brew --version", 127, "");
+        sys.add_file(Path::new("/opt/homebrew/bin/brew"), b"#!/bin/bash\n");
+        let (ctx, _) = load(&sys);
+        let found = heimr::doctor::checks(&ctx).unwrap();
+        let named = found.iter().find(|f| f.text.contains("is not on the PATH"));
+        assert_eq!(named.map(|f| &f.level), Some(&level), "{config}");
+    }
 }

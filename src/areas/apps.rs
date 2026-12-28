@@ -1,8 +1,9 @@
-use crate::areas::defaults::{try_read_domain, UNREADABLE};
+use crate::areas::defaults::{try_read_domain, why_unwritten, Write, UNREADABLE};
 use crate::areas::{self, Area, AreaKind, Done, FollowUp};
+use crate::config::App;
 use crate::ctx::Ctx;
 use crate::model::{Entry, EntryId, Unreadable, Val};
-use crate::output::shell_quote;
+use crate::output::{named_command, shell_quote};
 use crate::plistutil;
 use crate::tomlutil::{self, Layer};
 use anyhow::{anyhow, Result};
@@ -33,7 +34,47 @@ pub fn target(ctx: &Ctx, doc: &DocumentMut, to: Option<&Layer>, name: &str, key:
                 tomlutil::nested_ref(t, &["apps", name]).is_some()
             })
         })
-        .unwrap_or(Layer::Shared)
+        .map_or(Layer::Shared, areas::writable)
+}
+
+pub fn managed<'a>(ctx: &'a Ctx) -> impl Iterator<Item = &'a App> {
+    let used = ctx.is_managed(AreaKind::Apps);
+    ctx.desired.apps.values().filter(move |_| used)
+}
+
+pub fn settled(ctx: &Ctx, process: &str) -> Vec<Write> {
+    managed(ctx)
+        .filter(|a| a.process == process)
+        .flat_map(|a| settled_in(ctx, a))
+        .collect()
+}
+
+fn settled_in(ctx: &Ctx, app: &App) -> Vec<Write> {
+    let domain = &app.domain;
+    let Some(now) = try_read_domain(ctx.sys, domain, false) else {
+        return Vec::new();
+    };
+    let plain = ctx.is_managed(AreaKind::Defaults);
+    let beside = ctx.desired.defaults.get(&(domain.clone(), false));
+    let resets = ctx.desired.defaults_reset.get(domain);
+    let kept = app
+        .values
+        .iter()
+        .chain(beside.filter(|_| plain).into_iter().flatten())
+        .filter_map(|(key, tv)| {
+            let repo = Val::Plist(ctx.expand_value(key, plistutil::toml_to_plist(tv)?));
+            let mac = Val::Plist(ctx.expand_value(key, now.get(key)?.clone()));
+            (mac.canon() == repo.canon()).then_some((key, repo))
+        });
+    let gone = resets
+        .filter(|_| plain)
+        .into_iter()
+        .flatten()
+        .filter(|key| !now.contains_key(key))
+        .map(|key| (key, Val::Absent));
+    kept.chain(gone)
+        .filter_map(|(key, v)| Write::of((false, domain, key), &v))
+        .collect()
 }
 
 impl Area for Apps {
@@ -56,18 +97,18 @@ impl Area for Apps {
                 .entry(app.domain.clone())
                 .or_insert_with(|| try_read_domain(ctx.sys, &app.domain, false));
             for (key, tv) in &app.values {
-                let Some(repo) = plistutil::toml_to_plist(tv) else {
-                    crate::ui::warn(&format!(
-                        "apps {} {key}: dates are not supported, skipped",
-                        app.name
-                    ));
-                    continue;
+                let repo = match plistutil::from_toml(tv) {
+                    Ok(repo) => repo,
+                    Err(why) => {
+                        crate::ui::warn(&format!("apps {} {key} holds {why}; skipped", app.name));
+                        continue;
+                    }
                 };
-                let repo = Val::Plist(ctx.expand_value(repo));
+                let repo = Val::Plist(ctx.expand_value(key, repo));
                 let mac = dict
                     .as_ref()
                     .and_then(|d| d.get(key).cloned())
-                    .map(|v| Val::Plist(ctx.expand_value(v)));
+                    .map(|v| Val::Plist(ctx.expand_value(key, v)));
                 out.push(Entry {
                     id: EntryId::AppValue {
                         app: app.name.clone(),
@@ -95,10 +136,10 @@ impl Area for Apps {
             return "?".into();
         };
         match &e.repo {
-            Some(Val::Plist(v)) => match plistutil::write_value_args(v) {
+            Some(Val::Plist(v)) => match plistutil::shown_value_args(v) {
                 Some(rest) => format!(
                     "defaults write {} {} {}, then restart {}",
-                    app.domain,
+                    shell_quote(&app.domain),
                     shell_quote(key),
                     rest.iter()
                         .map(|a| shell_quote(a))
@@ -121,10 +162,10 @@ impl Area for Apps {
             let Some(app) = ctx.desired.apps.get(name) else {
                 continue;
             };
-            let Some(Val::Plist(v)) = &e.repo else {
+            let Some(wanted) = &e.repo else {
                 continue;
             };
-            let Some(rest) = plistutil::write_value_args(v) else {
+            let Some(write) = Write::of((false, &app.domain, key), wanted) else {
                 done.notes
                     .push(format!("{}: unsupported value, skipped", e.label));
                 continue;
@@ -136,23 +177,24 @@ impl Area for Apps {
                     app.domain
                 );
             }
-            let mut args: Vec<&str> = vec!["write", &app.domain, key];
-            args.extend(rest.iter().map(String::as_str));
-            let out = ctx.sys.run("defaults", &args)?;
-            if out.ok() {
+            write.hide(ctx, wanted);
+            if let Some(why) = why_unwritten(write.run(ctx)) {
+                done.notes
+                    .push(format!("{}: defaults failed: {why}", e.label));
+            } else {
                 done.keys.push(e.key());
                 done.followups
                     .push(FollowUp::RestartApp(app.process.clone()));
+                done.followups.push(FollowUp::WriteAgain {
+                    process: app.process.clone(),
+                    write,
+                });
                 if app.launch {
-                    done.followups
-                        .push(FollowUp::LaunchApp(app.process.clone()));
+                    done.followups.push(FollowUp::LaunchApp {
+                        process: app.process.clone(),
+                        domain: app.domain.clone(),
+                    });
                 }
-            } else {
-                done.notes.push(format!(
-                    "{}: defaults failed: {}",
-                    e.label,
-                    out.stderr.trim()
-                ));
             }
         }
         Ok(done)
@@ -194,7 +236,7 @@ impl Area for Apps {
             let layer = target(ctx, doc, to, name, key);
             match &e.mac {
                 Some(Val::Plist(v)) => run.present(doc, e, &layer, v)?,
-                _ => run.absent(doc, e, &layer),
+                _ => run.absent(doc, e, &layer)?,
             }
         }
         Ok(run.done)
@@ -219,12 +261,10 @@ impl AppsCapture<'_> {
             return Ok(());
         };
         let path = ["apps", name, "values"];
-        let Some(tv) = plistutil::plist_to_toml_edit(&ctx.contract_value(v.clone())) else {
-            self.done.notes.push(format!(
-                "{}: {} value cannot be stored as a scalar yet",
-                e.label,
-                plistutil::type_name(v)
-            ));
+        let Some(tv) = plistutil::plist_to_toml_edit(&ctx.contract_value(key, v.clone())) else {
+            self.done
+                .notes
+                .push(format!("{} {}", e.label, plistutil::unstorable(v)));
             return Ok(());
         };
         let has_domain = domain_everywhere(ctx, doc, layer, name);
@@ -244,6 +284,8 @@ impl AppsCapture<'_> {
         let vt = tomlutil::nested_mut(lt, &path, true)
             .ok_or_else(|| anyhow!("[apps.{name}.values] is not a table"))?;
         tomlutil::put(vt, key, toml_edit::Item::Value(tv));
+        let gone = areas::end_reset(lt, layer, (&domain, key));
+        self.done.notes.extend(gone);
         let cleared = areas::clear_above(ctx, doc, layer, &e.id, &|t| {
             tomlutil::remove_key(t, &path, key)
         });
@@ -255,18 +297,70 @@ impl AppsCapture<'_> {
         Ok(())
     }
 
-    fn absent(&mut self, doc: &mut DocumentMut, e: &Entry, layer: &Layer) {
+    fn reset_over_base(&mut self, doc: &mut DocumentMut, e: &Entry, layer: &Layer) -> Result<bool> {
         let ctx = self.ctx;
         let Some((name, key)) = app_value(&e.id) else {
-            return;
+            return Ok(false);
+        };
+        let Some(app) = ctx.desired.apps.get(name) else {
+            return Ok(false);
         };
         let path = ["apps", name, "values"];
-        if areas::defined_below_any(ctx, doc, layer, &|t| has_value(t, name, key)) {
+        let mut trial = doc.clone();
+        if let Some(lt) = tomlutil::layer_table_mut(&mut trial, layer, false) {
+            tomlutil::remove_key(lt, &path, key);
+        }
+        areas::clear_above(ctx, &mut trial, layer, &e.id, &|t| {
+            tomlutil::remove_key(t, &path, key)
+        });
+        tomlutil::push_reset(&mut trial, layer, &app.domain, key)?;
+        let config = ctx.config.beside(&trial.to_string())?;
+        let mut machines = ctx.other_machines();
+        machines.push(ctx.machine.clone());
+        let undone = machines.iter().any(|m| {
+            config
+                .desired_for(m)
+                .is_ok_and(|d| d.app_undoing_reset(&app.domain, key).is_some())
+        });
+        if !undone {
+            *doc = trial;
+        }
+        Ok(!undone)
+    }
+
+    fn absent(&mut self, doc: &mut DocumentMut, e: &Entry, layer: &Layer) -> Result<()> {
+        let ctx = self.ctx;
+        let Some((name, key)) = app_value(&e.id) else {
+            return Ok(());
+        };
+        let path = ["apps", name, "values"];
+        let domain = ctx.desired.apps.get(name).map(|a| a.domain.as_str());
+        let in_base = domain.is_some_and(|d| {
+            let set_there = ctx.config.base_values(&ctx.machine, d, key);
+            !set_there.is_empty()
+        });
+        if in_base && self.reset_over_base(doc, e, layer)? {
             self.done.notes.push(format!(
-                "{}: absent on this Mac but set in a lower layer; app values have no reset, left as is",
-                e.label
+                "{}: absent on this Mac, recorded as a reset in {}",
+                e.label,
+                layer.label()
             ));
-            return;
+            self.done.keys.push(e.key());
+            return Ok(());
+        }
+        let own_layers = |t: &dyn TableLike| has_value(t, name, key);
+        if in_base || areas::defined_below_any(ctx, doc, layer, &own_layers) {
+            let why = if in_base && *layer == Layer::Shared {
+                format!(
+                    "absent on this Mac, and a reset in shared would undo the value of another Mac; left as is, `{}` records it for this Mac",
+                    named_command("heimr capture apps", &[e.id.to_string()], " --to here")
+                )
+            } else {
+                "absent on this Mac but set in a lower layer; app values have no reset, left as is"
+                    .to_string()
+            };
+            self.done.notes.push(format!("{}: {why}", e.label));
+            return Ok(());
         }
         if let Some(lt) = tomlutil::layer_table_mut(doc, layer, false) {
             tomlutil::remove_key(lt, &path, key);
@@ -283,12 +377,13 @@ impl AppsCapture<'_> {
         ));
         self.done.notes.extend(areas::kept_note(&e.label, &cleared));
         self.done.keys.push(e.key());
+        Ok(())
     }
 }
 
 fn domain_everywhere(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, name: &str) -> bool {
     let names_domain = |l: &Layer| {
-        tomlutil::layer_table_ref(doc, l)
+        ctx.table(doc, l)
             .and_then(|t| tomlutil::nested_ref(t, &["apps", name]))
             .and_then(|a| a.get("domain"))
             .and_then(toml_edit::Item::as_str)

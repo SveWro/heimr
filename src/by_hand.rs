@@ -1,7 +1,8 @@
-use crate::areas::packages::Installed;
+use crate::areas::packages::{cask_apps, Installed};
 use crate::ctx::Ctx;
 use crate::plistutil;
 use crate::search::{Index, Kind, Pkg};
+use crate::unicode::{composed, folded};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -22,11 +23,40 @@ pub struct Scan {
     pub toolbox: Vec<String>,
     pub ipad: Vec<String>,
     pub no_cask: Vec<PathBuf>,
+    pub other_names: HashMap<String, String>,
+}
+
+impl Scan {
+    pub fn name_here<'s>(&'s self, cask: &'s str) -> &'s str {
+        self.other_names.get(cask).map_or(cask, String::as_str)
+    }
+
+    pub fn put_by_hand(&self, cask: &str, app: &Path) -> bool {
+        let cask = self.name_here(cask);
+        self.apps
+            .iter()
+            .any(|a| a.cask == cask && folded(&a.path) == folded(app))
+            || self
+                .owned
+                .iter()
+                .any(|(dir, owner)| owner == cask && within(app, dir))
+    }
+}
+
+fn within(app: &Path, dir: &Path) -> bool {
+    folded(app).starts_with(folded(dir))
 }
 
 pub fn installed_apps(ctx: &Ctx) -> Vec<PathBuf> {
+    in_app_folders(ctx, &is_app)
+}
+
+fn is_app(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "app")
+}
+
+pub fn in_app_folders(ctx: &Ctx, wanted: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let is_app = |p: &Path| p.extension().map(|e| e == "app").unwrap_or(false);
     for root in [
         PathBuf::from("/Applications"),
         ctx.home.join("Applications"),
@@ -35,11 +65,11 @@ pub fn installed_apps(ctx: &Ctx) -> Vec<PathBuf> {
             continue;
         };
         for child in children {
-            if is_app(&child) {
+            if wanted(&child) {
                 out.push(child);
-            } else if ctx.sys.is_dir(&child) {
+            } else if !is_app(&child) && ctx.sys.is_dir(&child) {
                 if let Ok(sub) = ctx.sys.list_dir(&child) {
-                    out.extend(sub.into_iter().filter(|p| is_app(p)));
+                    out.extend(sub.into_iter().filter(|p| wanted(p)));
                 }
             }
         }
@@ -47,6 +77,37 @@ pub fn installed_apps(ctx: &Ctx) -> Vec<PathBuf> {
     out.sort();
     out.dedup();
     out
+}
+
+fn from_store(ctx: &Ctx, app: &Path) -> bool {
+    ctx.sys.exists(&app.join("Contents/_MASReceipt"))
+}
+
+pub fn store_apps_named(ctx: &Ctx, name: &str) -> Vec<PathBuf> {
+    let mut found = installed_apps(ctx);
+    found.retain(|app| {
+        let file = app.file_name().unwrap_or_default().to_string_lossy();
+        app_key(&file) == app_key(name) && from_store(ctx, app)
+    });
+    found
+}
+
+pub fn store_apps_with_id(ctx: &Ctx, id: u64) -> Vec<PathBuf> {
+    let query = format!("kMDItemAppStoreAdamID == {id}");
+    let Ok(found) = ctx.sys.run_timeout("mdfind", &[&query], 20) else {
+        return Vec::new();
+    };
+    let apps = found.stdout_str();
+    apps.lines()
+        .map(PathBuf::from)
+        .filter(|p| is_app(p))
+        .collect()
+}
+
+pub fn holds_an_app(ctx: &Ctx, dir: &Path) -> bool {
+    installed_apps(ctx)
+        .iter()
+        .any(|app| within(app, dir) && !from_store(ctx, app))
 }
 
 pub fn bundle_id(ctx: &Ctx, app: &Path) -> Option<String> {
@@ -76,7 +137,7 @@ pub fn receipts(ctx: &Ctx, app: &Path) -> Vec<String> {
 }
 
 pub fn bare(name: &str) -> String {
-    name.trim_end_matches(".app").to_string()
+    composed(name.trim_end_matches(".app"))
 }
 
 pub fn app_key(name: &str) -> String {
@@ -125,6 +186,7 @@ pub fn scan(ctx: &Ctx, inst: Option<&Installed>, idx: Option<&Index>) -> Scan {
             .cloned()
             .collect(),
         owned_dirs: look.owned_dirs.clone(),
+        other_names: other_names(ctx, idx),
         ..Scan::default()
     };
     for app in &installed {
@@ -188,12 +250,7 @@ impl<'a> Lookup<'a> {
                 .iter()
                 .flat_map(|p| p.conflicts.iter().cloned())
                 .collect(),
-            listed_names: ctx
-                .desired
-                .casks
-                .iter()
-                .map(|c| (c.name.clone(), names_of(&c.name, true)))
-                .collect(),
+            listed_names: listed_names(ctx, inst, idx, &own),
             by_file,
             by_display,
             toolbox: ctx.sys.is_dir(
@@ -205,14 +262,14 @@ impl<'a> Lookup<'a> {
     }
 
     fn taken(&self, cask: &str, app: &Path) -> bool {
-        let Some(p) = self.idx.and_then(|i| i.get(Kind::Cask, short(cask))) else {
+        let Some(p) = self.idx.and_then(|i| i.listed_cask(cask)) else {
             return false;
         };
         let rival = p
             .conflicts
             .iter()
             .any(|c| self.installed_short.contains(short(c)))
-            || self.blocked.contains(short(cask));
+            || self.blocked.contains(&p.name);
         rival
             || (p.pkg
                 && receipts(self.ctx, app)
@@ -225,8 +282,10 @@ impl<'a> Lookup<'a> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let from_store = self.ctx.sys.exists(&app.join("Contents/_MASReceipt"));
-        if from_store || self.in_listed_dir(out, app) || self.set_aside(out, app, &name) {
+        if from_store(self.ctx, app)
+            || self.in_listed_dir(out, app)
+            || self.set_aside(out, app, &name)
+        {
             return;
         }
         let Some((cask, listed)) = self.cask_for(out, app, &name) else {
@@ -244,7 +303,7 @@ impl<'a> Lookup<'a> {
         let Some((dir, cask)) = self
             .listed_dirs
             .iter()
-            .find(|(dir, _)| app.starts_with(dir) && !self.owned_dirs.iter().any(|o| o == dir))
+            .find(|(dir, _)| within(app, dir) && !self.owned_dirs.iter().any(|o| o == dir))
         else {
             return false;
         };
@@ -256,9 +315,9 @@ impl<'a> Lookup<'a> {
 
     fn set_aside(&self, out: &mut Scan, app: &Path, name: &str) -> bool {
         let ctx = self.ctx;
-        if self.owned_dirs.iter().any(|o| app.starts_with(o))
+        if self.owned_dirs.iter().any(|o| within(app, o))
             || self.managed_apps.has(name)
-            || ctx.sys.exists(&app.join("Contents/_MASReceipt"))
+            || from_store(ctx, app)
         {
             return true;
         }
@@ -316,16 +375,52 @@ fn cask_names(
     with_display: bool,
 ) -> Names {
     let mut n = Names::default();
-    if let Some(p) = idx.and_then(|i| i.get(Kind::Cask, short(token))) {
+    if let Some(p) = idx.and_then(|i| i.listed_cask(token)) {
         n.files.extend(p.apps.iter().map(|a| app_key(a)));
         if with_display {
-            n.display.extend(p.names.iter().cloned());
+            n.display.extend(p.names.iter().map(|n| composed(n)));
         }
     }
     if let Some((_, c)) = own.iter().find(|(tok, _)| tok == short(token)) {
         n.files.extend(c.apps.iter().map(|a| app_key(a)));
     }
     n
+}
+
+fn listed_names(
+    ctx: &Ctx,
+    inst: Option<&Installed>,
+    idx: Option<&Index>,
+    own: &[(String, crate::casks::CaskFile)],
+) -> Vec<(String, Names)> {
+    let absent = |name: &str| name.contains('/') && inst.is_some_and(|i| !i.has_cask(name));
+    ctx.desired
+        .casks
+        .iter()
+        .map(|c| {
+            let mut names = cask_names(idx, own, &c.name, true);
+            if names.files.is_empty() && absent(&c.name) {
+                let apps = cask_apps(ctx, idx, own, &c.name);
+                names.files.extend(apps.iter().map(|a| app_key(a)));
+            }
+            (c.name.clone(), names)
+        })
+        .collect()
+}
+
+fn other_names(ctx: &Ctx, idx: Option<&Index>) -> HashMap<String, String> {
+    let mut first: HashMap<&str, &str> = HashMap::new();
+    let mut out = HashMap::new();
+    for c in ctx.desired.casks.iter().filter(|c| !c.name.contains('/')) {
+        let Some(p) = idx.and_then(|i| i.current(Kind::Cask, &c.name)) else {
+            continue;
+        };
+        let name = *first.entry(&p.name).or_insert(&c.name);
+        if name != c.name {
+            out.insert(c.name.clone(), name.to_string());
+        }
+    }
+    out
 }
 
 fn owned_dirs(ctx: &Ctx, casks: &[&Pkg]) -> Vec<PathBuf> {
@@ -342,10 +437,7 @@ fn listed_dirs(ctx: &Ctx, idx: Option<&Index>) -> Vec<(PathBuf, String)> {
     ctx.desired
         .casks
         .iter()
-        .filter_map(|c| {
-            idx.get(Kind::Cask, short(&c.name))
-                .map(|p| (p, c.name.clone()))
-        })
+        .filter_map(|c| Some((idx.listed_cask(&c.name)?, c.name.clone())))
         .flat_map(|(p, name)| {
             p.owned
                 .iter()
@@ -366,7 +458,7 @@ fn cask_maps(idx: Option<&Index>) -> (HashMap<String, String>, HashMap<String, S
             }
             for n in &p.names {
                 by_display
-                    .entry(n.clone())
+                    .entry(composed(n))
                     .or_insert_with(|| p.name.clone());
             }
         }

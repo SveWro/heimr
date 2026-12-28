@@ -413,6 +413,31 @@ fn capturing_a_new_default_takes_the_profile_it_names() {
 }
 
 #[test]
+fn the_default_profile_can_still_be_captured_after_a_single_profile() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    sys.set_plist(
+        "defaults export com.apple.Terminal -",
+        &terminal("Pro", &[("Pro", 12), ("Basic", 11)]),
+    );
+    let capture = |name: &str| {
+        let (ctx, mut state) = load(&sys);
+        commands::capture(&ctx, &mut state, Some("terminal"), Some(name), false).unwrap();
+    };
+    capture("Terminal profile Pro");
+    let (ctx, state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("terminal"), None).unwrap();
+    for key in ["Default Window Settings", "Startup Window Settings"] {
+        let key = format!("terminal/key/{key}");
+        assert_eq!(row_status(&rows, &key), Status::Unmanaged);
+    }
+    capture("Terminal Startup Window Settings");
+    let stored = "/repo/files/defaults/com.apple.Terminal.plist";
+    let stored = heimr::plistutil::parse_dict(&sys.file(Path::new(stored)).unwrap());
+    assert_eq!(stored.get("Startup Window Settings"), Some(&s("Pro")));
+    assert!(!stored.contains_key("Default Window Settings"));
+}
+
+#[test]
 fn a_default_naming_a_built_in_profile_is_applied_without_one() {
     let sys = setup_as("Air", CONFIG);
     let before = heimr::plistutil::to_xml(&terminal("Basic", &[("Basic", 11)])).unwrap();
@@ -684,4 +709,60 @@ fn a_profile_deleted_on_this_mac_can_be_captured() {
     let names = term_names(&sys, "files/defaults/term.plist");
     assert!(!names.contains(&"Old".to_string()), "{names:?}");
     assert!(names.contains(&"Basic".to_string()), "{names:?}");
+}
+
+#[test]
+fn a_damaged_terminal_plist_in_the_repository_is_never_taken_for_empty() {
+    let sys = setup_as(
+        "Air",
+        "[machine.Air]\n\n[terminal]\nplist = \"files/defaults/term.plist\"\n",
+    );
+    let place = Path::new("/repo/files/defaults/term.plist");
+    let mut damaged = b"<<<<<<< HEAD\n".to_vec();
+    damaged.extend(term_plist(&[("Old", 10)]));
+    sys.add_file(place, &damaged);
+    sys.set_plist(
+        "defaults export com.apple.Terminal -",
+        &terminal("Basic", &[("Basic", 12)]),
+    );
+    let (ctx, mut state) = load_as(&sys, "Air");
+    let options = CaptureOptions::default().all(true).yes(true);
+    let code = commands::capture_to(&ctx, &mut state, Some("terminal"), None, options).unwrap();
+    assert_eq!(code, 1);
+    assert_eq!(sys.file(place), Some(damaged));
+    let problems = commands::problems(&ctx).unwrap();
+    assert!(
+        problems.iter().any(|p| p.contains("not a readable plist")),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn a_first_capture_keeps_a_removal_here_and_a_change_for_all() {
+    let config =
+        "[machine.Air]\n\n[machine.Mini]\n\n[terminal]\nplist = \"files/defaults/term.plist\"\n";
+    let sys = setup_as("Air", config);
+    let shared = "/repo/files/defaults/term.plist";
+    let known = term_plist(&[("Basic", 11), ("Custom", 20)]);
+    sys.add_file(Path::new(shared), &known);
+    let mut ws = Dictionary::new();
+    ws.insert("Basic".into(), dict(&[("FontSize", int(12))]));
+    sys.set_plist(
+        "defaults export com.apple.Terminal -",
+        &dict(&[("Window Settings", Value::Dictionary(ws))]),
+    );
+    let (ctx, mut state) = load_as(&sys, "Air");
+    let all = CaptureOptions::default().all(true).yes(true);
+    commands::capture_to(&ctx, &mut state, Some("terminal"), None, all).unwrap();
+    let air = terminal_rel(&sys, "Air").unwrap();
+    assert_eq!(term_names(&sys, &air), vec!["Basic".to_string()], "{air}");
+    let mini = terminal_rel(&sys, "Mini").unwrap();
+    let mut names = term_names(&sys, &mini);
+    names.sort();
+    assert_eq!(names, vec!["Basic".to_string(), "Custom".to_string()]);
+    assert_ne!(
+        sys.file(Path::new(shared)).unwrap(),
+        known,
+        "Basic changed for all"
+    );
 }

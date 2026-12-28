@@ -1,3 +1,4 @@
+use heimr::output;
 use heimr::ui::{self, Align, Failure, Level, Mark, Role, Stream, Table};
 
 fn stream(level: Level, utf8: bool) -> Stream {
@@ -19,16 +20,31 @@ const SEVEN: [Mark; 7] = [
 ];
 
 #[test]
+fn a_printed_name_is_never_read_as_an_option() {
+    let command = |names: &[&str]| output::named_command("heimr fleet remove", names, " --web x");
+    assert_eq!(command(&["Air"]), "heimr fleet remove Air --web x");
+    assert_eq!(command(&["A b", "c"]), "heimr fleet remove 'A b' c --web x");
+    let dash = command(&["Air", "--keep-section"]);
+    assert_eq!(dash, "heimr fleet remove --web x -- Air --keep-section");
+    assert_eq!(output::quoted_names(&["-a b"]), "-- '-a b'");
+    let yes = "heimr fleet remove --web x --yes -- Air --keep-section";
+    assert_eq!(output::with_yes(&dash), yes);
+    for plain in ["heimr fleet remove 'a -- b'", "heimr x 'it'\\''s -- b'"] {
+        assert_eq!(output::with_yes(plain), format!("{plain} --yes"));
+    }
+}
+
+#[test]
 fn signs_appear_only_in_the_conclusion_and_in_errors() {
     let s = stream(Level::Basic, true);
     assert_eq!(
         SEVEN.map(|m| s.glyph(m)),
-        ["✓", "warning:", "×", "", "~", "", "•"]
+        ["✓", "warning:", "×", "", "~", "", ""]
     );
     let a = stream(Level::Basic, false);
     assert_eq!(
         SEVEN.map(|m| a.glyph(m)),
-        ["[ok]", "warning:", "[x]", "", "~", "", "*"]
+        ["[ok]", "warning:", "[x]", "", "~", "", ""]
     );
     let plain = stream(Level::None, true);
     for m in [Mark::Ok, Mark::Step, Mark::Skip, Mark::Bullet] {
@@ -270,6 +286,93 @@ fn wrong_usage_exits_2_with_the_error_and_its_help_command_on_stderr() {
     assert!(err.contains("\n    heimr set --help"), "{err}");
 }
 
+fn suggested(args: &[&str]) -> (String, Vec<String>) {
+    let (code, _, err) = heimr(args, &[]);
+    assert_eq!(code, 2, "{args:?}: {err}");
+    let commands = err.lines().filter_map(|l| l.strip_prefix("    "));
+    let commands = commands.map(String::from).collect();
+    (err.lines().next().unwrap_or_default().to_string(), commands)
+}
+
+#[test]
+fn a_mistyped_command_is_suggested_with_the_options_in_front_of_it() {
+    for (args, wanted) in [
+        (
+            &["--project", "work", "synk"][..],
+            "heimr --project work sync",
+        ),
+        (&["synk", "--project=work"], "heimr --project work sync"),
+        (
+            &[
+                "--repo",
+                "/a b",
+                "--machine",
+                "Here",
+                "--state=/s",
+                "statsu",
+            ],
+            "heimr --repo '/a b' --machine Here --state /s status",
+        ),
+        (&["statsu", "--", "--repo", "/r"], "heimr status"),
+        (&["synk"], "heimr sync"),
+    ] {
+        let (_, commands) = suggested(args);
+        assert_eq!(commands[0], wanted, "{args:?}");
+    }
+    let (_, commands) = suggested(&["--machine", "Here", "set"]);
+    assert_eq!(commands, ["heimr --machine Here set --help"]);
+}
+
+#[test]
+fn an_option_in_front_of_its_command_is_sent_behind_it() {
+    for (args, what, wanted) in [
+        (
+            &["--yes", "apply"][..],
+            "× --yes goes after apply",
+            "heimr apply --yes",
+        ),
+        (
+            &["-y", "prune", "jq"],
+            "× -y goes after prune",
+            "heimr prune -y jq",
+        ),
+        (
+            &["--all", "-q", "status", "dock"],
+            "× --all goes after status",
+            "heimr -q status --all dock",
+        ),
+        (
+            &["--to", "here", "capture", "--yes"],
+            "× --to goes after capture",
+            "heimr capture --to here --yes",
+        ),
+        (
+            &["--machine", "Here", "fleet", "--ssh", "apply", "--yes"],
+            "× --ssh goes after fleet apply",
+            "heimr --machine Here fleet apply --ssh --yes",
+        ),
+    ] {
+        let (first, commands) = suggested(args);
+        assert_eq!(first, what, "{args:?}");
+        assert_eq!(commands, [wanted], "{args:?}");
+    }
+    for (args, what) in [
+        (&["--bogus", "status"][..], "× heimr has no option --bogus"),
+        (&["-z", "status"], "× heimr has no option -z"),
+        (
+            &["fleet", "--bogus", "status"],
+            "× heimr fleet has no option --bogus",
+        ),
+        (
+            &["status", "--bogus"],
+            "× heimr status has no option --bogus",
+        ),
+        (&["--yes", "status"], "× heimr has no option --yes"),
+    ] {
+        assert_eq!(suggested(args).0, what, "{args:?}");
+    }
+}
+
 #[test]
 fn color_is_chosen_by_flag_then_no_color_then_terminal() {
     let (_, out, _) = heimr(
@@ -507,8 +610,15 @@ fn a_command_that_names_its_own_repository_keeps_it() {
     assert_eq!(ui::with_prefix("heimr"), "heimr --repo /r --machine M");
     let hook = "heimr --repo \"$(git rev-parse --show-toplevel)\" check --staged";
     assert_eq!(ui::with_prefix(hook), hook);
+    assert_eq!(
+        ui::with_prefix("heimr --machine Other status"),
+        "heimr --repo /r --machine Other status"
+    );
     assert_eq!(ui::with_prefix("git diff"), "git diff");
     assert_eq!(ui::with_prefix("heimrx status"), "heimrx status");
+    let once = ui::local("run `heimr sync` or `git pull`");
+    assert_eq!(once, "run `heimr --repo /r --machine M sync` or `git pull`");
+    assert_eq!(ui::local(&once), once);
 }
 
 #[test]
@@ -847,6 +957,17 @@ fn foreign_escape_sequences_are_neutralized_and_own_colors_pass() {
     assert_eq!(ui::sanitize("x\u{9b}31my"), "x?31my");
     assert_eq!(ui::sanitize("abc\u{202E}def"), "abc?def");
     assert_eq!(ui::sanitize("tab\there\nnext"), "tab here\nnext");
+    for (text, shown) in [
+        (
+            "from https://me:s3cret@git.example/x.git",
+            "from https://***@git.example/x.git",
+        ),
+        ("ssh://me:s3cret@host/x.git", "ssh://***@host/x.git"),
+        ("ssh://git@host/x.git", "ssh://git@host/x.git"),
+        ("git+ssh://git@host/x.git", "git+ssh://git@host/x.git"),
+    ] {
+        assert_eq!(ui::sanitize(text), shown);
+    }
     let s = stream(Level::None, true);
     let mut t = Table::new(&["entry"]);
     t.row(vec!["dev.evil\x1b]52;c;aGk=\x07".into()]);
@@ -925,10 +1046,10 @@ fn small_usage_cases_end_the_way_the_rest_does() {
     assert!(err.contains("cannot be used with"), "{err}");
     let (code, page, _) = heimr(&["status", "--help"], &[]);
     assert_eq!(code, 0);
-    assert!(
-        page.contains("Machine-readable output, for status and plan"),
-        "{page}"
-    );
+    let words = page.split_whitespace().collect::<Vec<_>>().join(" ");
+    let json =
+        "Machine-readable output, for status, plan, login-items, services list, default-app list, machine list, profile list, fleet status, fleet plan and fleet doctor";
+    assert!(words.contains(json), "{page}");
     assert!(page.contains("Only warnings and errors"), "{page}");
 }
 

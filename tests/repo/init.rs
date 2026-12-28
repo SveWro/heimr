@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -91,12 +92,14 @@ fn without_a_repository_heimr_names_both_ways_to_get_one() {
     let text = said(&o);
     assert_eq!(o.status.code(), Some(1), "{text}");
     assert!(text.contains("no repository found"), "{text}");
-    assert!(text.contains("`heimr init <git url>` clones one"), "{text}");
+    let clones = "`heimr --machine Test init <git url>` clones one";
+    assert!(text.contains(clones), "{text}");
     assert!(text.contains("init --new"), "{text}");
     let o = p.heimr(&["init"]);
     let text = said(&o);
     assert_eq!(o.status.code(), Some(2), "{text}");
-    assert!(text.contains("`heimr init --new` starts one"), "{text}");
+    let starts = "`heimr --machine Test init --new` starts one";
+    assert!(text.contains(starts), "{text}");
     assert!(!p.repo().exists());
 }
 
@@ -150,6 +153,17 @@ fn a_clone_without_heimr_toml_says_how_to_go_on() {
     let text = said(&o);
     assert_eq!(o.status.code(), Some(1), "{text}");
     assert!(text.contains("differs from /somewhere/else.git"), "{text}");
+    let url = |login: &str| format!("https://{login}@git.example/mac.git");
+    let old = url("me:old");
+    p.git(&p.repo(), &["remote", "set-url", "origin", &old]);
+    let o = p.heimr(&["init", "--new", &url("me:new")]);
+    let text = said(&o);
+    assert!(
+        text.contains("(the login in https://***@git.example/mac.git differs)"),
+        "{text}"
+    );
+    assert!(!text.contains("me:"), "{text}");
+    p.git(&p.repo(), &["remote", "set-url", "origin", &origin]);
     assert_eq!(p.config(), None);
     let o = p.heimr(&["init", "--new"]);
     let text = said(&o);
@@ -158,6 +172,76 @@ fn a_clone_without_heimr_toml_says_how_to_go_on() {
     assert_eq!(
         p.git(&p.repo(), &["remote", "get-url", "origin"]).trim(),
         origin
+    );
+}
+
+#[test]
+fn an_address_with_a_login_is_printed_without_it() {
+    let p = Place::new("login");
+    let url = "http://me:s3cret@127.0.0.1:1/priv.git";
+    let hidden = "http://***@127.0.0.1:1/priv.git";
+    let shows = |o: &Output, line: &str| {
+        let text = said(o);
+        assert!(text.contains(line), "{line}\n{text}");
+        assert!(!text.contains("s3cret"), "{text}");
+    };
+    shows(&p.heimr(&["init", url]), &format!("cloning {hidden}"));
+    std::fs::create_dir_all(p.repo()).unwrap();
+    p.git(&p.repo(), &["init", "--quiet"]);
+    p.git(&p.repo(), &["remote", "add", "origin", url]);
+    shows(&p.heimr(&["init", url]), &format!("fetching {hidden}"));
+    std::fs::write(p.repo().join("notes"), "").unwrap();
+    p.git(&p.repo(), &["add", "notes"]);
+    p.git(&p.repo(), &["commit", "--quiet", "-m", "start"]);
+    shows(
+        &p.heimr(&["init", "--new", "/nowhere"]),
+        &format!("whose origin ({hidden}) differs"),
+    );
+    shows(
+        &p.heimr(&["init", "--new", url]),
+        &format!("already holds a clone of {hidden}"),
+    );
+    let config = format!("[tap]\nname = \"me/priv\"\nurl = \"{url}\" # heimr: not a secret\n\n[machine.Test]\n\n[manage]\npackages = false\n");
+    std::fs::write(p.repo().join("heimr.toml"), config).unwrap();
+    shows(
+        &p.heimr(&["cask", "list"]),
+        &format!("tap me/priv ({hidden})"),
+    );
+    let empty = p.origin(None);
+    let rule = format!("url.{empty}.insteadOf");
+    p.git(&p.repo(), &["config", &rule, url]);
+    let hook = p.repo().join(".git/hooks/pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let refuse = format!("#!/bin/sh\necho 'Cannot access URL {url}' >&2\nexit 1\n");
+    std::fs::write(&hook, refuse).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    shows(
+        &p.heimr(&["commit", "--push"]),
+        &format!("Cannot access URL {hidden}"),
+    );
+}
+
+#[test]
+fn a_clone_made_before_the_first_push_is_filled_by_the_next_init() {
+    let p = Place::new("too-early");
+    let origin = p.origin(None);
+    let o = p.heimr(&["init", &origin]);
+    assert_eq!(o.status.code(), Some(1), "{}", said(&o));
+    p.origin(Some("[machine.Other]\n"));
+    let o = p.heimr(&["init", "/somewhere/else.git"]);
+    let text = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{text}");
+    assert_eq!(p.config(), None);
+    let o = p.heimr(&["init", &origin]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    assert_eq!(
+        p.config().as_deref(),
+        Some("[machine.Other]\n\n[machine.Test]\n")
+    );
+    assert_eq!(
+        p.git(&p.repo(), &["rev-parse", "HEAD"]),
+        p.git(&p.repo(), &["rev-parse", "origin/main"])
     );
 }
 
@@ -210,6 +294,65 @@ fn init_names_the_checks_and_the_commit_for_the_new_section() {
     let text = said(&o);
     assert!(o.status.success(), "{text}");
     assert!(!text.contains("commit --push"), "{text}");
+}
+
+#[test]
+fn a_section_whose_name_differs_only_in_case_gets_no_second_one() {
+    let p = Place::new("case");
+    let config = "[machine.Mini]\nprofiles = [\"office\"]\n\n[profile.office]\n";
+    let origin = p.origin(Some(config));
+    let o = p.heimr_as("mini", &["init", &origin]);
+    assert!(o.status.success(), "{}", said(&o));
+    let out = said(&o);
+    for way in [
+        "heimr.toml has [machine.Mini]",
+        "sudo scutil --set ComputerName Mini",
+        "export HEIMR_MACHINE=Mini",
+    ] {
+        assert!(out.contains(way), "{way}: {out}");
+    }
+    assert!(!out.contains("heimr commit --push"), "{out}");
+    assert_eq!(p.config().as_deref(), Some(config));
+    let o = p.heimr_as("mini", &["capture", "--to", "here", "--yes", "files"]);
+    assert!(!o.status.success(), "{}", said(&o));
+    assert!(
+        said(&o).contains("export HEIMR_MACHINE=Mini"),
+        "{}",
+        said(&o)
+    );
+    assert_eq!(p.config().as_deref(), Some(config));
+}
+
+#[test]
+fn init_adds_the_section_to_machines_in_an_inline_table() {
+    let p = Place::new("inline-machines");
+    let origin = p.origin(Some(
+        "machine = { Air = { profiles = [] } } # both\n\n[manage]\ndock = false\n",
+    ));
+    let text = said(&p.heimr(&["init", &origin]));
+    assert!(
+        text.contains("added an empty [machine.Test] section"),
+        "{text}"
+    );
+    let config = p.config().unwrap();
+    assert!(
+        config.starts_with("machine = { Air = { profiles = [] }, Test = {} } # both\n"),
+        "{config}"
+    );
+    let status = said(&p.heimr(&["--machine", "Test", "check"]));
+    assert!(!status.contains("no [machine.Test]"), "{status}");
+}
+
+#[test]
+fn the_first_commit_names_what_heimr_toml_holds() {
+    let p = Place::new("first-message");
+    assert!(p.heimr(&["init", "--new"]).status.success());
+    let config =
+        "[machine.Test]\n\n[manage]\npackages = false\n\n[packages]\nformulae = [\"jq\"]\n";
+    std::fs::write(p.repo().join("heimr.toml"), config).unwrap();
+    let text = said(&p.heimr(&["commit"]));
+    let message = p.git(&p.repo(), &["log", "--format=%s"]);
+    assert_eq!(message.trim(), "heimr: machine, manage, packages", "{text}");
 }
 
 #[test]
@@ -290,7 +433,21 @@ fn a_held_lock_names_its_holder_and_reading_goes_on() {
     let o = p.heimr(&["--state", &state, "docs"]);
     assert!(o.status.success(), "{}", said(&o));
     let now = std::fs::read_to_string(&lock).unwrap();
-    assert!(now.contains("heimr --machine Test --state"), "{now}");
+    assert!(now.ends_with(" heimr docs\n"), "{now}");
+}
+
+#[test]
+fn a_value_on_the_command_line_does_not_stay_in_the_lock_file() {
+    let p = Place::new("lock-value");
+    assert!(p.heimr(&["init", "--new"]).status.success());
+    let state = p.dir.join("state.json").to_string_lossy().into_owned();
+    let set = ["set", "com.example.tool", "token", "hunter2"];
+    let o = p.heimr(&[&["--state", &state][..], &set].concat());
+    assert!(o.status.success(), "{}", said(&o));
+    let kept = std::fs::read_to_string(p.dir.join("state.lock")).unwrap();
+    let (pid, command) = kept.trim_end().split_once(' ').unwrap();
+    assert!(pid.parse::<u32>().is_ok(), "{kept}");
+    assert_eq!(command, "heimr set");
 }
 
 #[test]
@@ -422,6 +579,216 @@ fn doctor_looks_at_a_mac_without_a_repository() {
     assert!(!text.contains("There is no config repository"), "{text}");
     assert!(text.contains("heimr.toml"), "{text}");
     assert!(!text.contains("Command Line Tools are"), "{text}");
+}
+
+#[test]
+fn a_failed_clone_names_the_missing_command_line_tools_only_if_they_are_missing() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new("tools");
+    let bin = place.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let probe = bin.join("xcode-select");
+    let gone = place.dir.join("gone.git").to_string_lossy().into_owned();
+    let mut shown = Vec::new();
+    for code in [2, 0] {
+        std::fs::write(&probe, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
+        c.args(["--machine", "Test", "init", &gone]);
+        place.env(&mut c);
+        c.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let o = c.output().unwrap();
+        assert!(!o.status.success());
+        shown.push(said(&o));
+    }
+    let way = "`heimr --machine Test bootstrap` installs them";
+    assert!(shown[0].contains(way), "{}", shown[0]);
+    assert!(!shown[1].contains(" bootstrap"), "{}", shown[1]);
+}
+
+fn origin_with_an_empty_default(p: &Place, branches: &[&str]) -> String {
+    let origin = p.origin(Some("[machine.Other]\n"));
+    for b in branches {
+        p.git(
+            &p.dir.join("seed"),
+            &["push", "-q", "origin", &format!("HEAD:{b}")],
+        );
+    }
+    p.git(
+        Path::new(&origin),
+        &["symbolic-ref", "HEAD", "refs/heads/master"],
+    );
+    origin
+}
+
+#[test]
+fn init_checks_out_the_only_branch_when_the_default_one_is_empty() {
+    let p = Place::new("only-branch");
+    let origin = origin_with_an_empty_default(&p, &[]);
+    let o = p.heimr(&["init", origin.as_str()]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    assert!(text.contains("heimr checked out origin/main"), "{text}");
+    assert!(p.config().is_some_and(|c| c.contains("[machine.Other]")));
+    let o = p.heimr(&["commit", "--push"]);
+    assert!(
+        said(&o).contains("Pushed 1 commit to origin/main"),
+        "{}",
+        said(&o)
+    );
+}
+
+#[test]
+fn init_new_starts_on_the_empty_default_branch_despite_other_branches() {
+    let p = Place::new("new-empty-default");
+    let origin = origin_with_an_empty_default(&p, &["dev"]);
+    let o = p.heimr(&["init", "--new", &origin]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    let config = p.config().unwrap_or_default();
+    assert!(config.contains("[machine.Test]"), "{config}");
+    assert!(
+        !config.contains("[machine.Other]"),
+        "--new must not hijack another branch: {config}"
+    );
+    let branch = p.git(&p.repo(), &["symbolic-ref", "--short", "HEAD"]);
+    assert_eq!(
+        branch.trim(),
+        "master",
+        "--new stays on the empty default branch"
+    );
+}
+
+#[test]
+fn init_names_the_branches_when_the_default_one_is_empty() {
+    let p = Place::new("many-branches");
+    let origin = origin_with_an_empty_default(&p, &["dev"]);
+    for args in [
+        &["init", origin.as_str()][..],
+        &["init", origin.as_str()][..],
+    ] {
+        let o = p.heimr(args);
+        let text = said(&o);
+        assert_eq!(o.status.code(), Some(1), "{text}");
+        assert!(text.contains("has commits on dev, main"), "{text}");
+        assert!(
+            text.contains("the default branch on the Git host"),
+            "{text}"
+        );
+        assert!(!text.contains("--new"), "{text}");
+        assert_eq!(p.config(), None);
+    }
+    p.git(
+        Path::new(&origin),
+        &["symbolic-ref", "HEAD", "refs/heads/main"],
+    );
+    std::fs::remove_dir_all(p.repo()).unwrap();
+    let o = p.heimr(&["init", &origin]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert!(p.config().is_some_and(|c| c.contains("[machine.Test]")));
+}
+
+#[test]
+fn a_git_that_fails_is_not_called_a_missing_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new("licence");
+    let origin = place.origin(Some("[machine.Test]\n"));
+    let o = place.heimr(&["init", &origin]);
+    assert!(o.status.success(), "{}", said(&o));
+    let bin = place.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let git = bin.join("git");
+    std::fs::write(
+        &git,
+        "#!/bin/sh\necho 'You have not agreed to the Xcode license agreements.' >&2\nexit 69\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for args in [&["sync"][..], &["commit", "-m", "x"], &["agent", "run"]] {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
+        c.args(["--machine", "Test"]).args(args);
+        place.env(&mut c);
+        c.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let o = c.output().unwrap();
+        let text = said(&o);
+        assert!(!o.status.success(), "{args:?}: {text}");
+        assert!(text.contains("Xcode license"), "{args:?}: {text}");
+        assert!(!text.contains("not a Git working copy"), "{args:?}: {text}");
+    }
+}
+
+#[test]
+fn the_new_section_keeps_crlf_and_comes_after_the_last_comment() {
+    let p = Place::new("clone-crlf");
+    let config = "[machine.Other]\r\n# about Other\r\n";
+    let origin = p.origin(Some(config));
+    let o = p.heimr(&["init", &origin]);
+    assert!(o.status.success(), "{}", said(&o));
+    assert_eq!(
+        p.config().unwrap(),
+        format!("{config}\r\n[machine.Test]\r\n")
+    );
+}
+
+#[test]
+fn a_clone_of_an_empty_repository_makes_its_first_push() {
+    let p = Place::new("first-push-clone");
+    let origin = p.origin(None);
+    let o = p.heimr(&["init", "--new", &origin]);
+    assert!(o.status.success(), "{}", said(&o));
+    let o = p.heimr(&["commit"]);
+    assert!(o.status.success(), "{}", said(&o));
+    let o = p.heimr(&["sync"]);
+    assert!(!said(&o).contains("git fetch failed"), "{}", said(&o));
+    let o = p.heimr(&["commit", "--push"]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    assert!(text.contains("Pushed to origin/main"), "{text}");
+    let there = p.git(&p.dir, &["-C", &origin, "show", "main:heimr.toml"]);
+    assert_eq!(there, "[machine.Test]\n");
+    p.git(
+        &p.dir,
+        &["-C", &origin, "update-ref", "-d", "refs/heads/main"],
+    );
+    let o = p.heimr(&["commit", "--push"]);
+    let text = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{text}");
+    assert!(text.contains("couldn't find remote ref"), "{text}");
+}
+
+#[test]
+fn the_first_push_takes_the_only_remote_whatever_its_name() {
+    let p = Place::new("first-push-name");
+    assert!(p.heimr(&["init", "--new"]).status.success());
+    let origin = p.origin(None);
+    p.git(&p.repo(), &["remote", "add", "hub", &origin]);
+    p.git(&p.repo(), &["remote", "add", "copy", &origin]);
+    let o = p.heimr(&["commit", "--push"]);
+    let text = said(&o);
+    assert_eq!(o.status.code(), Some(1), "{text}");
+    assert!(text.contains("the remotes copy, hub"), "{text}");
+    p.git(&p.repo(), &["remote", "remove", "copy"]);
+    let o = p.heimr(&["commit", "--push"]);
+    let text = said(&o);
+    assert!(o.status.success(), "{text}");
+    assert!(text.contains("Pushed to hub/main"), "{text}");
+}
+
+#[test]
+fn a_relative_folder_is_shown_with_its_full_path() {
+    let p = Place::new("relative");
+    let origin = p.origin(Some("[machine.Test]\n"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_heimr"));
+    c.current_dir(&p.dir)
+        .args(["--machine", "Test", "--repo", "mac-config", "init", &origin]);
+    p.env(&mut c);
+    let text = said(&c.output().unwrap());
+    let shown = text
+        .lines()
+        .find_map(|l| l.split_once("export HEIMR_REPO=").map(|(_, r)| r))
+        .unwrap_or_else(|| panic!("{text}"));
+    assert!(shown.starts_with('/'), "{text}");
+    assert!(shown.contains("/mac-config"), "{text}");
 }
 
 #[test]

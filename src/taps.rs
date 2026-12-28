@@ -1,7 +1,9 @@
 use crate::casks::{self, quoted_after};
-use crate::config::{cask_name, Tap};
+use crate::config::{cask_name, default_tap, Tap};
 use crate::ctx::Ctx;
+use crate::output::shell_quote;
 use crate::search::{Kind, Pkg};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 const INDEXED: [&str; 2] = ["homebrew/core", "homebrew/cask"];
@@ -70,7 +72,7 @@ fn text_of(ctx: &Ctx, path: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn ruby_name(path: &Path) -> Option<String> {
+pub(crate) fn ruby_name(path: &Path) -> Option<String> {
     let rb = path.extension().is_some_and(|e| e == "rb");
     path.file_stem()
         .filter(|_| rb)
@@ -222,7 +224,7 @@ pub(crate) fn remote_like(name: &str) -> bool {
             .is_some_and(|(host, rest)| !host.contains('/') && !rest.is_empty())
 }
 
-fn same_place(a: &str, b: &str) -> bool {
+pub(crate) fn same_place(a: &str, b: &str) -> bool {
     place(a) == place(b)
 }
 
@@ -248,6 +250,35 @@ fn place(url: &str) -> String {
     }
     let short = full.trim_end_matches('/');
     short.strip_suffix(".git").unwrap_or(short).to_string()
+}
+
+pub(crate) fn over_ssh(url: &str) -> bool {
+    let low = url.trim().to_lowercase();
+    match low.split_once("://") {
+        Some((scheme, _)) => scheme.contains("ssh"),
+        None => low
+            .split_once(':')
+            .is_some_and(|(host, _)| !host.contains('/')),
+    }
+}
+
+pub(crate) fn same_address(tap: &str, a: Option<&str>, b: Option<&str>) -> bool {
+    let (user, repo) = tap.split_once('/').unwrap_or((tap, ""));
+    let usual = format!("https://github.com/{user}/homebrew-{repo}");
+    same_place(a.unwrap_or(&usual), b.unwrap_or(&usual))
+}
+
+pub(crate) fn listed_here(ctx: &Ctx, tap: &str) -> bool {
+    let mut listed = ctx
+        .config
+        .all_packages()
+        .into_iter()
+        .flat_map(|(_, p)| &p.taps);
+    listed.any(|t| tap_key(crate::config::tap_name(t)) == tap)
+}
+
+pub(crate) fn known_here(ctx: &Ctx, tap: &str) -> bool {
+    listed_here(ctx, tap) || tapped(ctx).iter().any(|(name, _)| tap_key(name) == tap)
 }
 
 pub(crate) fn tap_key(name: &str) -> String {
@@ -300,6 +331,20 @@ impl Source {
     }
 }
 
+pub struct TrustSteps {
+    pub look: String,
+    pub command: String,
+}
+
+impl TrustSteps {
+    pub fn by_name(name: &str) -> Self {
+        TrustSteps {
+            look: "look at what it offers".into(),
+            command: format!("brew trust --tap {}", shell_quote(name)),
+        }
+    }
+}
+
 struct Trusting<'a> {
     ctx: &'a Ctx<'a>,
     entries: Vec<(String, String)>,
@@ -312,6 +357,30 @@ impl<'a> Trusting<'a> {
             ctx,
             entries,
             there: tapped(ctx),
+        }
+    }
+
+    fn steps(&self, tap: &str) -> TrustSteps {
+        let sources = self.sources(tap);
+        let away = sources
+            .first()
+            .filter(|s| s.custom && self.tapped_at(tap).is_none());
+        let Some(source) = away else {
+            return TrustSteps::by_name(tap);
+        };
+        if crate::agent::without_secrets(&source.remote) == source.remote {
+            return TrustSteps::by_name(&source.remote);
+        }
+        let mut listed = self.ctx.desired.taps.iter().map(|t| t.name.as_str());
+        let name = listed.find(|name| tap_key(name) == tap).unwrap_or(tap);
+        let steps = TrustSteps::by_name(tap);
+        TrustSteps {
+            look: format!(
+                "add it with `heimr apply packages {}`, {}",
+                shell_quote(&format!("tap/{name}")),
+                steps.look
+            ),
+            ..steps
         }
     }
 
@@ -382,13 +451,19 @@ fn marked_trusted(ctx: &Ctx, tap: &str) -> bool {
     taps.peek().is_some() && taps.all(|t| t.trusted)
 }
 
+fn trust_switched_off(ctx: &Ctx) -> bool {
+    ctx.sys
+        .env_var("HOMEBREW_NO_REQUIRE_TAP_TRUST")
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
 pub fn untrusted_casks(ctx: &Ctx, names: &[&str]) -> Vec<String> {
     let foreign: Vec<(&str, String, String)> = names
         .iter()
         .filter_map(|full| split_full(full).map(|(tap, item)| (*full, tap, item)))
         .filter(|(_, tap, _)| !marked_trusted(ctx, tap))
         .collect();
-    if foreign.is_empty() {
+    if foreign.is_empty() || trust_switched_off(ctx) {
         return vec![];
     }
     let entries = match trust_list(ctx) {
@@ -404,6 +479,52 @@ pub fn untrusted_casks(ctx: &Ctx, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
+pub fn trust_steps(ctx: &Ctx, tap: &str) -> TrustSteps {
+    Trusting::new(ctx, vec![]).steps(&tap_key(tap))
+}
+
+pub fn untrusted_taps(ctx: &Ctx) -> Vec<(String, TrustSteps)> {
+    let d = &ctx.desired;
+    let formulae = d.formulae.iter().map(|f| ("--formula", f));
+    let casks = d.casks.iter().map(|c| ("--cask", &c.name));
+    let items: Vec<(&str, String, String)> = formulae
+        .chain(casks)
+        .filter_map(|(flag, full)| split_full(full).map(|(tap, item)| (flag, tap, item)))
+        .collect();
+    let named = items.iter().map(|(_, tap, _)| tap.clone());
+    let listed = d.taps.iter().map(|t| tap_key(&t.name));
+    let foreign: BTreeSet<String> = listed
+        .chain(named)
+        .filter(|tap| !default_tap(tap) && !marked_trusted(ctx, tap))
+        .collect();
+    if foreign.is_empty() || trust_switched_off(ctx) {
+        return vec![];
+    }
+    let Some(entries) = trusted_entries(ctx) else {
+        return vec![];
+    };
+    let trusting = Trusting::new(ctx, entries);
+    let each_trusted = |tap: &String| {
+        let mut own = items.iter().filter(|(_, t, _)| t == tap).peekable();
+        own.peek().is_some() && own.all(|(flag, _, item)| trusting.item(flag, tap, item))
+    };
+    foreign
+        .into_iter()
+        .filter(|tap| !trusting.tap(tap) && !each_trusted(tap))
+        .map(|tap| {
+            let steps = trusting.steps(&tap);
+            (tap, steps)
+        })
+        .collect()
+}
+
+fn cask_file(ctx: &Ctx, root: &Path, token: &str) -> Option<PathBuf> {
+    ruby_files(ctx, &root.join(casks::DIR))
+        .into_iter()
+        .find(|(name, _)| name == token)
+        .map(|(_, path)| path)
+}
+
 pub fn own_casks_behind(ctx: &Ctx, tokens: &[&str]) -> Vec<String> {
     let Some((own, _)) = &ctx.tap else {
         return vec![];
@@ -415,7 +536,7 @@ pub fn own_casks_behind(ctx: &Ctx, tokens: &[&str]) -> Vec<String> {
         return vec![];
     };
     let read = |root: &Path, token: &str| {
-        let file = root.join(casks::DIR).join(format!("{token}.rb"));
+        let file = cask_file(ctx, root, token)?;
         ctx.sys.read(&file).ok().flatten()
     };
     let behind = || -> Vec<String> {
@@ -434,7 +555,76 @@ pub fn own_casks_behind(ctx: &Ctx, tokens: &[&str]) -> Vec<String> {
         &["-C", &place, "pull", "--ff-only", "--quiet"],
         &crate::runner::BREW_ENV,
     );
+    crate::answers::forget();
     behind()
+}
+
+pub fn follow_checked_copy(ctx: &Ctx) {
+    let derived = ctx
+        .config
+        .root
+        .tap
+        .as_ref()
+        .is_some_and(|t| t.url.is_none());
+    let Some((name, url)) = ctx.tap.as_ref().filter(|_| derived) else {
+        return;
+    };
+    let Some((_, dir)) = tapped(ctx)
+        .into_iter()
+        .find(|(tap, _)| tap.eq_ignore_ascii_case(name))
+    else {
+        return;
+    };
+    let place = dir.to_string_lossy();
+    let git = |args: &[&str]| -> Option<String> {
+        let full = [&["-C", place.as_ref()], args].concat();
+        let o = ctx.sys.run("git", &full).ok().filter(|o| o.ok())?;
+        Some(o.stdout_str().trim().to_string())
+    };
+    let current = git(&["remote", "get-url", "origin"]);
+    if current.as_deref() != Some(url.as_str()) {
+        if git(&["remote", "set-url", "origin", url]).is_none() {
+            crate::ui::warn(&format!(
+                "the tap {name} still takes its casks from {}; git -C {place} remote set-url origin {url} points it at the copy heimr checks",
+                crate::agent::without_credentials(&current.unwrap_or_default())
+            ));
+            return;
+        }
+        let _ = ctx.sys.run("brew", &["trust", "--tap", name]);
+        crate::ui::note(&format!(
+            "the tap {name} now takes its casks from {url}, the copy heimr checks, and no longer from the remote"
+        ));
+    }
+    if let Err(why) = match_checked_copy(&git, name) {
+        crate::ui::warn(&format!(
+            "the tap {name} could not be set to the commit heimr checked, because {why}; its casks may differ from those in {url}"
+        ));
+    }
+}
+
+fn match_checked_copy(
+    git: &dyn Fn(&[&str]) -> Option<String>,
+    name: &str,
+) -> std::result::Result<(), &'static str> {
+    git(&["fetch", "--quiet", "--no-tags", "origin", "HEAD"])
+        .ok_or("git could not fetch from there")?;
+    let checked = git(&["rev-parse", "FETCH_HEAD"]).ok_or("git could not read that commit")?;
+    let edits = git(&["status", "--porcelain", "--untracked-files=no"])
+        .ok_or("git could not read its state")?;
+    if !edits.is_empty() {
+        return Err("files in it were edited by hand");
+    }
+    if git(&["rev-parse", "HEAD"]).as_deref() == Some(checked.as_str()) {
+        return Ok(());
+    }
+    let forward = git(&["merge-base", "--is-ancestor", "HEAD", &checked]).is_some();
+    git(&["reset", "--hard", "--quiet", &checked]).ok_or("git could not change it")?;
+    if !forward {
+        crate::ui::note(&format!(
+            "the tap {name} held commits that are not in the copy heimr checks; it is back at the checked one"
+        ));
+    }
+    Ok(())
 }
 
 pub fn remote_of(ctx: &Ctx, tap: &str) -> Option<String> {
@@ -450,11 +640,21 @@ pub fn remote_of(ctx: &Ctx, tap: &str) -> Option<String> {
         .ok()
         .filter(|o| o.ok())?;
     let url = out.stdout_str().trim().to_string();
-    let (user, short) = name.split_once('/')?;
-    let usual = format!("github.com/{user}/homebrew-{short}").to_lowercase();
-    let plain = url.to_lowercase();
-    let plain = plain.trim_end_matches(".git");
-    (!url.is_empty() && !plain.ends_with(&usual)).then_some(url)
+    let usual = same_address(&name, Some(&url), None) && !over_ssh(&url);
+    (!url.is_empty() && !usual).then(|| crate::agent::without_login(&url))
+}
+
+pub fn listed_value(ctx: &Ctx, tap: &str) -> std::result::Result<toml_edit::Value, String> {
+    let Some(url) = remote_of(ctx, tap) else {
+        return Ok(tap.into());
+    };
+    if let Some(why) = crate::secrets::texts_left_here(ctx, &[&url]) {
+        return Err(format!("the address of the tap {tap} on this Mac {why}"));
+    }
+    let mut t = toml_edit::InlineTable::new();
+    t.insert("name", tap.into());
+    t.insert("url", url.into());
+    Ok(toml_edit::Value::InlineTable(t))
 }
 
 pub fn own_casks(ctx: &Ctx) -> Vec<TapPkg> {

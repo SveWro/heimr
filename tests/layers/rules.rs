@@ -353,7 +353,8 @@ fn a_copy_above_the_target_goes_when_the_other_mac_then_reads_the_captured_conte
     sys.add_file(Path::new("/repo/files/profiles/k/app.toml"), b"mine\n");
     sys.add_file(Path::new("/repo/files/profiles/l/app.toml"), b"l\n");
     sys.add_file(Path::new("/Users/test/app.toml"), b"mine\n");
-    committed(&sys, &["files/home/app.toml", "files/profiles/k/app.toml"]);
+    let copies = ["home", "profiles/k", "profiles/l"];
+    committed(&sys, &copies.map(|c| format!("files/{c}/app.toml")));
     let (_, mut state) = load_as(&sys, "Air");
     state.set("files/app.toml", format!("sha256:{}", sha256(b"l\n")));
     state.save(&sys).unwrap();
@@ -405,6 +406,24 @@ fn a_copy_stays_when_a_mac_outside_the_target_would_only_match_by_chance() {
     assert_eq!(text("profiles/p/app.toml").as_deref(), Some("mine\n"));
     assert_eq!(text("profiles/l/app.toml").as_deref(), Some("l\n"));
     assert_eq!(text("profiles/k/app.toml").as_deref(), Some("mine\n"));
+}
+
+#[test]
+fn a_copy_that_only_differs_in_its_executable_bit_names_the_other_mac() {
+    let sys = setup_as(
+        "Air",
+        "[machine.Air]\nprofiles = [\"work\"]\n\n[machine.Mini]\nprofiles = [\"work\"]\n\n[profile.work]\n",
+    );
+    sys.add_file_mode(Path::new("/repo/files/home/bin/tool"), b"t\n", 0o644);
+    sys.add_file_mode(
+        Path::new("/repo/files/profiles/work/bin/tool"),
+        b"t\n",
+        0o755,
+    );
+    sys.add_file_mode(Path::new("/Users/test/bin/tool"), b"t\n", 0o644);
+    let notes =
+        crate::support::capture_notes(&sys, "Air", "files", Some("bin/tool"), Some(Layer::Shared));
+    assert!(notes.contains("and on Mini"), "{notes}");
 }
 
 #[test]
@@ -539,6 +558,14 @@ fn gen_items(rng: &mut Rng, out: &mut Vec<(Vec<String>, String)>) {
             out.push((
                 vec!["defaults_reset".into(), q(d)],
                 format!("[{}]", v.join(", ")),
+            ));
+        }
+        if rng.chance(20) {
+            let k = KEYS[rng.below(KEYS.len())];
+            let mark = if rng.chance(35) { "-" } else { "" };
+            out.push((
+                vec!["defaults_host_reset".into(), q(d)],
+                format!("[\"{mark}{k}\"]"),
             ));
         }
         if rng.chance(12) {
@@ -812,11 +839,10 @@ fn remover(area: &str, id: &str) -> Remover {
             let sec = if host { "defaults_host" } else { "defaults" };
             Box::new(move |t| {
                 let unreset = format!("-{key}");
+                let resets = format!("{sec}_reset");
                 let value = tomlutil::remove_key(t, &[sec, &domain], &key);
-                let reset =
-                    !host && tomlutil::remove_from_array(t, &["defaults_reset"], &domain, &key);
-                let cancel =
-                    !host && tomlutil::remove_from_array(t, &["defaults_reset"], &domain, &unreset);
+                let reset = tomlutil::remove_from_array(t, &[&resets], &domain, &key);
+                let cancel = tomlutil::remove_from_array(t, &[&resets], &domain, &unreset);
                 value || reset || cancel
             })
         }
@@ -909,7 +935,7 @@ fn slices_resolve_like_the_whole_file() {
         }
         let mut rng = Rng::new(seed ^ 0xabcdef);
         for (area, id) in pool() {
-            let sliced = areas::resolved_values(&doc, &machines, &eid(area, &id));
+            let sliced = areas::resolved_values(&c, &doc, &machines, &eid(area, &id));
             let full = full_values(&doc.to_string(), &machines, area, &id);
             checked += 1;
             if sliced != full {
@@ -945,7 +971,7 @@ fn slices_resolve_like_the_whole_file() {
                 }
                 let mut w2 = whole.clone();
                 tomlutil::keep_layer_headers(&mut w2);
-                let a = areas::resolved_values(&slice, &machines, &eid(area, &id));
+                let a = areas::resolved_values(&c, &slice, &machines, &eid(area, &id));
                 let b = full_values(&w2.to_string(), &machines, area, &id);
                 if a != b || hits_w != hits_s {
                     failures.push(format!(
@@ -986,7 +1012,7 @@ fn hand_written_layer_shapes_resolve_like_the_whole_file() {
         let c = Config::parse(text).expect("config");
         let machines = c.machine_names();
         for (area, id) in pool() {
-            let sliced = areas::resolved_values(&doc, &machines, &eid(area, &id));
+            let sliced = areas::resolved_values(&c, &doc, &machines, &eid(area, &id));
             let full = full_values(text, &machines, area, &id);
             assert_eq!(sliced, full, "{area} {id}\n{text}");
         }
@@ -1112,6 +1138,46 @@ fn a_domain_header_without_quotes_is_refused_instead_of_written_as_com() {
 }
 
 #[test]
+fn an_inline_dictionary_in_a_domain_without_dots_is_a_value() {
+    let refused = |text: &str| Config::parse(text).unwrap().desired_for("Pro").is_err();
+    for section in ["defaults", "defaults_host"] {
+        assert!(!refused(&format!(
+            "[{section}.kitty]\nfont = {{ family = \"Iosevka\" }}\n"
+        )));
+        assert!(refused(&format!(
+            "[{section}.kitty.font]\nfamily = \"Iosevka\"\n"
+        )));
+        assert!(refused(&format!(
+            "[{section}]\nkitty.font = {{ family = \"Iosevka\" }}\n"
+        )));
+        assert!(refused(&format!(
+            "[{section}.kitty]\nfont.family = \"Iosevka\"\n"
+        )));
+    }
+}
+
+#[test]
+fn a_dotted_key_in_a_domain_without_dots_is_called_a_key() {
+    let refused = |text: &str| {
+        Config::parse(text)
+            .unwrap()
+            .desired_for("Pro")
+            .unwrap_err()
+            .to_string()
+    };
+    for (domain, key) in [("\"pbs\"", "ui.compact"), ("kitty", "font.family")] {
+        let message = refused(&format!("[defaults.{domain}]\n{key} = true\n"));
+        assert!(
+            message.contains(&format!("\"{key}\" = <value>"))
+                && !message.contains("reads as the domain"),
+            "{message}"
+        );
+    }
+    let message = refused("[defaults.com]\napple.dock.autohide = true\n");
+    assert!(message.contains("reads as the domain \"com\""), "{message}");
+}
+
+#[test]
 fn a_key_with_dots_without_quotes_is_refused() {
     let refused = |text: &str| {
         Config::parse(text)
@@ -1164,4 +1230,14 @@ fn a_dotted_key_is_refused_whatever_its_first_part_and_a_dictionary_is_allowed()
     ] {
         assert_eq!(refused(allowed), None, "{allowed}");
     }
+}
+
+#[test]
+fn a_long_list_of_profiles_is_ordered_in_linear_time() {
+    let many: Vec<String> = (0..60_000).map(|i| format!("p{i}")).collect();
+    let start = std::time::Instant::now();
+    let chain = layers::chain(&many, "Air");
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    assert_eq!(chain.len(), 60_002);
+    assert_eq!(chain[1], Layer::Profile("p0".into()));
 }

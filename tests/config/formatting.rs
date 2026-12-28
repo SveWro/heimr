@@ -417,6 +417,42 @@ fn emptied_lists_and_tables_keep_their_comments() {
 }
 
 #[test]
+fn a_comment_behind_an_emptied_list_or_table_stays() {
+    for (config, kept) in [
+        (
+            "[machine.Air.packages]\nformulae = [\"rust\"] # tools\n",
+            "formulae = [] # tools",
+        ),
+        (
+            "[machine.Air.packages] # tools\nformulae = [\"rust\"]\n",
+            "[machine.Air.packages] # tools",
+        ),
+        (
+            "[machine.Air]\npackages = { formulae = [\"rust\"] } # tools\n",
+            "# tools",
+        ),
+    ] {
+        let mut doc: toml_edit::DocumentMut = config.parse().unwrap();
+        let air = heimr::tomlutil::Layer::Machine("Air".into());
+        let table = heimr::tomlutil::layer_table_mut(&mut doc, &air, false).unwrap();
+        assert!(heimr::tomlutil::remove_from_array(
+            table,
+            &["packages"],
+            "formulae",
+            "rust"
+        ));
+        let left = doc.to_string();
+        assert!(left.contains(kept) && !left.contains("rust"), "{left}");
+    }
+    let mut doc: toml_edit::DocumentMut = "[defaults.\"dev.t\"] # keep\nk = 1\n".parse().unwrap();
+    let shared = heimr::tomlutil::Layer::Shared;
+    assert!(heimr::tomlutil::remove_default(
+        &mut doc, &shared, "defaults", "dev.t", "k"
+    ));
+    assert_eq!(doc.to_string(), "[defaults.\"dev.t\"] # keep\n");
+}
+
+#[test]
 fn duplicate_spacers_keep_their_comments() {
     use heimr::tomlutil::set_string_array;
     use toml_edit::DocumentMut;
@@ -534,8 +570,18 @@ fn a_machine_header_survives_set_and_unset() {
         "{t}"
     );
     {
-        let (ctx, _) = load(&sys);
-        heimr::edit::unset(&ctx, "com.apple.dock", "tilesize", false, None).unwrap();
+        let (ctx, mut state) = load(&sys);
+        heimr::edit::unset(
+            &ctx,
+            &mut state,
+            heimr::edit::Unsetting {
+                domain: "com.apple.dock",
+                key: "tilesize",
+                host: false,
+                app: None,
+            },
+        )
+        .unwrap();
     }
     let t = text(&sys);
     assert!(
@@ -544,6 +590,56 @@ fn a_machine_header_survives_set_and_unset() {
     );
     assert!(!t.contains("machine.Air.defaults"), "{t}");
     assert!(Ctx::load(&sys, Some(PathBuf::from("/repo")), Some("Air".into()), None).is_ok());
+}
+
+#[test]
+fn a_new_section_goes_below_the_dotted_keys_of_its_machine() {
+    for above in [
+        "[machine.Mini.defaults.\"com.apple.dock\"]\nautohide = true\n",
+        "[[machine.Mini.packages.appstore]]\nname = \"A\"\nid = 1\n\n[[machine.Mini.packages.appstore]]\nname = \"B\"\nid = 2\n",
+    ] {
+        new_sections_for_air(&format!("{above}\n[machine]\nAir.ssh = \"air.local\"\n"));
+    }
+}
+
+fn new_sections_for_air(config: &str) {
+    let sys = setup_as("Air", config);
+    sys.set_plist("defaults export com.apple.dock -", &dict(&[]));
+    let (ctx, mut state) = load(&sys);
+    heimr::edit::set(
+        &ctx,
+        &mut state,
+        Setting::new("com.apple.dock", "tilesize", "48"),
+        Some("machine:Air"),
+    )
+    .unwrap();
+    assert_eq!(
+        text(&sys),
+        format!("{config}\n[machine.Air.defaults.\"com.apple.dock\"]\ntilesize = 48\n")
+    );
+
+    let sys = setup_as("Air", config);
+    let (ctx, mut state) = load(&sys);
+    heimr::search::add(
+        &ctx,
+        &mut state,
+        "iina",
+        AddOptions::default().kind(Some("cask")),
+        "machine:Air",
+    )
+    .unwrap();
+    assert_eq!(
+        text(&sys),
+        format!("{config}\n[machine.Air.packages]\ncasks = [\"iina\"]\n")
+    );
+
+    let mut doc: DocumentMut = config.parse().unwrap();
+    let air = Layer::Machine("Air".into());
+    heimr::tomlutil::push_reset(&mut doc, &air, "com.apple.dock", "tilesize").unwrap();
+    assert_eq!(
+        heimr::tomlutil::written(config, &doc),
+        format!("{config}\n[machine.Air.defaults_reset]\n\"com.apple.dock\" = [\"tilesize\"]\n")
+    );
 }
 
 #[test]

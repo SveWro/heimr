@@ -1,13 +1,19 @@
 use super::*;
 use crate::areas::packages::PackageKind;
-use crate::taps::{remote_like, trusted_entries};
+use crate::areas::system::{login_shell_from, OTHER_SHELL};
+use crate::services::{still_declared, Services, Stopped};
+use crate::taps::{remote_like, same_place, trusted_entries};
 
 pub fn prune(ctx: &Ctx, options: crate::prune::PruneOptions) -> Result<i32> {
-    let crate::prune::PruneOptions { zap, yes } = options;
+    let crate::prune::PruneOptions { zap, yes, .. } = options;
     if !ctx.is_managed(AreaKind::Packages) {
         bail!("packages are not managed on this Mac (manage.packages = false); nothing to prune");
     }
-    let text = prune_brewfile(ctx)?;
+    let PruneFile {
+        text,
+        borrowed,
+        shell,
+    } = prune_brewfile(ctx)?;
     let file = ctx.sys.temp_file("Brewfile", text.as_bytes(), 0o600)?;
     let path = file.to_string_lossy().into_owned();
     let run = Pruning {
@@ -15,27 +21,11 @@ pub fn prune(ctx: &Ctx, options: crate::prune::PruneOptions) -> Result<i32> {
         file,
         path,
         zap,
+        borrowed,
     };
-    let found = match run.preview() {
-        Ok(found) => found,
-        Err(e) => {
-            run.forget();
-            return Err(e);
-        }
-    };
-    if !found.answered {
-        run.forget();
-        bail!(
-            "brew bundle cleanup failed, so heimr cannot tell what is left to remove{}",
-            if found.why.is_empty() {
-                String::new()
-            } else {
-                format!(": {}", found.why)
-            }
-        );
-    }
+    let found = run.found().inspect_err(|_| run.forget())?;
     let count: usize = found.groups.iter().map(|(_, names)| names.len()).sum();
-    let alone = note_left_alone(ctx);
+    let alone = note_left_alone(ctx) || shell;
     if count == 0 && !found.cleanup {
         run.forget();
         ui::done(Mark::Ok, nothing_to_remove(alone));
@@ -46,17 +36,43 @@ pub fn prune(ctx: &Ctx, options: crate::prune::PruneOptions) -> Result<i32> {
         ui::tilde(&ctx.home, &ctx.repo),
         ctx.machine
     ));
-    show_found(&found);
+    show_found(&found, count, alone);
+    if zap {
+        zap_notes(ctx, &found.groups).inspect_err(|_| run.forget())?;
+    }
+    let services = services_of(ctx, &found.groups);
     if !yes {
         run.forget();
-        return Ok(preview_only(&found.groups, zap));
+        services.show();
+        still_declared(ctx, &formulae_of(&found.groups));
+        return Ok(preview_only(zap, count));
     }
     if count > 0 && ctx.desired.formulae.is_empty() && ctx.desired.casks.is_empty() {
         run.forget();
-        ui::failure(&nothing_listed(ctx, count));
+        ui::failure(&nothing_listed(ctx, count, zap));
         return Ok(2);
     }
-    run.remove(found)
+    match services.stop_first(ctx) {
+        Ok(stopped) => {
+            still_declared(ctx, &formulae_of(&found.groups));
+            run.remove(found, stopped)
+        }
+        Err(code) => {
+            run.forget();
+            Ok(code)
+        }
+    }
+}
+
+fn services_of(ctx: &Ctx, groups: &Groups) -> Services {
+    Services::of(ctx, &formulae_of(groups))
+}
+
+fn formulae_of(groups: &Groups) -> Vec<&str> {
+    let formulae = groups.iter().filter(|(kind, _)| kind == "formulae");
+    formulae
+        .flat_map(|(_, names)| names.iter().map(String::as_str))
+        .collect()
 }
 
 fn nothing_to_remove(alone: bool) -> &'static str {
@@ -81,7 +97,32 @@ fn cleaned_by_homebrew(ctx: &Ctx, kind: PackageKind) -> bool {
 }
 
 fn note_left_alone(ctx: &Ctx) -> bool {
-    let entries = packages::Packages.entries(ctx).unwrap_or_default();
+    let entries = packages::Packages.entries(ctx).unwrap_or_else(|e| {
+        ui::warn(&format!(
+            "heimr could not read what else is installed, so it does not list what it leaves alone: {e}"
+        ));
+        Vec::new()
+    });
+    let not_loaded = |e: &&Entry| {
+        let note = e.note.as_deref().unwrap_or_default();
+        e.repo.is_none() && note.contains(packages::NOT_LOADED)
+    };
+    let unseen: Vec<&str> = entries
+        .iter()
+        .filter(not_loaded)
+        .map(|e| e.label.as_str())
+        .collect();
+    if !unseen.is_empty() {
+        let (them, go) = if unseen.len() == 1 {
+            ("it", "it goes")
+        } else {
+            ("them", "they go")
+        };
+        ui::note(&format!(
+            "left alone: {}; Homebrew does not read {them} on this Mac, so {go} only by name, as in heimr prune <name>",
+            unseen.join(", ")
+        ));
+    }
     let alone: Vec<String> = entries
         .iter()
         .filter(|e| e.repo.is_none() && e.unreadable.is_none())
@@ -102,14 +143,14 @@ fn note_left_alone(ctx: &Ctx) -> bool {
     }
     if !crates.is_empty() {
         ui::note(&format!(
-            "left alone: {}; cargo uninstall <name> removes a crate",
+            "left alone: {}; Cargo crates go only by name, as in heimr prune <name>",
             crates.join(", ")
         ));
     }
-    !(named.is_empty() && crates.is_empty())
+    !(named.is_empty() && crates.is_empty() && unseen.is_empty())
 }
 
-fn nothing_listed(ctx: &Ctx, count: usize) -> ui::Failure {
+fn nothing_listed(ctx: &Ctx, count: usize, zap: bool) -> ui::Failure {
     ui::Failure {
         what: "Nothing removed".into(),
         why: vec![format!(
@@ -119,7 +160,11 @@ fn nothing_listed(ctx: &Ctx, count: usize) -> ui::Failure {
         )],
         commands: vec![
             "heimr capture packages".into(),
-            "heimr prune <name> --yes".into(),
+            if zap {
+                "heimr prune <name> --zap --yes".into()
+            } else {
+                "heimr prune <name> --yes".into()
+            },
         ],
     }
 }
@@ -141,8 +186,12 @@ fn own_lines(ctx: &Ctx, installed: &packages::Installed, text: &str) -> Vec<Stri
         .formulae
         .iter()
         .filter(|f| {
-            let short = f.rsplit('/').next().unwrap_or(f);
-            short == "heimr" || needed.contains(&f.as_str())
+            crate::prune::is_heimr(f)
+                || needed.contains(&f.as_str())
+                || (f.as_str() == "rustup" && needed.contains(&"rust"))
+                || f.split_once('@').is_some_and(|(tool, _)| {
+                    ["go", "node"].contains(&tool) && needed.contains(&tool)
+                })
         })
         .collect();
     names.sort();
@@ -150,8 +199,17 @@ fn own_lines(ctx: &Ctx, installed: &packages::Installed, text: &str) -> Vec<Stri
         .into_iter()
         .map(|f| format!("brew {}", packages::rb(f)))
         .collect();
-    if !d.vscode.is_empty() && installed.casks.contains("visual-studio-code") {
-        lines.push(format!("cask {}", packages::rb("visual-studio-code")));
+    lines.extend(renamed_lines(d, installed));
+    lines.extend(versioned_lines(ctx, installed));
+    if !d.npm.is_empty() {
+        lines.push(format!("npm {}", packages::rb("corepack")));
+    }
+    if !d.vscode.is_empty() {
+        lines.extend(
+            packages::editor_casks(ctx.sys, installed)
+                .into_iter()
+                .map(|cask| format!("cask {}", packages::rb(cask))),
+        );
     }
     lines
         .into_iter()
@@ -159,14 +217,106 @@ fn own_lines(ctx: &Ctx, installed: &packages::Installed, text: &str) -> Vec<Stri
         .collect()
 }
 
-fn prune_brewfile(ctx: &Ctx) -> Result<String> {
-    let mut text = packages::brewfile(&ctx.desired, &ctx.home, None);
-    let installed = packages::read_installed(ctx.sys)?;
+fn renamed_lines(d: &crate::config::Desired, installed: &packages::Installed) -> Vec<String> {
+    let formulae = d.formulae.iter().map(|f| (PackageKind::Formula, "brew", f));
+    let casks = d.casks.iter().map(|c| (PackageKind::Cask, "cask", &c.name));
+    formulae
+        .chain(casks)
+        .filter_map(|(kind, word, listed)| {
+            let real = installed.installed_as(kind, listed)?;
+            Some(format!("{word} {}", packages::rb(&real)))
+        })
+        .collect()
+}
+
+fn listed_tools(d: &crate::config::Desired) -> [(PackageKind, &Vec<String>); 4] {
+    [
+        (PackageKind::Vscode, &d.vscode),
+        (PackageKind::Go, &d.go),
+        (PackageKind::Npm, &d.npm),
+        (PackageKind::Uv, &d.uv),
+    ]
+}
+
+fn versioned_lines(ctx: &Ctx, installed: &packages::Installed) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (kind, listed) in listed_tools(&ctx.desired) {
+        let here: Vec<&String> = listed
+            .iter()
+            .filter_map(|name| installed.listed_with_version(kind, name))
+            .collect();
+        if here.is_empty() {
+            continue;
+        }
+        let spelled = match kind {
+            PackageKind::Uv => packages::uv_spellings(ctx.sys),
+            _ => Vec::new(),
+        };
+        for name in here {
+            let dumped = spelled.iter().find(|(bare, _)| bare == name);
+            let kept = match kind {
+                PackageKind::Vscode => name.to_lowercase(),
+                _ => dumped.map_or(name, |(_, dump)| dump).clone(),
+            };
+            lines.push(format!("{kind} {}", packages::rb(&kept)));
+        }
+    }
+    lines
+}
+
+fn refuse_unread(ctx: &Ctx, installed: &packages::Installed) -> Result<()> {
+    let versioned = |kind: PackageKind| {
+        listed_tools(&ctx.desired).iter().any(|(k, listed)| {
+            let mut names = listed.iter();
+            *k == kind && names.any(|n| packages::listed_version(kind, n).is_some())
+        })
+    };
+    let silent: Vec<&str> = installed
+        .unread()
+        .into_iter()
+        .filter(|(kind, _)| cleaned_by_homebrew(ctx, *kind))
+        .filter(|(kind, _)| !ctx.desired.ignore.is_empty() || versioned(*kind))
+        .map(|(_, source)| source)
+        .collect();
+    if silent.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "heimr could not read what is installed from {}, so it cannot keep what is listed there with a version or under ignore; nothing was removed",
+        silent.join(", ")
+    )
+}
+
+struct PruneFile {
+    text: String,
+    borrowed: Vec<String>,
+    shell: bool,
+}
+
+fn prune_brewfile(ctx: &Ctx) -> Result<PruneFile> {
+    let mut installed = packages::read_installed(ctx.sys)?;
+    packages::follow_aliases(ctx, &mut installed);
+    refuse_unread(ctx, &installed)?;
+    let (desired, mut taps) = loadable(ctx, &installed);
+    let mut text = packages::brewfile(&desired, &ctx.home, None);
     if !ctx.desired.uv.is_empty() {
         text = uv_as_dumped(ctx, text);
     }
     let (mut lines, kept) = ignored_lines(ctx, &installed);
     lines.extend(own_lines(ctx, &installed, &text));
+    let shell = login_shell_line(ctx, &installed).filter(|(line, _)| {
+        let mut all = text.lines().chain(lines.iter().map(String::as_str));
+        !all.any(|l| l == line)
+    });
+    if let Some((line, formula)) = &shell {
+        lines.push(line.clone());
+        taps.extend(formula.rsplit_once('/').map(|(tap, _)| tap.to_string()));
+    }
+    lines.retain(|line| !not_loaded_line(&installed, line));
+    taps.retain(|tap| !has_tap_line(&text, tap));
+    let mut taps: Vec<String> = taps.into_iter().collect();
+    taps.sort();
+    lines.extend(taps.iter().map(|tap| format!("tap {}", packages::rb(tap))));
     for line in &lines {
         text.push_str(line);
         text.push('\n');
@@ -177,7 +327,114 @@ fn prune_brewfile(ctx: &Ctx) -> Result<String> {
             kept.join(", ")
         ));
     }
-    Ok(text)
+    if let Some((_, formula)) = &shell {
+        note_login_shell(formula);
+    }
+    let borrowed = keep_needed(&installed, &mut text);
+    Ok(PruneFile {
+        text,
+        borrowed,
+        shell: shell.is_some(),
+    })
+}
+
+fn login_shell_line(ctx: &Ctx, installed: &packages::Installed) -> Option<(String, String)> {
+    let ids = installed.versions.keys();
+    let formulae: Vec<&str> = ids
+        .filter_map(|id| id.package_of(PackageKind::Formula))
+        .collect();
+    let (formula, _) = login_shell_from(ctx.sys, &formulae)?;
+    let formula = installed.real_formula(&formula).unwrap_or(formula);
+    Some((format!("brew {}", packages::rb(&formula)), formula))
+}
+
+fn note_login_shell(formula: &str) {
+    ui::note(&format!(
+        "kept because it is your login shell: {formula}; without it new terminal windows and SSH sessions do not start. To remove it, switch to another shell with {OTHER_SHELL} first"
+    ));
+}
+
+fn loadable(
+    ctx: &Ctx,
+    installed: &packages::Installed,
+) -> (crate::config::Desired, HashSet<String>) {
+    let mut desired = ctx.desired.clone();
+    let mut unread: Vec<String> = installed.not_loaded.clone();
+    let from_tap = |name: &str| name.split('/').count() == 3;
+    desired.casks.retain(|c| {
+        let absent = from_tap(&c.name) && !installed.is_cask_name(&c.name);
+        if absent {
+            unread.push(c.name.to_lowercase());
+        }
+        !absent
+    });
+    desired.formulae.retain(|f| {
+        let absent = from_tap(f) && !installed.has_formula(f);
+        if absent {
+            unread.push(f.to_lowercase());
+        }
+        !absent && !installed.is_not_loaded(f)
+    });
+    let taps = unread
+        .iter()
+        .filter_map(|full| full.rsplit_once('/'))
+        .map(|(tap, _)| tap.to_string())
+        .collect();
+    (desired, taps)
+}
+
+fn has_tap_line(text: &str, tap: &str) -> bool {
+    let start = format!("tap {}", packages::rb(tap));
+    text.to_lowercase().lines().any(|l| {
+        l.strip_prefix(&start)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(','))
+    })
+}
+
+fn keep_needed(installed: &packages::Installed, text: &mut String) -> Vec<String> {
+    let listed: HashSet<String> = text
+        .lines()
+        .filter_map(|l| l.strip_prefix("brew \"")?.strip_suffix('"'))
+        .filter_map(|name| installed.real_formula(name))
+        .collect();
+    let stays = |name: &str| listed.contains(name);
+    let mut borrowed = Vec::new();
+    let mut because: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, users) in installed.kept_for_not_loaded() {
+        if stays(&name) {
+            continue;
+        }
+        text.push_str(&format!("brew {}\n", packages::rb(&name)));
+        if !installed.needed_by(&name).into_iter().any(stays) {
+            let users = users.join(", ");
+            because.entry(users).or_default().push(name.clone());
+        }
+        if installed.came_along.contains(&name) {
+            borrowed.push(name);
+        }
+    }
+    for (users, names) in because {
+        let verb = if users.contains(", ") {
+            "need"
+        } else {
+            "needs"
+        };
+        let them = if names.len() == 1 { "it" } else { "them" };
+        ui::note(&format!(
+            "kept because {users} {verb} {them}: {}",
+            names.join(", ")
+        ));
+    }
+    borrowed
+}
+
+fn not_loaded_line(installed: &packages::Installed, line: &str) -> bool {
+    installed.not_loaded.iter().any(|full| {
+        let short = full.rsplit('/').next().unwrap_or(full);
+        [full, short]
+            .iter()
+            .any(|name| line == format!("brew {}", packages::rb(name)))
+    })
 }
 
 fn uv_as_dumped(ctx: &Ctx, mut text: String) -> String {
@@ -196,7 +453,16 @@ fn uv_as_dumped(ctx: &Ctx, mut text: String) -> String {
     text
 }
 
-fn show_found(found: &Preview) {
+fn show_found(found: &Preview, count: usize, alone: bool) {
+    if count == 0 {
+        ui::note(if alone {
+            "there is no other package to remove"
+        } else {
+            "every package is in the repo"
+        });
+        ui::note("only brew cleanup runs, which deletes old versions and the download cache");
+        return;
+    }
     ui::facts(
         &found
             .groups
@@ -209,10 +475,20 @@ fn show_found(found: &Preview) {
     }
 }
 
-fn preview_only(groups: &Groups, zap: bool) -> i32 {
-    if zap && has_casks(groups) {
-        ui::note("--zap also lets Homebrew delete the leftovers that these casks list, outside your home folder too");
+fn zap_notes(ctx: &Ctx, groups: &Groups) -> Result<()> {
+    let casks: Vec<String> = groups
+        .iter()
+        .filter(|(kind, _)| kind == "casks")
+        .flat_map(|(_, names)| names.clone())
+        .collect();
+    if casks.is_empty() {
+        return Ok(());
     }
+    ui::note("--zap also lets Homebrew delete the leftovers that these casks list, outside your home folder too");
+    crate::prune::warn_before_zap(ctx, &casks)
+}
+
+fn preview_only(zap: bool, count: usize) -> i32 {
     ui::blank();
     ui::hint(
         if zap {
@@ -220,7 +496,11 @@ fn preview_only(groups: &Groups, zap: bool) -> i32 {
         } else {
             "heimr prune --yes"
         },
-        "removes what is listed above",
+        if count == 0 {
+            "runs brew cleanup"
+        } else {
+            "removes what is listed above"
+        },
     );
     ui::done(Mark::Skip, "Preview only; nothing was removed.");
     2
@@ -237,6 +517,7 @@ struct Pruning<'a> {
     file: PathBuf,
     path: String,
     zap: bool,
+    borrowed: Vec<String>,
 }
 
 impl Pruning<'_> {
@@ -262,7 +543,7 @@ impl Pruning<'_> {
         let why = if answered {
             String::new()
         } else {
-            cleanup_failure(&format!("{}\n{}", out.stderr, out.stdout_str()))
+            brew_failure(&format!("{}\n{}", out.stderr, out.stdout_str()))
         };
         Ok(Preview {
             groups,
@@ -272,11 +553,26 @@ impl Pruning<'_> {
         })
     }
 
+    fn found(&self) -> Result<Preview> {
+        let found = self.preview()?;
+        if !found.answered {
+            bail!(
+                "brew bundle cleanup failed, so heimr cannot tell what is left to remove{}",
+                if found.why.is_empty() {
+                    String::new()
+                } else {
+                    format!(": {}", found.why)
+                }
+            );
+        }
+        Ok(found)
+    }
+
     fn forget(&self) {
         let _ = self.ctx.sys.remove(&self.file);
     }
 
-    fn remove(&self, found: Preview) -> Result<i32> {
+    fn remove(&self, found: Preview, stopped: Stopped) -> Result<i32> {
         let ctx = self.ctx;
         let (apps, names) = split_apps(&found.groups);
         let items: Vec<runner::Item> = names
@@ -284,12 +580,13 @@ impl Pruning<'_> {
             .map(|n| runner::Item::new(n, n.rsplit('/').next().unwrap_or(n), ""))
             .collect();
         let args = self.removal_args(!apps.is_empty());
-        let trusted = trusted_entries(ctx);
+        let trusted = keep_trust(ctx, &names).inspect_err(|_| self.forget())?;
         let (outcome, mut reported) = if !names.is_empty() || found.cleanup {
             let rights =
                 has_casks(&found.groups).then(|| runner::Rights::ask(ctx, root_reason(&[])));
             let held = rights.as_ref().is_some_and(runner::Rights::held);
             let (o, first) = self.remove_packages(&args, &items, held);
+            self.give_back();
             (Some(o), first)
         } else {
             (None, vec![false; items.len()])
@@ -303,7 +600,7 @@ impl Pruning<'_> {
             || app_outcome.as_ref().is_some_and(|o| o.is_err());
         let kept = trusted.as_deref().map_or(0, |before| {
             let tried: HashSet<String> = names.iter().cloned().collect();
-            restore_trust(ctx, before, Some(&tried)).kept
+            restore_trust(ctx, before, Some(&tried)).map_or(0, |t| t.kept)
         });
         let after = (!failed).then(|| self.preview());
         self.forget();
@@ -331,8 +628,25 @@ impl Pruning<'_> {
             outcome,
             app_outcome,
             kept,
+            stopped,
         };
         Ok(removed.report(ctx, trusted.as_deref()))
+    }
+
+    fn give_back(&self) {
+        if self.borrowed.is_empty() {
+            return;
+        }
+        let mut args = vec!["tab", "--no-installed-on-request", "--formula"];
+        args.extend(self.borrowed.iter().map(String::as_str));
+        let marked = self.ctx.sys.run_env("brew", &args, &runner::BREW_ENV);
+        if !marked.is_ok_and(|o| o.ok()) {
+            ui::note(&format!(
+                "Homebrew now counts these as installed on request: {}; brew {} takes that back",
+                self.borrowed.join(", "),
+                args.join(" ")
+            ));
+        }
     }
 
     fn removal_args(&self, store_apps: bool) -> Vec<&str> {
@@ -489,6 +803,7 @@ struct Removed {
     outcome: Option<runner::Outcome>,
     app_outcome: Option<runner::Outcome>,
     kept: usize,
+    stopped: Stopped,
 }
 
 impl Removed {
@@ -504,10 +819,16 @@ impl Removed {
                     .map(|n| n.to_string())
                     .collect()
             });
-            let mut trust = restore_trust(ctx, before, removed.as_ref());
+            let restored = restore_trust(ctx, before, removed.as_ref());
+            if restored.is_some() {
+                let _ = ctx.sys.remove(&trust_path(ctx));
+            }
+            let mut trust = restored.unwrap_or_default();
             trust.kept += self.kept;
             trust.show();
         }
+        self.stopped
+            .note_left(|service| self.left.iter().any(|n| crate::prune::short(n) == service));
         let broken = self
             .outcome
             .iter()
@@ -580,7 +901,7 @@ impl Removed {
         }
         if tried == 0 && !skipped.is_empty() {
             ui::done(
-                Mark::Skip,
+                Mark::Warn,
                 &format!(
                     "Nothing removed; {} {} left out.",
                     n(apps, "App Store app", "App Store apps"),
@@ -610,10 +931,105 @@ impl Removed {
         ui::done(mark, &text);
         if gone < tried || broken {
             1
+        } else if !skipped.is_empty() {
+            2
         } else {
             0
         }
     }
+}
+
+fn trust_path(ctx: &Ctx) -> PathBuf {
+    ctx.state_path.with_extension("trust")
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct KeptTrust {
+    trusted: Vec<(String, String)>,
+    #[serde(default)]
+    removing: Vec<String>,
+}
+
+fn kept_trust(ctx: &Ctx) -> Option<KeptTrust> {
+    let bytes = ctx.sys.read(&trust_path(ctx)).ok()??;
+    let only_trusted = |_| {
+        serde_json::from_slice(&bytes).map(|trusted| KeptTrust {
+            trusted,
+            removing: Vec::new(),
+        })
+    };
+    serde_json::from_slice(&bytes).or_else(only_trusted).ok()
+}
+
+fn removed_since(ctx: &Ctx, kept: &KeptTrust) -> Option<HashSet<String>> {
+    let mut gone = HashSet::new();
+    for flag in ["--formula", "--cask"] {
+        let named: Vec<(&String, &str)> = kept
+            .trusted
+            .iter()
+            .filter(|(kind, _)| kind == flag)
+            .map(|(_, name)| (name, name.rsplit('/').next().unwrap_or(name)))
+            .filter(|(name, item)| {
+                let same = |r: &String| r == *name || r.rsplit('/').next() == Some(*item);
+                kept.removing.iter().any(same)
+            })
+            .collect();
+        if named.is_empty() {
+            continue;
+        }
+        let list = ctx
+            .sys
+            .run_env("brew", &["list", flag], &runner::BREW_ENV)
+            .ok()
+            .filter(|o| o.ok())?
+            .stdout_str();
+        let there: HashSet<&str> = list.split_whitespace().collect();
+        let left = named.iter().filter(|(_, item)| !there.contains(item));
+        gone.extend(left.map(|(name, _)| name.to_string()));
+    }
+    Some(gone)
+}
+
+fn keep_trust(ctx: &Ctx, names: &[String]) -> Result<Option<Vec<(String, String)>>> {
+    let Some(mut trusted) = trusted_entries(ctx) else {
+        return Ok(None);
+    };
+    let earlier = kept_trust(ctx).unwrap_or_default();
+    for entry in earlier.trusted {
+        if !trusted.contains(&entry) {
+            trusted.push(entry);
+        }
+    }
+    if !trusted.is_empty() {
+        let mut removing = earlier.removing;
+        removing.extend_from_slice(names);
+        let kept = KeptTrust { trusted, removing };
+        let text = serde_json::to_vec(&kept)?;
+        ctx.sys.write(&trust_path(ctx), &text, Some(0o600))?;
+        trusted = kept.trusted;
+    }
+    Ok(Some(trusted))
+}
+
+pub fn recover_trust(ctx: &Ctx) {
+    let Some(before) = kept_trust(ctx) else {
+        return;
+    };
+    let Some(gone) = removed_since(ctx, &before) else {
+        return;
+    };
+    let Some(mut trust) = restore_trust(ctx, &before.trusted, Some(&gone)) else {
+        return;
+    };
+    let _ = ctx.sys.remove(&trust_path(ctx));
+    let kept = std::mem::take(&mut trust.kept);
+    if kept > 0 {
+        ui::note(&format!(
+            "an earlier heimr prune was interrupted, so heimr restored Homebrew's trust in {}",
+            n(kept, "entry", "entries")
+        ));
+    }
+    trust.show();
 }
 
 fn tapped(ctx: &Ctx) -> Option<Vec<(String, String)>> {
@@ -632,7 +1048,8 @@ fn tapped(ctx: &Ctx) -> Option<Vec<(String, String)>> {
             .iter()
             .filter_map(|t| {
                 let name = t["name"].as_str()?.to_lowercase();
-                Some((name, remote_key(t["remote"].as_str().unwrap_or_default())))
+                let remote = t["remote"].as_str().unwrap_or_default();
+                Some((name, remote.to_string()))
             })
             .collect(),
     )
@@ -664,44 +1081,55 @@ struct Trust {
     kept: usize,
     lost: Vec<(String, String)>,
     gone: Vec<String>,
-    unnamed: Vec<String>,
+    unnamed: Vec<(String, String)>,
 }
 
 fn restore_trust(
     ctx: &Ctx,
     before: &[(String, String)],
     removed: Option<&HashSet<String>>,
-) -> Trust {
+) -> Option<Trust> {
     let mut trust = Trust::default();
-    let Some(now) = trusted_entries(ctx) else {
-        return trust;
-    };
+    let now = trusted_entries(ctx)?;
     let lost: Vec<&(String, String)> = before.iter().filter(|e| !now.contains(e)).collect();
     if lost.is_empty() {
-        return trust;
+        return Some(trust);
     }
     let taps = tapped(ctx);
-    for (flag, name) in lost {
-        if flag != "--tap" && remote_like(name) {
-            trust.unnamed.push(name.clone());
+    for (flag, entry) in lost {
+        let by_address = flag != "--tap" && remote_like(entry);
+        let name = match &taps {
+            None if by_address => {
+                trust.unnamed.push((flag.clone(), entry.clone()));
+                continue;
+            }
+            Some(taps) if by_address => name_in_tap(taps, entry),
+            _ => Some(entry.clone()),
+        };
+        let removed_now = removed.is_some_and(|r| r.contains(entry));
+        let back = |name: &String| !removed_now && restorable(taps.as_deref(), flag, name, removed);
+        let Some(name) = name.filter(back) else {
+            trust.gone.push(entry.clone());
             continue;
-        }
-        if !restorable(taps.as_deref(), flag, name, removed) {
-            trust.gone.push(name.clone());
-            continue;
-        }
+        };
         let ok = ctx
             .sys
-            .run_env("brew", &["trust", flag, name], &runner::BREW_ENV)
+            .run_env("brew", &["trust", flag, &name], &runner::BREW_ENV)
             .map(|o| o.ok())
             .unwrap_or(false);
         if ok {
             trust.kept += 1;
         } else {
-            trust.lost.push((flag.clone(), name.clone()));
+            trust.lost.push((flag.clone(), name));
         }
     }
-    trust
+    Some(trust)
+}
+
+fn name_in_tap(taps: &[(String, String)], entry: &str) -> Option<String> {
+    let (place, item) = entry.rsplit_once('/')?;
+    let (tap, _) = taps.iter().find(|(_, remote)| same_place(remote, place))?;
+    Some(format!("{tap}/{item}"))
 }
 
 fn restorable(
@@ -717,7 +1145,7 @@ fn restorable(
     let parts: Vec<&str> = name.split('/').collect();
     if flag == "--tap" && remote_like(name) {
         let key = remote_key(name);
-        taps.iter().any(|(_, remote)| *remote == key)
+        taps.iter().any(|(_, remote)| remote_key(remote) == key)
     } else if flag == "--tap" {
         still_tapped(name)
     } else {
@@ -747,10 +1175,10 @@ impl Trust {
                 self.gone.join(", ")
             ));
         }
-        if !self.unnamed.is_empty() {
+        for (flag, name) in &self.unnamed {
+            let item = name.rsplit('/').next().unwrap_or(name);
             ui::note(&format!(
-                "Homebrew no longer trusts {}; brew trust does not take names that contain a tap URL or path, so trust these again after you next install from that tap",
-                self.unnamed.join(", ")
+                "Homebrew no longer trusts {name}; brew trust does not take names that contain a tap URL or path, but brew trust {flag} <user>/<tap>/{item} trusts it again"
             ));
         }
     }
@@ -765,16 +1193,20 @@ struct Preview {
     why: String,
 }
 
-fn cleanup_failure(text: &str) -> String {
+pub(crate) fn brew_failure(text: &str) -> String {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
         .collect();
+    let advice = lines.iter().find(|l| l.starts_with("Run `brew trust "));
     lines
         .iter()
         .find_map(|l| l.strip_prefix("Error:"))
-        .map(|l| l.trim().to_string())
+        .map(|l| match advice {
+            Some(advice) => format!("{} {advice}", l.trim()),
+            None => l.trim().to_string(),
+        })
         .or_else(|| lines.last().map(|l| l.to_string()))
         .unwrap_or_default()
 }
@@ -814,6 +1246,10 @@ fn cleanup_groups(text: &str) -> (Groups, bool) {
         }
         if t.starts_with("Would remove") || t.starts_with("==>") || t.contains("brew cleanup") {
             cleanup = true;
+            open = false;
+            continue;
+        }
+        if t.starts_with("Would ") && app_store_id(t).is_none() {
             open = false;
             continue;
         }

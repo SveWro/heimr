@@ -12,6 +12,8 @@ host. It is called `git@git.example:me/mac-config.git` here.
 
 If your Mac has been in use for years, the steps are the same. `heimr status`
 then lists more, and nothing on the Mac changes until you run `apply`.
+[Coming from another tool](coming-from.md) shows how to take over a Brewfile or
+the files of another dotfile manager.
 
 ## The first Mac
 
@@ -29,8 +31,8 @@ On a Mac with an Intel processor this command stops, and
 
 It asks for your password and also installs Apple's Command Line Tools, which
 bring Git. You can skip the "Next steps" it prints at the end, because heimr
-takes care of them below. Open a new Terminal window, so that it finds `brew`,
-and install heimr:
+takes care of them below. Only a new Terminal window finds `brew`. Open one and
+install heimr:
 
 ```bash
 brew install SveWro/tap/heimr
@@ -54,8 +56,11 @@ run heimr init <url> after adding this public key to your Git host:
   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFG3jKgiFypDm5rc55SFmeHvMeg5xwYjU5EgzEbCBM0A Laptop
 ```
 
-Add that line to the SSH keys of your account on the Git host. Git also wants
-to know who you are, since every commit carries a name and an address:
+SSH tries a key with this name on its own. If you choose another name,
+`bootstrap` also prints the lines `~/.ssh/config` needs for it.
+
+Add the public key to the SSH keys of your account on the Git host. Git also
+wants to know who you are, since every commit carries a name and an address:
 
 ```bash
 git config --global user.name "Alex Example"
@@ -87,9 +92,9 @@ heimr:
 
 ```console
 $ heimr capture packages
-AREA      ENTRY                    TARGET
-packages  formula SveWro/tap/heimr  shared all Macs
-added formula SveWro/tap/heimr to shared
+AREA      ENTRY                     TARGET
+packages  formula svewro/tap/heimr  shared all Macs
+added formula svewro/tap/heimr to shared
 
 ✓ 1 entry written to ~/.config/heimr/repo.
 ```
@@ -119,6 +124,10 @@ has just written `~/.zprofile`, and the second Mac needs the same one:
 $ heimr files add ~/.zprofile
 ✓ ~/.zprofile is now managed (files/home/.zprofile).
 ```
+
+Skip this if one Mac has an Intel processor and the other Apple silicon.
+Homebrew is in `/usr/local` on Intel and in `/opt/homebrew` on Apple silicon, so
+`bootstrap` writes a different line on each.
 
 `apply` brings the Mac in line with the repository. It shows what it is going
 to do and waits for your answer:
@@ -153,7 +162,13 @@ apps in Dock":
 
 Go back to Terminal and press Return:
 
-![heimr record lists recent-apps and show-recents of com.apple.dock](images/record-result.png)
+```text
+#  DOMAIN          KEY           OLD           NEW        TYPE
+1  com.apple.dock  recent-apps   [1 items]  →  [0 items]  array
+2  com.apple.dock  show-recents  —          →  false      bool
+
+3 noisy keys ignored
+```
 
 Two keys changed. `show-recents` is the switch, and `recent-apps` is the list
 of recent apps, which the Dock emptied as a result. Type `2` to keep only the
@@ -164,8 +179,9 @@ switch:
 ✓ Tracked 1 key in shared (all Macs).
 ```
 
-When you do know the key, `set` is quicker. `--type` is needed only while the
-Mac has no value of its own yet:
+When you do know the key, `set` is quicker. While the Mac has no value of its
+own yet, heimr guesses the type from what you write, and `48` would become an
+integer. `--type float` names the one the Dock uses:
 
 ```console
 $ heimr set com.apple.dock tilesize 48 --type float
@@ -177,8 +193,7 @@ $ heimr apply
 AREA      ENTRY                    CHANGE
 defaults  com.apple.dock tilesize  defaults write com.apple.dock tilesize '<real>48</real>'
 
-heimr apply restarts the Dock when it runs in a terminal, so that these values
-  take effect
+heimr apply restarts the Dock, so that these values take effect
 
 ~ Apply 1 change? y yes, n no (no) y
 ```
@@ -196,8 +211,7 @@ $ heimr capture dock
 ↑↓ move · space on/off · ctrl-a all · ↵ confirm · esc cancel
 ```
 
-Both halves are already selected, so press Return. [The Dock](dock.md) covers
-gaps, folders and a Dock of its own for one Mac.
+Both halves are already selected. Press Return.
 
 ### Look at the result
 
@@ -207,7 +221,7 @@ gaps, folders and a Dock of its own for one Mac.
 [machine.Laptop]
 
 [packages]
-formulae = ["SveWro/tap/heimr", "ripgrep"]
+formulae = ["svewro/tap/heimr", "ripgrep"]
 casks = ["rectangle"]
 
 [defaults."com.apple.dock"]
@@ -225,7 +239,7 @@ right = ["~/Downloads"]
 ```
 
 The file is yours to edit. heimr keeps your comments and the order of the
-entries. [heimr.toml](config.md) explains every key.
+entries. All keys are listed in [heimr.toml](config.md).
 
 `heimr status` compares the repository with the Mac. On a new Mac it also
 lists the parts you haven't decided about, as `unmanaged`: the appearance and
@@ -251,7 +265,7 @@ $ heimr status
 $ heimr commit
 ✓ heimr.toml parses; machine Laptop resolves with 0 profiles.
 
-✓ Committed: 048d1ab heimr: files/home/.zprofile
+✓ Committed: 048d1ab heimr: defaults, dock, machine, manage, packages and 1 more
 ```
 
 `heimr commit` checks the configuration first and writes the message itself.
@@ -297,8 +311,9 @@ dock      Dock, left (apps)            rebuild Dock, left (apps) (18 to 15 entri
 5 changes to apply.
 ```
 
-The dotfile is missing from the list because `bootstrap` wrote the same
-`~/.zprofile` on both Macs. If you agree with the plan, carry it out:
+The dotfile is missing from the list because both Macs have Apple silicon, so
+`bootstrap` wrote the same `~/.zprofile` on both. If you agree with the plan,
+carry it out:
 
 ```console
 $ heimr apply --all
@@ -323,7 +338,7 @@ On a Mac you already use, look at the plan more closely. `--all` also replaces
 settings you changed on that Mac. Answer `p` to choose, or name one area at a
 time, as in `heimr apply packages --all`.
 
-Last, push the new section, so that Laptop knows about Studio:
+Last, push the new section. Laptop then knows about Studio:
 
 ```console
 $ heimr commit --push
@@ -337,5 +352,6 @@ committed: b95b4b1 heimr: machine.Studio
 [Everyday use](everyday.md) continues with the same two Macs: carrying a change
 across, keeping something on one Mac only, settling a conflict and letting
 heimr run in the background. [Example configurations](examples.md) has ready
-files for a developer's Mac, a Mac mini without a display and others. If something doesn't behave as described here,
-see [Troubleshooting](troubleshooting.md).
+files for a developer's Mac, a Mac mini without a display and others. If
+something doesn't behave as described here, see
+[Troubleshooting](troubleshooting.md).

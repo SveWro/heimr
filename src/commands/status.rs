@@ -1,14 +1,24 @@
 use super::*;
 
-fn remember_seen(ctx: &Ctx, rows: &[Row], state: &mut State, whole: bool) {
-    remember_in_sync(rows, state);
-    let skipped: Vec<String> = areas::all()
-        .iter()
-        .filter(|a| !ctx.is_managed(a.kind()) || (ctx.no_session && a.kind().needs_session()))
-        .map(|a| format!("{}/", a.kind()))
-        .collect();
-    if whole && unread_areas().is_empty() {
-        state.keep_only(&rows.iter().map(|r| r.entry.key()).collect(), &skipped);
+fn remember_seen(ctx: &Ctx, rows: &[Row], state: &mut State, whole: bool) -> Result<()> {
+    if !not_for_this_mac(ctx, state) {
+        remember_in_sync(rows, state);
+        if whole {
+            forget_unlisted(ctx, rows, &unread_areas(), state);
+        }
+    }
+    state.save(ctx.sys)?;
+    forget_steps_unless_busy(ctx);
+    Ok(())
+}
+
+fn forget_steps_unless_busy(ctx: &Ctx) {
+    if crate::journal::begun_steps(ctx).is_empty() {
+        return;
+    }
+    let lock = ctx.sys.try_lock(&crate::state::lock_path(&ctx.state_path));
+    if let Ok(Some(_lock)) = lock {
+        areas::services::forget_ended_steps(ctx);
     }
 }
 
@@ -25,16 +35,15 @@ pub fn status(
     } else {
         search(ctx, state, area, filter)?
     };
-    remember_seen(ctx, &rows, state, area.is_none() && filter.is_none());
-    state.save(ctx.sys)?;
-    if !json {
-        config_warning(ctx);
-    }
+    let whole = area.is_none() && filter.is_none();
+    remember_seen(ctx, &rows, state, whole)?;
     if json {
         let all: Vec<&Row> = rows.iter().collect();
-        println!("{}", serde_json::to_string_pretty(&json_rows(&all))?);
+        ui::json(&json_text(ctx, &all)?);
         return Ok(unread_code(0));
     }
+    warn_about_the_repo(ctx, whole);
+    tell_about_this_mac(ctx, state);
     if let (true, Some(f)) = (loose, filter) {
         ui::note(&format!(
             "No entry is named {f:?}; showing the entries that contain it"
@@ -46,39 +55,103 @@ pub fn status(
         .filter(|r| show_all || filter.is_some() || r.status != Status::InSync || attention(r))
         .collect();
     if rows.is_empty() {
-        search_hint(area, filter);
-        ui::done(Mark::Skip, &nothing_managed(ctx, area, filter));
+        nothing_managed(ctx, area, filter);
         return Ok(left_unread(0));
     }
+    note_unseen_services(ctx, area, filter);
     let outdated = outdated_hint(&rows, area, filter);
     if shown.is_empty() {
-        if let Some(hint) = &outdated {
-            ui::hints(std::slice::from_ref(hint));
-        }
-        ui::done(
-            Mark::Ok,
-            &format!(
-                "Everything in sync on {} ({}).",
-                ctx.machine,
-                n(rows.len(), "entry", "entries")
-            ),
-        );
+        all_in_sync(ctx, rows.len(), outdated.as_ref());
         return Ok(left_unread(0));
     }
-    print_rows(&shown);
+    print_rows(&Veil::over(ctx), &shown);
     let counts = Counts::of(&rows);
     let scope = scope_words(area, filter.filter(|_| !loose));
-    let mut hints = counts.hints(&rows, &scope);
+    let mut hints = if ctx.machine_unknown() {
+        section_hints(ctx, state)
+    } else {
+        counts.hints(&rows, &scope)
+    };
     hints.extend(outdated);
-    if counts.unread > 0 || !hints.is_empty() {
+    let touch_id_off = rows.iter().any(touch_id_turned_off);
+    if counts.unread > 0 || touch_id_off || !hints.is_empty() {
         ui::blank();
     }
     if counts.unread > 0 {
         ui::note(&unreadable_note(&rows));
     }
+    if touch_id_off {
+        ui::note(
+            "Touch ID for sudo was turned off on this Mac; to leave it off, run heimr sudo off, or set [sudo] touch_id = false in heimr.toml",
+        );
+    }
     ui::hints(&hints);
     ui::done(counts.mark(), &counts.summary(rows.len()));
     Ok(left_unread(0))
+}
+
+fn warn_about_the_repo(ctx: &Ctx, whole: bool) {
+    config_warning(ctx);
+    if whole {
+        crate::repo::note_older_submodules(ctx);
+    }
+}
+
+fn tell_about_this_mac(ctx: &Ctx, state: &State) {
+    if let Some(number) = crate::machines::number_note(ctx, state, "this Mac") {
+        ui::note(&number);
+    }
+    if let Some(open) = crate::machines::unsettled(ctx, state) {
+        ui::warn(&open.what);
+        open.why.iter().for_each(|why| ui::note(why));
+        for command in &open.commands {
+            ui::hint(command, "settles it, and the agent goes on");
+        }
+    }
+    if let Some(left) = crate::machines::leftover_agent(ctx) {
+        ui::warn(&left.what);
+        left.why.iter().for_each(|why| ui::note(why));
+        for command in &left.commands {
+            ui::hint(command, "gives it the name");
+        }
+    }
+    let held = crate::machines::held(ctx, state);
+    if let Some(way) = held.as_ref().and_then(|held| held.if_taken_by_another()) {
+        ui::note(&way);
+    }
+}
+
+fn touch_id_turned_off(r: &Row) -> bool {
+    r.status == Status::Capture && r.entry.area() == AreaKind::Sudo
+}
+
+fn all_in_sync(ctx: &Ctx, entries: usize, outdated: Option<&(String, String)>) {
+    if let Some(hint) = outdated {
+        ui::hints(std::slice::from_ref(hint));
+    }
+    if !unread_areas().is_empty() {
+        return;
+    }
+    ui::done(
+        Mark::Ok,
+        &format!(
+            "Everything in sync on {} ({}).",
+            ctx.machine,
+            n(entries, "entry", "entries")
+        ),
+    );
+}
+
+fn section_hints(ctx: &Ctx, state: &State) -> Vec<(String, String)> {
+    if let Some(held) = crate::machines::held(ctx, state) {
+        let ways = held.ways_on().into_iter();
+        let told = |why| format!("{why}; heimr apply changes nothing before that");
+        return ways.map(|(command, why)| (command, told(why))).collect();
+    }
+    vec![(
+        "heimr capture --to here".to_string(),
+        "adds a section for this Mac; heimr apply changes nothing without one".to_string(),
+    )]
 }
 
 fn search_hint(area: Option<&str>, filter: Option<&str>) {
@@ -90,15 +163,31 @@ fn search_hint(area: Option<&str>, filter: Option<&str>) {
     }
 }
 
-fn nothing_managed(ctx: &Ctx, area: Option<&str>, filter: Option<&str>) -> String {
-    match (filter, area) {
+fn nothing_managed(ctx: &Ctx, area: Option<&str>, filter: Option<&str>) {
+    if ctx.only_controls() {
+        ui::done(Mark::Skip, &controls_only(ctx));
+        return;
+    }
+    if let Some(off) = named_area_off(ctx, area) {
+        ui::done(Mark::Skip, &off);
+        return;
+    }
+    if filter.is_none() && !unread_areas().is_empty() {
+        return;
+    }
+    search_hint(area, filter);
+    note_unseen_services(ctx, area, filter);
+    let text = match (filter, area) {
         (Some(f), _) => format!("Nothing matches {f:?} on {}.", ctx.machine),
         (None, Some(a)) => format!("Nothing is managed in {a} on {}.", ctx.machine),
-        (None, None) => format!(
-            "Nothing is managed for {} yet; add sections to {}.",
-            ctx.machine, CONFIG_FILE
-        ),
-    }
+        (None, None) => areas_off(ctx).unwrap_or_else(|| {
+            format!(
+                "Nothing is managed for {} yet; add sections to {}.",
+                ctx.machine, CONFIG_FILE
+            )
+        }),
+    };
+    ui::done(Mark::Skip, &text);
 }
 
 fn outdated_hint(
@@ -134,14 +223,14 @@ fn outdated_hint(
     Some((command, what))
 }
 
-fn print_rows(shown: &[&Row]) {
+fn print_rows(veil: &Veil, shown: &[&Row]) {
     let mut table = ui::Table::new(&["area", "entry", "status", "detail"]).fit(3);
     for r in shown {
         table.row(vec![
             r.entry.area().to_string(),
             ui::truncate(&r.entry.label, 52),
             status_word(r),
-            detail(r),
+            detail(veil, r),
         ]);
     }
     ui::table(&table);
@@ -154,6 +243,7 @@ struct Counts {
     new: usize,
     unmanaged: usize,
     unread: usize,
+    alone: usize,
     in_sync: usize,
 }
 
@@ -166,6 +256,7 @@ impl Counts {
             new: count(rows, Status::New),
             unmanaged: count(rows, Status::Unmanaged),
             unread: count(rows, Status::Unreadable),
+            alone: rows.iter().filter(|r| for_a_reason(r)).count(),
             in_sync: count(rows, Status::InSync),
         }
     }
@@ -179,7 +270,16 @@ impl Counts {
                 "takes the repo's side where the repo changed",
             );
         }
-        if self.capture > 0 {
+        if rows.iter().any(touch_id_turned_off) {
+            hint(
+                "heimr apply sudo touch_id",
+                "turns Touch ID for sudo on again",
+            );
+        }
+        if rows
+            .iter()
+            .any(|r| r.status == Status::Capture && !touch_id_turned_off(r))
+        {
             hint(
                 &format!("heimr capture{scope}"),
                 "takes this Mac's side where the Mac changed",
@@ -218,7 +318,8 @@ impl Counts {
 
     fn summary(&self, total: usize) -> String {
         let parts: Vec<String> = [
-            (self.unread, "not readable"),
+            (self.unread - self.alone, "not readable"),
+            (self.alone, "left alone"),
             (self.apply, "to apply"),
             (self.capture, "to capture"),
             (self.conflict, "in conflict"),
@@ -263,7 +364,7 @@ fn unmanaged_hints(rows: &[Row]) -> Vec<(String, String)> {
     let mut hints = vec![if where_ == ["packages"] {
         (
             "heimr capture packages".to_string(),
-            "adds them to the repo; [packages] ignore hides them".to_string(),
+            "adds them to the repo; heimr ignore hides them".to_string(),
         )
     } else {
         (

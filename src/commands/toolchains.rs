@@ -1,5 +1,9 @@
 use super::*;
+use crate::agent::without_credentials;
 use crate::areas::packages::PackageKind;
+use crate::system::System;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 type Run = (Vec<String>, Vec<runner::Item>, runner::Outcome);
 
@@ -16,7 +20,8 @@ pub(super) struct Ran {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct RunSettings {
+pub(super) struct RunSettings<'a> {
+    pub(super) tools: &'a crate::newer::Found,
     pub(super) no_quit: bool,
     pub(super) rooted: bool,
     pub(super) dependents: bool,
@@ -26,7 +31,7 @@ pub(super) fn upgrade_runs(
     ctx: &Ctx,
     rows: &[&Row],
     deps: &[String],
-    settings: RunSettings,
+    settings: RunSettings<'_>,
     root_ids: &HashSet<String>,
 ) -> Result<Ran> {
     let mut run = Upgrades {
@@ -41,6 +46,7 @@ pub(super) fn upgrade_runs(
     run.casks()?;
     run.rust()?;
     run.cargo()?;
+    run.ran.runs.extend(run_tools(ctx, rows, settings.tools));
     run.app_store()?;
     Ok(run.ran)
 }
@@ -48,7 +54,7 @@ pub(super) fn upgrade_runs(
 struct Upgrades<'a> {
     ctx: &'a Ctx<'a>,
     rows: &'a [&'a Row],
-    settings: RunSettings,
+    settings: RunSettings<'a>,
     root_ids: &'a HashSet<String>,
     brew_env: Vec<(&'static str, &'static str)>,
     ran: Ran,
@@ -62,7 +68,13 @@ struct SelfSource {
     older: Option<String>,
 }
 
-type CargoGroup = (Vec<String>, Vec<String>, Vec<runner::Item>);
+#[derive(Default, PartialEq)]
+struct CargoArgs {
+    options: Vec<String>,
+    programs: Vec<String>,
+}
+
+type CargoGroup = (CargoArgs, Vec<String>, Vec<runner::Item>);
 
 impl Upgrades<'_> {
     fn of(&self, pick: &dyn Fn(&EntryId) -> bool) -> (Vec<String>, Vec<runner::Item>) {
@@ -229,31 +241,55 @@ impl Upgrades<'_> {
     fn cargo(&mut self) -> Result<()> {
         let (ids, items) = self.of(&|id| id.package_of(PackageKind::Cargo).is_some());
         let installs = packages::cargo_installs(self.ctx.sys);
-        let (groups, me) = cargo_groups(&installs, ids, items);
-        for (options, ids, items) in groups {
-            let mut args: Vec<String> = vec!["install".into(), "--locked".into()];
-            args.extend(options);
-            args.extend(items.iter().map(exact_crate));
-            let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let o = runner::run(
-                self.ctx,
-                &runner::Job {
-                    tag: "upgrade",
-                    title: "Cargo",
-                    tool: runner::Tool::Cargo,
-                    cmd: "cargo",
-                    args: &args,
-                    env: &[],
-                    items: &items,
-                    keep_root: false,
-                },
-            )?;
+        let (groups, me) = cargo_groups(self.ctx.sys, &installs, ids, items);
+        for (mut group, ids, items) in groups {
+            let mut o = self.crates(&group, &items)?;
+            for _ in 0..group.programs.len() {
+                let Some(features) = more_features(&o, &items[0]) else {
+                    break;
+                };
+                group.options.extend(["--features".to_string(), features]);
+                o = self.crates(&group, &items)?;
+            }
+            if lost_program(&o) && !group.programs.is_empty() {
+                ui::note(&format!(
+                    "{} no longer has a program that was chosen here, so heimr installs all of its programs",
+                    items[0].label
+                ));
+                group.programs.clear();
+                o = self.crates(&group, &items)?;
+            }
+            added_programs(self.ctx.sys, &installs, &items);
             self.ran.runs.push((ids, items, o));
         }
         match me.filter(|_| heimr_updatable(&installs)) {
             Some((id, item)) => self.heimr(id, item, &installs),
             None => Ok(()),
         }
+    }
+
+    fn crates(&self, wanted: &CargoArgs, items: &[runner::Item]) -> Result<runner::Outcome> {
+        let mut args: Vec<String> = vec!["install".into(), "--locked".into()];
+        args.extend(wanted.options.iter().cloned());
+        for program in &wanted.programs {
+            args.extend(["--bin".to_string(), program.clone()]);
+        }
+        args.extend(items.iter().map(exact_crate));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let o = runner::run(
+            self.ctx,
+            &runner::Job {
+                tag: "upgrade",
+                title: "Cargo",
+                tool: runner::Tool::Cargo,
+                cmd: "cargo",
+                args: &args,
+                env: &[],
+                items,
+                keep_root: false,
+            },
+        );
+        or_without_cargo(o, items.len())
     }
 
     fn heimr(
@@ -308,7 +344,8 @@ impl Upgrades<'_> {
         if let Some(dir) = &source.checked {
             release::clean(self.ctx, dir);
         }
-        self.ran.runs.push((vec![id], items, o?));
+        let o = or_without_cargo(o, items.len())?;
+        self.ran.runs.push((vec![id], items, o));
         Ok(())
     }
 
@@ -402,7 +439,7 @@ impl Upgrades<'_> {
         let spinner = ui::Spinner::start("checking the signature of the new heimr");
         let found = release::fetch_verified(self.ctx, url, wanted);
         spinner.stop();
-        let dir = found.map_err(|e| format!("{e:#}"))?;
+        let dir = found.map_err(|e| without_credentials(&format!("{e:#}")))?;
         let mut env = packages::git_env();
         env.extend(release::redirect(url, &dir));
         let mut args = vec!["--git".to_string(), url.to_string()];
@@ -416,6 +453,7 @@ impl Upgrades<'_> {
     }
 
     fn refuse(&mut self, why: String) -> Option<SelfSource> {
+        let why = without_credentials(&why);
         ui::warn(&format!("{why}, so heimr itself was not updated"));
         self.ran.refused = Some(why);
         None
@@ -539,7 +577,54 @@ fn item_keys(items: &[runner::Item]) -> Vec<String> {
     items.iter().map(|i| i.key.clone()).collect()
 }
 
+fn lost_program(o: &runner::Outcome) -> bool {
+    o.code != 0 && o.errors.iter().any(|e| e.starts_with(runner::NO_PROGRAM))
+}
+
+fn more_features(o: &runner::Outcome, item: &runner::Item) -> Option<String> {
+    if o.code == 0 {
+        return None;
+    }
+    let (program, features) = o.errors.iter().find_map(|e| runner::features_needed(e))?;
+    let one = features.len() == 1;
+    ui::note(&format!(
+        "{program} now needs the {} {}, so heimr installs {} {} with {}",
+        if one { "feature" } else { "features" },
+        features.join(", "),
+        item.label,
+        item.target,
+        if one { "it" } else { "them" }
+    ));
+    Some(features.join(","))
+}
+
+fn added_programs(sys: &dyn System, before: &[packages::CargoInstall], items: &[runner::Item]) {
+    let after = packages::cargo_installs(sys);
+    for item in items {
+        let named = |i: &&packages::CargoInstall| i.name == item.key;
+        let (Some(old), Some(now)) = (before.iter().find(named), after.iter().find(named)) else {
+            continue;
+        };
+        let mut new = now.programs.clone();
+        new.retain(|p| !old.programs.contains(p));
+        if old.programs.is_empty() || new.is_empty() {
+            continue;
+        }
+        let flags: Vec<String> = new.iter().map(|p| format!("--bin {p}")).collect();
+        ui::note(&format!(
+            "cargo also installed {}, which {} did not have here before; cargo uninstall {}@{} {} removes {}",
+            crate::agent::listing(&new),
+            item.label,
+            now.name,
+            now.version,
+            flags.join(" "),
+            if new.len() == 1 { "it" } else { "them" }
+        ));
+    }
+}
+
 fn cargo_groups(
+    sys: &dyn System,
     installs: &[packages::CargoInstall],
     ids: Vec<String>,
     items: Vec<runner::Item>,
@@ -560,13 +645,18 @@ fn cargo_groups(
                 item.names.push(i.name.clone());
             }
         }
-        let options = install.map(|i| i.options.clone()).unwrap_or_default();
-        match groups.iter_mut().find(|(o, _, _)| *o == options) {
+        let wanted = install
+            .map(|i| CargoArgs {
+                options: i.options.clone(),
+                programs: packages::chosen_programs(sys, i),
+            })
+            .unwrap_or_default();
+        match groups.iter_mut().find(|(w, _, _)| *w == wanted) {
             Some((_, g_ids, g_items)) => {
                 g_ids.push(id);
                 g_items.push(item);
             }
-            None => groups.push((options, vec![id], vec![item])),
+            None => groups.push((wanted, vec![id], vec![item])),
         }
     }
     (groups, me)
@@ -709,7 +799,10 @@ fn minor_channel(name: &str) -> bool {
 }
 
 pub(super) fn release_of(version: &str) -> &str {
-    version.split(['-', '_', ',']).next().unwrap_or(version)
+    version
+        .split(['-', '_', ',', ' '])
+        .next()
+        .unwrap_or(version)
 }
 
 pub(super) enum RustFrom {
@@ -840,7 +933,7 @@ enum Source {
     Kept {
         at: String,
         pinned: bool,
-        ignored: bool,
+        ignored: Option<&'static str>,
         to: Option<String>,
     },
     Unknown(String),
@@ -868,12 +961,14 @@ fn rust_source(ctx: &Ctx, rows: &[Row], from: &RustFrom) -> Source {
         },
         RustFrom::Brew(info) => {
             let listed = ctx.desired.formulae.iter().any(|f| is_rust(f));
-            let ignored = !listed && ctx.desired.ignore.iter().any(|i| is_rust(i));
+            let on_the_list = |d: &crate::config::Desired| d.ignore.iter().any(|i| is_rust(i));
+            let ignored = (!listed && on_the_list(&ctx.desired))
+                .then(|| packages::ignoring_file(ctx, &on_the_list));
             match row
                 .and_then(|r| r.entry.versions.as_ref())
                 .or(info.as_ref())
             {
-                Some(v) if ignored || v.held => Source::Kept {
+                Some(v) if ignored.is_some() || v.held => Source::Kept {
                     at: v.installed.clone(),
                     pinned: v.held,
                     ignored,
@@ -938,16 +1033,19 @@ fn kept_rust_note(source: &Source, to: &str, helped: &[&Blocked]) {
         .map(|b| b.id.strip_prefix("cargo/").unwrap_or(&b.id))
         .collect();
     let (by, after) = match (pinned, ignored) {
-        (true, true) => (
-            format!("brew pin holds it at {at} and rust is on the ignore list in heimr.toml"),
+        (true, Some(file)) => (
+            format!("brew pin holds it at {at} and rust is on the ignore list in {file}"),
             "after brew unpin rust and with rust taken off the ignore list",
         ),
-        (true, false) => (
+        (true, None) => (
             format!("brew pin holds it at {at}"),
             "after brew unpin rust",
         ),
-        _ => (
-            "rust is on the ignore list in heimr.toml".to_string(),
+        (false, file) => (
+            format!(
+                "rust is on the ignore list in {}",
+                file.unwrap_or(crate::ctx::CONFIG_FILE)
+            ),
             "with rust taken off the ignore list",
         ),
     };
@@ -1050,13 +1148,72 @@ pub(super) fn rust_notes(
     rust_offer(ctx, rows, blocked, from)
 }
 
+const ASKED_AT_ONCE: usize = 8;
+
+#[derive(Default)]
+pub(super) struct Index {
+    pub(super) crates: CrateIndex,
+    pub(super) tools: crate::newer::Known,
+}
+
+#[derive(Default)]
+pub(super) struct CrateIndex(Mutex<HashMap<String, (packages::Lookup, Option<String>)>>);
+
+impl CrateIndex {
+    fn answer(&self, name: &str) -> Option<(packages::Lookup, Option<String>)> {
+        let known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        known.get(name).cloned()
+    }
+
+    fn ask_one(&self, sys: &dyn System, name: &str) -> bool {
+        let answer = packages::cargo_latest_needs(sys, name);
+        if answer.0 == packages::Lookup::Offline {
+            return false;
+        }
+        let mut known = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        known.insert(name.to_string(), answer);
+        true
+    }
+
+    fn ask(&self, sys: &dyn System, names: &[&str]) {
+        let open: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|n| self.answer(n).is_none())
+            .collect();
+        let Some((first, rest)) = open.split_first() else {
+            return;
+        };
+        if !self.ask_one(sys, first) {
+            return;
+        }
+        let (next, offline) = (AtomicUsize::new(0), AtomicBool::new(false));
+        let work = || {
+            while !offline.load(Ordering::Relaxed) {
+                let Some(name) = rest.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                    return;
+                };
+                if !self.ask_one(sys, name) {
+                    offline.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 0..rest.len().min(ASKED_AT_ONCE) {
+                s.spawn(work);
+            }
+        });
+    }
+}
+
 pub(super) fn add_cargo(
     ctx: &Ctx,
     rows: &mut Vec<Row>,
+    index: &CrateIndex,
     wanted: &dyn Fn(&Entry) -> bool,
 ) -> Vec<String> {
     let installs = packages::cargo_installs(ctx.sys);
-    let mut unchecked = crates_io_versions(ctx, rows, &installs, wanted);
+    let mut unchecked = crates_io_versions(ctx, rows, &installs, index, wanted);
     if packages::from_homebrew() {
         return unchecked;
     }
@@ -1068,9 +1225,12 @@ pub(super) fn add_cargo(
         return unchecked;
     }
     match own_versions(ctx, me) {
-        SelfCheck::Newer(versions) => set_heimr_versions(rows, entry, versions),
+        SelfCheck::Newer(versions) => heimr_row(rows, entry).entry.versions = Some(versions),
         SelfCheck::Current => {}
-        SelfCheck::Unanswered => unchecked.push("cargo/heimr".into()),
+        SelfCheck::Unanswered => {
+            unchecked.push(entry.id.to_string());
+            heimr_row(rows, entry);
+        }
     }
     unchecked
 }
@@ -1079,68 +1239,47 @@ fn crates_io_versions(
     ctx: &Ctx,
     rows: &mut [Row],
     installs: &[packages::CargoInstall],
+    index: &CrateIndex,
     wanted: &dyn Fn(&Entry) -> bool,
 ) -> Vec<String> {
-    let asked: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            r.entry
-                .id
-                .package_of(PackageKind::Cargo)
-                .is_some_and(|name| name != "heimr")
+    let from_crates_io = |r: &Row| {
+        let name = r.entry.id.package_of(PackageKind::Cargo)?;
+        installs.iter().find(|x| {
+            packages::same_package(PackageKind::Cargo, &x.name, name)
+                && x.source == packages::CargoSource::Registry
+        })
+    };
+    let asked: Vec<(&mut Row, &packages::CargoInstall)> = rows
+        .iter_mut()
+        .filter(|r| {
+            r.entry.id != "cargo/heimr"
                 && r.entry.mac.is_some()
                 && r.entry.versions.is_none()
                 && wanted(&r.entry)
         })
-        .map(|(i, _)| i)
+        .filter_map(|r| from_crates_io(r).map(|install| (r, install)))
         .collect();
     if asked.is_empty() {
         return Vec::new();
     }
+    let names: Vec<&str> = asked.iter().map(|(_, i)| i.name.as_str()).collect();
     let spinner = ui::Spinner::start("asking crates.io for newer versions");
-    let mut offline = false;
-    for i in asked {
-        let name = rows[i]
-            .entry
-            .id
-            .package_of(PackageKind::Cargo)
-            .unwrap_or_default()
-            .to_string();
-        let Some(install) = installs.iter().find(|x| {
-            packages::same_package(PackageKind::Cargo, &x.name, &name)
-                && x.source == packages::CargoSource::Registry
-        }) else {
-            continue;
-        };
-        match packages::cargo_latest_needs(ctx.sys, &install.name) {
-            (packages::Lookup::Found(latest), needs) => {
-                rows[i].entry.versions = Some(registry_versions(install, latest, needs));
+    index.ask(ctx.sys, &names);
+    spinner.stop();
+    let mut unchecked = Vec::new();
+    for (row, install) in asked {
+        match index.answer(&install.name) {
+            Some((packages::Lookup::Found(latest), needs)) => {
+                row.entry.versions = Some(registry_versions(install, latest, needs));
             }
-            (packages::Lookup::Missing, _) => {}
-            (packages::Lookup::Offline, _) => {
-                offline = true;
-                break;
-            }
+            Some(_) => {}
+            None => unchecked.push(row.entry.id.to_string()),
         }
     }
-    spinner.stop();
-    if !offline {
-        return Vec::new();
+    if !unchecked.is_empty() {
+        ui::warn("crates.io did not answer, so the tools from it are left out");
     }
-    ui::warn("crates.io did not answer, so the tools from it are left out");
-    unchecked_crates(rows)
-}
-
-fn unchecked_crates(rows: &[Row]) -> Vec<String> {
-    rows.iter()
-        .filter(|r| {
-            r.entry.id.package_of(PackageKind::Cargo).is_some()
-                && r.entry.mac.is_some()
-                && r.entry.versions.is_none()
-        })
-        .map(|r| r.entry.id.to_string())
-        .collect()
+    unchecked
 }
 
 fn registry_versions(
@@ -1156,6 +1295,7 @@ fn registry_versions(
         updates_itself: false,
         brew_pinned: false,
         needs,
+        alias: None,
     }
 }
 
@@ -1168,6 +1308,7 @@ fn newer(installed: String, available: String) -> crate::model::Versions {
         updates_itself: false,
         brew_pinned: false,
         needs: None,
+        alias: None,
     }
 }
 
@@ -1232,7 +1373,8 @@ fn newest_on_crates_io(ctx: &Ctx, me: &packages::CargoInstall) -> SelfCheck {
 
 fn unanswered(url: &str) -> SelfCheck {
     ui::warn(&format!(
-        "{url} did not answer, so heimr itself is left out"
+        "{} did not answer, so heimr itself is left out",
+        without_credentials(url)
     ));
     SelfCheck::Unanswered
 }
@@ -1287,20 +1429,85 @@ fn release_or_head(
     }
 }
 
-fn set_heimr_versions(rows: &mut Vec<Row>, entry: Entry, versions: crate::model::Versions) {
-    match rows
-        .iter_mut()
-        .find(|r| r.entry.id.package_of(PackageKind::Cargo) == Some("heimr"))
-    {
-        Some(r) => r.entry.versions = Some(versions),
-        None => rows.push(Row {
-            entry: Entry {
-                versions: Some(versions),
-                ..entry
-            },
+fn heimr_row(rows: &mut Vec<Row>, entry: Entry) -> &mut Row {
+    let listed = rows
+        .iter()
+        .position(|r| r.entry.id.package_of(PackageKind::Cargo) == Some("heimr"));
+    let at = listed.unwrap_or_else(|| {
+        rows.push(Row {
+            entry,
             status: Status::InSync,
-        }),
+        });
+        rows.len() - 1
+    });
+    &mut rows[at]
+}
+
+pub(super) enum OwnCopy {
+    Followed,
+    Pinned(String),
+    Fixed { why: String, commands: Vec<String> },
+}
+
+pub(super) fn own_copy(ctx: &Ctx) -> OwnCopy {
+    let me = packages::cargo_installs(ctx.sys)
+        .into_iter()
+        .find(|i| i.name == "heimr");
+    let commands = self_update_commands(ctx);
+    let why = match me.map(|i| i.source) {
+        Some(packages::CargoSource::Git { url, reference, .. }) => {
+            return if reference.is_some_and(|(kind, _)| kind == "rev") {
+                OwnCopy::Pinned(without_credentials(&url))
+            } else {
+                OwnCopy::Followed
+            };
+        }
+        Some(packages::CargoSource::Path(dir)) => {
+            unpacked_archive(ctx).unwrap_or_else(|| {
+                format!("heimr is built from {}", ui::tilde(&ctx.home, Path::new(&dir)))
+            })
+        }
+        Some(packages::CargoSource::Registry) => return OwnCopy::Followed,
+        Some(packages::CargoSource::Other(source)) => {
+            format!(
+                "heimr was installed from {}, which heimr does not follow",
+                without_credentials(&source)
+            )
+        }
+        None => match crate::setup::copied_from(ctx) {
+            Some(from) => format!(
+                "heimr fleet on {from} copied it to ~/{}; heimr fleet upgrade --ssh --yes there copies a newer one",
+                crate::setup::COPIED
+            ),
+            None if packages::from_installer(ctx.sys) => format!(
+                "it sits in {} without a cargo install record, the way the installer script leaves it; run that script again for a newer one",
+                ui::tilde(&ctx.home, &ctx.sys.cargo_home().join("bin"))
+            ),
+            None => "neither Homebrew nor cargo has a record of this copy; replace it the way it was installed".to_string(),
+        },
+    };
+    OwnCopy::Fixed { why, commands }
+}
+
+pub fn is_checkout(ctx: &Ctx, dir: &str) -> bool {
+    ctx.sys.exists(&Path::new(dir).join(".git"))
+}
+
+pub fn unpacked_archive(ctx: &Ctx) -> Option<String> {
+    if packages::from_homebrew() {
+        return None;
     }
+    let installs = packages::cargo_installs(ctx.sys);
+    let me = installs.into_iter().find(|i| i.name == "heimr")?;
+    let packages::CargoSource::Path(dir) = me.source else {
+        return None;
+    };
+    (!is_checkout(ctx, &dir)).then(|| {
+        format!(
+            "heimr is built from {}, which is not a Git repository; unpack a newer release and build it the same way",
+            ui::tilde(&ctx.home, Path::new(&dir))
+        )
+    })
 }
 
 pub fn self_update_commands(ctx: &Ctx) -> Vec<String> {
@@ -1332,6 +1539,7 @@ pub fn self_update_commands(ctx: &Ctx) -> Vec<String> {
         packages::CargoSource::Git { .. } | packages::CargoSource::Registry => {
             vec!["heimr upgrade heimr".into()]
         }
+        packages::CargoSource::Path(dir) if !is_checkout(ctx, &dir) => Vec::new(),
         packages::CargoSource::Path(dir) => vec![
             format!("git -C {} pull", crate::output::shell_quote(&dir)),
             format!(
@@ -1382,4 +1590,25 @@ fn is_rust(name: &str) -> bool {
     name.rsplit('/')
         .next()
         .is_some_and(|n| n.eq_ignore_ascii_case("rust"))
+}
+
+fn or_without_cargo(o: Result<runner::Outcome>, items: usize) -> Result<runner::Outcome> {
+    match o {
+        Err(e) if packages::not_installed(&e) => Ok(without_cargo(items)),
+        other => other,
+    }
+}
+
+fn without_cargo(items: usize) -> runner::Outcome {
+    let why = "cargo is not on the PATH, so nothing from it was upgraded";
+    ui::warn(why);
+    runner::Outcome {
+        code: 127,
+        reported: vec![false; items],
+        failed: vec![true; items],
+        needs: vec![None; items],
+        asked: vec![false; items],
+        errors: vec![why.to_string()],
+        ..Default::default()
+    }
 }

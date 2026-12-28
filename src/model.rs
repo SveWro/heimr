@@ -1,6 +1,8 @@
 use crate::areas::packages::PackageKind;
+use crate::areas::services::ServiceKind;
 use crate::areas::AreaKind;
 use crate::plistutil;
+use crate::unicode::composed;
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -11,7 +13,10 @@ pub enum Val {
     Hash(String),
     List(Vec<String>),
     Manual(Option<String>),
+    App { id: String, name: Option<String> },
 }
+
+pub const OTHER_TEXT: &str = "other-";
 
 impl Val {
     pub fn canon(&self) -> String {
@@ -22,6 +27,7 @@ impl Val {
             Val::Hash(h) => format!("sha256:{h}"),
             Val::List(l) => format!("list:{}", l.join("\u{1f}")),
             Val::Manual(_) => "by-hand".into(),
+            Val::App { id, .. } => format!("app:{}", id.to_lowercase()),
         }
     }
 
@@ -30,9 +36,15 @@ impl Val {
             Val::Plist(v) => plistutil::short(v),
             Val::Absent => "absent".into(),
             Val::Present => "present".into(),
+            Val::Hash(h) if h.starts_with(OTHER_TEXT) => "other text".into(),
             Val::Hash(h) => format!("sha256 {}", &h[..8.min(h.len())]),
             Val::List(l) => crate::output::n(l.len(), "entry", "entries"),
             Val::Manual(_) => "installed by hand".into(),
+            Val::App {
+                id,
+                name: Some(name),
+            } => format!("{name} ({id})"),
+            Val::App { id, name: None } => id.clone(),
         }
     }
 }
@@ -51,6 +63,12 @@ pub fn short_opt(v: &Option<Val>) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alias {
+    pub real: String,
+    pub gone: bool,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Versions {
     pub installed: String,
@@ -62,26 +80,29 @@ pub struct Versions {
     pub brew_pinned: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub needs: Option<String>,
+    #[serde(skip)]
+    pub alias: Option<Alias>,
 }
 
 impl Versions {
+    pub fn shown(&self) -> (String, String) {
+        let short = |v: &str| v.split(',').next().unwrap_or(v).to_string();
+        let (installed, available) = (short(&self.installed), short(&self.available));
+        if installed == available {
+            return (self.installed.clone(), self.available.clone());
+        }
+        (installed, available)
+    }
+
     pub fn newer(&self) -> Option<String> {
         if !self.outdated {
             return None;
         }
-        let shown = |v: &str| v.split(',').next().unwrap_or(v).to_string();
+        let (installed, available) = self.shown();
         Some(if self.held {
-            format!(
-                "pinned at {}, {} available",
-                shown(&self.installed),
-                shown(&self.available)
-            )
+            format!("pinned at {installed}, {available} available")
         } else {
-            format!(
-                "{} installed, {} available",
-                shown(&self.installed),
-                shown(&self.available)
-            )
+            format!("{installed} installed, {available} available")
         })
     }
 }
@@ -92,6 +113,10 @@ pub enum Unreadable {
     File,
     List,
     Setting,
+    Repo,
+    Unmerged,
+    Link,
+    LeftAlone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,6 +147,8 @@ pub enum EntryId {
     TouchId,
     Package(PackageKind, String),
     Toolchain(String),
+    Service(ServiceKind, String),
+    DefaultApp(String),
     Default {
         host: bool,
         domain: String,
@@ -139,6 +166,7 @@ pub enum EntryId {
     Dock(DockSide),
     Wallpaper,
     Headless(String),
+    System(String),
 }
 
 impl EntryId {
@@ -147,6 +175,8 @@ impl EntryId {
             EntryId::File(_) => AreaKind::Files,
             EntryId::TouchId => AreaKind::Sudo,
             EntryId::Package(..) | EntryId::Toolchain(_) => AreaKind::Packages,
+            EntryId::Service(..) => AreaKind::Services,
+            EntryId::DefaultApp(_) => AreaKind::DefaultApps,
             EntryId::Default { .. } | EntryId::Domain(_) => AreaKind::Defaults,
             EntryId::AppValue { .. } => AreaKind::Apps,
             EntryId::Appearance(_) => AreaKind::Appearance,
@@ -155,6 +185,7 @@ impl EntryId {
             EntryId::Dock(_) => AreaKind::Dock,
             EntryId::Wallpaper => AreaKind::Wallpaper,
             EntryId::Headless(_) => AreaKind::Headless,
+            EntryId::System(_) => AreaKind::System,
         }
     }
 
@@ -173,21 +204,12 @@ impl EntryId {
                     EntryId::Package(PackageKind::parse(kind)?, owned(name))
                 }
             },
-            AreaKind::Defaults => match text.strip_prefix("whole:") {
-                Some(domain) => EntryId::Domain(owned(domain)),
-                None => {
-                    let (host, rest) = match text.strip_prefix("host:") {
-                        Some(rest) => (true, rest),
-                        None => (false, text),
-                    };
-                    let (domain, key) = rest.split_once('/')?;
-                    EntryId::Default {
-                        host,
-                        domain: owned(domain),
-                        key: owned(key),
-                    }
-                }
-            },
+            AreaKind::Services => {
+                let (kind, name) = text.split_once('/')?;
+                EntryId::Service(ServiceKind::parse(kind)?, owned(name))
+            }
+            AreaKind::DefaultApps => EntryId::DefaultApp(owned(text)),
+            AreaKind::Defaults => return EntryId::preference(text),
             AreaKind::Apps => {
                 let (app, key) = text.split_once('/')?;
                 EntryId::AppValue {
@@ -216,11 +238,37 @@ impl EntryId {
                 }
                 EntryId::Headless(owned(text))
             }
+            AreaKind::System => {
+                if !crate::areas::system::KEYS.contains(&text) {
+                    return None;
+                }
+                EntryId::System(owned(text))
+            }
+        })
+    }
+
+    fn preference(text: &str) -> Option<EntryId> {
+        if let Some(domain) = text.strip_prefix("whole:") {
+            return Some(EntryId::Domain(domain.to_string()));
+        }
+        let (host, rest) = match text.strip_prefix("host:") {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (domain, key) = rest.split_once('/')?;
+        Some(EntryId::Default {
+            host,
+            domain: domain.to_string(),
+            key: key.to_string(),
         })
     }
 
     pub fn key(&self) -> String {
-        format!("{}/{}", self.area(), self)
+        let key = format!("{}/{}", self.area(), self);
+        match self {
+            EntryId::File(_) => composed(&key),
+            _ => key,
+        }
     }
 
     pub fn package(&self) -> Option<(PackageKind, &str)> {
@@ -243,12 +291,16 @@ impl EntryId {
             EntryId::TouchId => "touch_id".into(),
             EntryId::Package(kind, name) => format!("{}/{name}", kind.name()),
             EntryId::Toolchain(name) => format!("rustup/{name}"),
+            EntryId::Service(kind, name) => format!("{}/{name}", kind.name()),
             EntryId::Default { host, domain, key } => {
                 format!("{}{domain}/{key}", if *host { "host:" } else { "" })
             }
             EntryId::Domain(domain) => format!("whole:{domain}"),
             EntryId::AppValue { app, key } => format!("{app}/{key}"),
-            EntryId::Appearance(key) | EntryId::Headless(key) => key.clone(),
+            EntryId::Appearance(key)
+            | EntryId::Headless(key)
+            | EntryId::DefaultApp(key)
+            | EntryId::System(key) => key.clone(),
             EntryId::MenuExtra(name) => format!("extra/{name}"),
             EntryId::TerminalProfile(name) => format!("profile/{name}"),
             EntryId::TerminalKey(key) => format!("key/{key}"),

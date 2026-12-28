@@ -22,6 +22,21 @@ if [ "$(git config --get gpg.format || true)" != "ssh" ] || [ -z "$(git config -
   echo "and on each Mac: heimr release trust ~/.ssh/release.pub" >&2
   exit 1
 fi
+sign_tag() {
+  git tag -s "v$version" -m "heimr $version"
+  if ! git cat-file tag "v$version" | grep -q -- "-----BEGIN SSH SIGNATURE-----"; then
+    echo "v$version carries no SSH signature; heimr would refuse it" >&2
+    exit 1
+  fi
+  echo "v$version is tagged. Publish it with:"
+  echo "  git push origin HEAD v$version"
+}
+
+if [ "$(git log -1 --format=%s)" = "Release $version" ] && grep -qxF "version = \"$version\"" Cargo.toml; then
+  echo "Release $version is committed already, only its tag is missing."
+  sign_tag
+  exit 0
+fi
 notes="$(awk '/^## \[Unreleased\]/{found=1; next} /^## \[/{found=0} found' CHANGELOG.md | grep -v '^[[:space:]]*$' || true)"
 if [ -z "$notes" ]; then
   echo "CHANGELOG.md says nothing under [Unreleased]; write down what changed first" >&2
@@ -52,11 +67,4 @@ PY
 cargo check --quiet
 git add Cargo.toml Cargo.lock CHANGELOG.md
 git commit --quiet -m "Release $version"
-git tag -s "v$version" -m "heimr $version"
-if ! git cat-file tag "v$version" | grep -q -- "-----BEGIN SSH SIGNATURE-----"; then
-  echo "v$version carries no SSH signature; heimr would refuse it" >&2
-  exit 1
-fi
-
-echo "v$version is tagged. Publish it with:"
-echo "  git push origin HEAD v$version"
+sign_tag

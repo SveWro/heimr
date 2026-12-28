@@ -1,10 +1,16 @@
+use crate::agent::without_credentials;
 use crate::ctx::Ctx;
+use crate::system::Output;
 use crate::ui::{self, Mark};
 use anyhow::Result;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+
+mod steps;
+
+pub use steps::*;
 
 #[derive(Debug, Clone, Default)]
 pub struct Item {
@@ -14,6 +20,7 @@ pub struct Item {
     pub target: String,
     pub names: Vec<String>,
     pub quiet: bool,
+    pub fresh: bool,
 }
 
 impl Item {
@@ -25,6 +32,7 @@ impl Item {
             target: version.to_string(),
             names: vec![key.to_string()],
             quiet: false,
+            fresh: false,
         }
     }
 
@@ -43,6 +51,10 @@ pub enum Tool {
     AppStore,
     Cargo,
     Rustup,
+    Npm,
+    Uv,
+    Go,
+    Editor(&'static str),
 }
 
 impl Tool {
@@ -52,6 +64,10 @@ impl Tool {
             Tool::AppStore => "App Store",
             Tool::Cargo => "cargo",
             Tool::Rustup => "rustup",
+            Tool::Npm => "npm",
+            Tool::Uv => "uv",
+            Tool::Go => "go",
+            Tool::Editor(name) => name,
         }
     }
 
@@ -61,6 +77,8 @@ impl Tool {
             Tool::AppStore => mas_events(line, items),
             Tool::Cargo => cargo_events(line, items),
             Tool::Rustup => rustup_events(line, items),
+            Tool::Editor(_) => editor_events(line, items),
+            Tool::Npm | Tool::Uv | Tool::Go => Vec::new(),
         }
     }
 }
@@ -80,6 +98,7 @@ pub enum Event {
     Unindexed,
     Unreachable(String),
     Error(String),
+    Reason(String),
 }
 
 impl Event {
@@ -91,6 +110,7 @@ impl Event {
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub code: i32,
+    pub started: Vec<bool>,
     pub reported: Vec<bool>,
     pub failed: Vec<bool>,
     pub needs: Vec<Option<String>>,
@@ -111,22 +131,42 @@ pub const BREW_ENV: [(&str, &str); 7] = [
     ("SSH_ASKPASS_REQUIRE", "force"),
 ];
 
-fn short(name: &str) -> String {
+const NO_INTEL_BOTTLES: &str = "it no longer makes ready-built packages for Intel Macs, so some are built on this Mac, and that takes longer";
+
+fn old_macos(warning: &str) -> Option<String> {
+    let version = warning.trim().strip_prefix("You are using macOS ")?;
+    let version = version.strip_suffix('.')?;
+    let plain = version.chars().all(|c| c.is_ascii_digit() || c == '.');
+    plain.then(|| {
+        format!("it does not support macOS {version}, so some packages may be built on this Mac, and that takes longer")
+    })
+}
+
+fn bare(name: &str) -> String {
     name.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ':' | ','))
-        .rsplit('/')
-        .next()
-        .unwrap_or(name)
         .to_lowercase()
 }
 
+fn same_package(one: &str, other: &str) -> bool {
+    let last = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+    let with_source = |n: &str| n.contains('/') && !n.starts_with('/');
+    if with_source(one) && with_source(other) {
+        return one == other;
+    }
+    last(one) == last(other)
+}
+
 fn find(items: &[Item], name: &str) -> Option<usize> {
-    let want = short(name);
-    if want.is_empty() {
+    let want = bare(name);
+    if want.is_empty() || want.ends_with('/') {
         return None;
     }
-    items
-        .iter()
-        .position(|i| i.names.iter().any(|n| short(n) == want))
+    let named = |same: &dyn Fn(&str) -> bool| {
+        items
+            .iter()
+            .position(|i| i.names.iter().any(|n| same(&bare(n))))
+    };
+    named(&|n| n == want).or_else(|| named(&|n| same_package(n, &want)))
 }
 
 fn password_line(t: &str) -> bool {
@@ -145,8 +185,10 @@ pub fn brew_events(line: &str, items: &[Item]) -> Vec<Event> {
     if let Some(rest) = t.strip_prefix("Warning:") {
         return vec![if rest.contains("taps are not trusted") {
             Event::UntrustedTaps
+        } else if rest.contains("You are using macOS on Intel") {
+            Event::Warning(NO_INTEL_BOTTLES.to_string())
         } else {
-            Event::Warning(rest.trim().to_string())
+            Event::Warning(old_macos(rest).unwrap_or_else(|| rest.trim().to_string()))
         }];
     }
     if let Some((_, tap)) = t.split_once(" from untrusted tap ") {
@@ -158,6 +200,12 @@ pub fn brew_events(line: &str, items: &[Item]) -> Vec<Event> {
     }
     if let Some(rest) = t.strip_prefix("Error:") {
         return brew_error(rest, items);
+    }
+    if t.starts_with("because it is required ") || t.starts_with("because they are required ") {
+        return vec![Event::Reason(t.trim_end_matches('.').to_string())];
+    }
+    if t.starts_with("sudo rm -rf /") && t.contains("/Cellar/") {
+        return vec![Event::Reason(format!("`{t}`"))];
     }
     if let Some(rest) = t.strip_prefix("==> ") {
         return brew_step(rest, items).into_iter().collect();
@@ -194,12 +242,12 @@ fn unreachable_host(t: &str) -> Option<String> {
 
 fn brew_error(rest: &str, items: &[Item]) -> Vec<Event> {
     let mut out = Vec::new();
-    if password_line(rest) {
-        out.push(Event::Password);
-    }
     let rest = rest.trim();
     if let Some((name, _)) = rest.split_once(": ") {
         out.extend(find(items, name).map(Event::Failed));
+    }
+    if password_line(rest) {
+        out.push(Event::Password);
     }
     out.push(Event::Error(rest.to_string()));
     out
@@ -220,7 +268,7 @@ fn brew_step(rest: &str, items: &[Item]) -> Option<Event> {
         ["Checking", "for", "dependents", ..] => Some(Event::Phase("checking dependents")),
         ["Purging", "files", "for", "version", version, "of", "Cask", name, ..] => {
             find(items, name).map(|i| {
-                if !items[i].target.is_empty() && *version == items[i].target {
+                if items[i].fresh || (!items[i].target.is_empty() && *version == items[i].target) {
                     Event::Failed(i)
                 } else {
                     Event::Done(i)
@@ -292,6 +340,22 @@ fn brew_line(t: &str, items: &[Item]) -> Vec<Event> {
 
 const SIGN_IN_CANCELED: &str = "ISErrorDomain Code=-128";
 
+fn longest_named(lower: &str, items: &[Item]) -> Option<usize> {
+    let named = |item: &Item| {
+        item.names
+            .iter()
+            .map(|n| n.to_lowercase())
+            .filter(|n| !n.is_empty() && lower.contains(n))
+            .map(|n| n.len())
+            .max()
+    };
+    (0..items.len())
+        .rev()
+        .filter_map(|i| named(&items[i]).map(|len| (len, i)))
+        .max_by_key(|(len, _)| *len)
+        .map(|(_, i)| i)
+}
+
 pub fn mas_events(line: &str, items: &[Item]) -> Vec<Event> {
     let t = line.trim();
     let mut out = Vec::new();
@@ -323,12 +387,7 @@ pub fn mas_events(line: &str, items: &[Item]) -> Vec<Event> {
         return out;
     }
     let lower = t.to_lowercase();
-    let Some(i) = items.iter().position(|item| {
-        item.names
-            .iter()
-            .filter(|n| !n.is_empty())
-            .any(|n| lower.contains(&n.to_lowercase()))
-    }) else {
+    let Some(i) = longest_named(&lower, items) else {
         return out;
     };
     out.push(
@@ -364,6 +423,11 @@ pub fn asked_for(outcome: &Outcome, ids: &[String], id: &str) -> bool {
     !placed || outcome.asked.get(i).copied().unwrap_or(false)
 }
 
+pub fn went_through(outcome: &Outcome, at: usize) -> bool {
+    let is = |all: &[bool]| all.get(at).copied().unwrap_or(false);
+    is(&outcome.started) && !is(&outcome.failed) && outcome.failed.contains(&true)
+}
+
 pub fn rights_again<'a>(
     ctx: &'a Ctx<'a>,
     outcome: &Outcome,
@@ -386,6 +450,15 @@ fn rustc_needed(text: &str) -> Option<String> {
         .then(|| version.to_string())
 }
 
+pub const NO_PROGRAM: &str = "no bin target named ";
+
+pub fn features_needed(text: &str) -> Option<(&str, Vec<&str>)> {
+    let (target, features) = text.split_once(" requires the features: ")?;
+    let program = target.strip_prefix("target `")?.split('`').next()?;
+    let names = features.split(", ").map(|f| f.trim_matches('`')).collect();
+    Some((program, names))
+}
+
 pub fn cargo_events(line: &str, items: &[Item]) -> Vec<Event> {
     let t = line.trim();
     let mut out = Vec::new();
@@ -405,6 +478,10 @@ pub fn cargo_events(line: &str, items: &[Item]) -> Vec<Event> {
         out.extend(named.and_then(|n| find(items, n)).map(Event::Failed));
         out.extend(rustc_needed(text).map(Event::NeedsRust));
         out.push(Event::Error(text.to_string()));
+        return out;
+    }
+    if t.starts_with(NO_PROGRAM) || features_needed(t).is_some() {
+        out.push(Event::Error(t.to_string()));
         return out;
     }
     if let Some(v) = rustc_needed(t) {
@@ -616,7 +693,7 @@ pub fn answer_with(sys: &dyn crate::system::System) -> &'static str {
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .unwrap_or_default();
     let remote = sys.env_var("SSH_CONNECTION").is_some() || sys.env_var("SSH_TTY").is_some();
-    let detached = sys.env_var("TMUX").is_some() && !pam.contains("pam_reattach.so");
+    let detached = sys.env_var("TMUX").is_some() && !crate::areas::sudo::reaches_tmux(&pam);
     if crate::areas::sudo::has_touch_id(&pam) && !remote && !detached {
         "macOS asks for Touch ID or your password"
     } else {
@@ -722,7 +799,7 @@ fn run_showing(ctx: &Ctx, job: &Job, show_errors: bool) -> Result<Outcome> {
             let _ = ctx.sys.run(SUDO, &["-n", "-v"]);
             refreshed = Instant::now();
         }
-        let Some(line) = line else {
+        let Some(line) = &line.map(without_credentials) else {
             if tool == Tool::Brew && !asked && permission_wanted(ctx, &mut looked) {
                 asked = true;
                 write_log(ctx, log.as_deref(), PERMISSION);
@@ -759,7 +836,7 @@ fn run_showing(ctx: &Ctx, job: &Job, show_errors: bool) -> Result<Outcome> {
 
 fn open_log(ctx: &Ctx, tag: &str, cmd: &str, args: &[&str]) -> Option<PathBuf> {
     let (path, fresh) = log_for(ctx, tag);
-    let header = format!("$ {cmd} {}\n", args.join(" "));
+    let header = without_credentials(&format!("$ {cmd} {}\n", args.join(" ")));
     let written = if fresh {
         ctx.sys.write(&path, header.as_bytes(), Some(0o600))
     } else {
@@ -819,6 +896,25 @@ fn seconds(age: &str) -> Option<u64> {
         .and_then(|s| Some(days.parse::<u64>().ok()? * 86_400 + s))
 }
 
+pub fn keep_output(
+    ctx: &Ctx,
+    tag: &str,
+    (cmd, args): (&str, &[&str]),
+    said: &Output,
+) -> Option<PathBuf> {
+    let text = [said.stdout_str().trim_end(), said.stderr.trim_end()]
+        .iter()
+        .filter(|t| !t.is_empty())
+        .flat_map(|t| t.lines())
+        .map(|l| format!("{}\n", ui::sanitize(&without_credentials(l))))
+        .collect::<String>();
+    if text.is_empty() {
+        return None;
+    }
+    let log = open_log(ctx, tag, cmd, args)?;
+    ctx.sys.append(&log, text.as_bytes()).ok().map(|_| log)
+}
+
 fn push_new(list: &mut Vec<String>, text: String) {
     if !list.contains(&text) {
         list.push(text);
@@ -826,10 +922,12 @@ fn push_new(list: &mut Vec<String>, text: String) {
 }
 
 struct Tracker {
+    started: Vec<bool>,
     reported: Vec<bool>,
     failed: Vec<bool>,
     needs: Vec<Option<String>>,
     last_failed: Option<usize>,
+    last_named: Option<usize>,
     warnings: Vec<String>,
     errors: Vec<String>,
     unreachable: Vec<String>,
@@ -846,10 +944,12 @@ struct Tracker {
 impl Tracker {
     fn new(len: usize) -> Self {
         Tracker {
+            started: vec![false; len],
             reported: vec![false; len],
             failed: vec![false; len],
             needs: vec![None; len],
             last_failed: None,
+            last_named: None,
             warnings: Vec::new(),
             errors: Vec::new(),
             unreachable: Vec::new(),
@@ -867,11 +967,14 @@ impl Tracker {
     fn take(&mut self, ev: Event, items: &[Item], progress: &ui::Progress) -> Option<String> {
         match ev {
             Event::Working(i, what) => {
+                self.started[i] = true;
                 self.current = Some(i);
+                self.last_named = Some(i);
                 self.phase = what;
             }
             Event::Phase(what) => {
                 self.current = None;
+                self.last_named = None;
                 self.phase = what;
             }
             Event::Detail(text) => return Some(text),
@@ -885,6 +988,7 @@ impl Tracker {
             }
             Event::Failed(i) => {
                 self.last_failed = Some(i);
+                self.last_named = Some(i);
                 if std::mem::take(&mut self.password_pending) {
                     self.asked[i] = true;
                 }
@@ -902,13 +1006,18 @@ impl Tracker {
             Event::UntrustedTap(_) => {}
             Event::Unreachable(host) => push_new(&mut self.unreachable, host),
             Event::Error(e) => push_new(&mut self.errors, e),
+            Event::Reason(why) => {
+                if let Some(last) = self.errors.last_mut() {
+                    last.push_str(&format!(" {why}"));
+                }
+            }
         }
         None
     }
 
     fn password_asked(&mut self) {
         self.password = true;
-        match self.last_failed.or(self.current) {
+        match self.last_named {
             Some(i) => self.asked[i] = true,
             None => self.password_pending = true,
         }
@@ -963,6 +1072,7 @@ impl Tracker {
     fn outcome(self, code: i32, log: Option<PathBuf>) -> Outcome {
         Outcome {
             code,
+            started: self.started,
             reported: self.reported,
             failed: self.failed,
             needs: self.needs,

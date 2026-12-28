@@ -1,10 +1,11 @@
-use crate::support::{child, load, printed, ONLY_PACKAGES};
+use crate::support::{child, copy_base, load, printed, ONLY_PACKAGES};
 use heimr::areas::packages::{
     latest_stable_needs, parse_active_toolchain, parse_rustup_check, Active, Toolchain,
 };
 use heimr::commands;
 use heimr::commands::UpgradeOptions;
 use heimr::fake::FakeSystem;
+use heimr::model::Status;
 use heimr::runner::{self, brew_events, cargo_events, rustup_events, Event, Item, Tool};
 use std::path::Path;
 
@@ -321,6 +322,29 @@ fn rustup_check_reads_updates_and_current_toolchains() {
                 available: Some("1.29.2".into()),
             },
         ]
+    );
+}
+
+#[test]
+fn builds_of_the_same_nightly_version_are_told_apart() {
+    let versions = |line: &str| {
+        let found = parse_rustup_check(line).remove(0);
+        (found.installed, found.available.unwrap())
+    };
+    assert_eq!(
+        versions("nightly-aarch64-apple-darwin - Update available : 1.101.0-nightly (ccc 2026-01-01) -> 1.101.0-nightly (ddd 2026-01-05)"),
+        (
+            "1.101.0-nightly 2026-01-01".into(),
+            "1.101.0-nightly 2026-01-05".into()
+        )
+    );
+    assert_eq!(
+        versions("nightly-aarch64-apple-darwin - Update available : 1.101.0-nightly (ccc 2026-01-01) -> 1.101.0-nightly (ddd 2026-01-01)"),
+        ("1.101.0-nightly ccc".into(), "1.101.0-nightly ddd".into())
+    );
+    assert_eq!(
+        versions("nightly-aarch64-apple-darwin - Update available : 1.100.0-nightly (ccc 2026-01-01) -> 1.101.0-nightly (ddd 2026-01-05)"),
+        ("1.100.0-nightly".into(), "1.101.0-nightly".into())
     );
 }
 
@@ -804,33 +828,58 @@ fn an_installer_cask_that_failed_on_the_second_password_fails_the_run() {
 
 #[test]
 fn doctor_notices_when_homebrew_stops_honoring_the_sudo_check() {
-    for (command, broken) in [
+    let askpass = "SUDO_ASKPASS\n";
+    let checked = "return true if ENV[\"HOMEBREW_SUDO_CHECKED\"] == \"1\"\n";
+    let together = format!("{askpass}{checked}");
+    let main = "system_command.rb";
+    let arguments = "system_command/arguments.rb";
+    let execution = "system_command/execution.rb";
+    for (files, lost) in [
+        (vec![(main, together.as_str())], vec![]),
+        (vec![(main, askpass)], vec!["HOMEBREW_SUDO_CHECKED"]),
         (
-            "SUDO_ASKPASS\nreturn true if ENV[\"HOMEBREW_SUDO_CHECKED\"] == \"1\"\n",
-            false,
+            vec![
+                (main, "class SystemCommand\n"),
+                (arguments, askpass),
+                (execution, checked),
+            ],
+            vec![],
         ),
-        ("SUDO_ASKPASS\n", true),
+        (
+            vec![(main, "class SystemCommand\n"), (execution, checked)],
+            vec!["SUDO_ASKPASS"],
+        ),
+        (
+            vec![(main, "class SystemCommand\n"), (arguments, askpass)],
+            vec!["HOMEBREW_SUDO_CHECKED"],
+        ),
     ] {
         let sys = FakeSystem::new("TestMac");
         sys.add_file(
             Path::new("/repo/heimr.toml"),
             format!("{ONLY_PACKAGES}[packages]\n").as_bytes(),
         );
-        sys.set_output("brew --version", 0, "Homebrew 7.0.11\n");
+        sys.set_output("brew --version", 0, "Homebrew 7.0.23\n");
         sys.set_output("brew --repository", 0, "/opt/homebrew\n");
+        let lib = Path::new("/opt/homebrew/Library/Homebrew");
         sys.add_file(
-            Path::new("/opt/homebrew/Library/Homebrew/utils/sudo.sh"),
+            &lib.join("utils/sudo.sh"),
             b"elif ! SUDO_OUTPUT=\"$(LC_ALL=C \"${SUDO}\" --reset-timestamp 2>&1)\"\n",
         );
-        sys.add_file(
-            Path::new("/opt/homebrew/Library/Homebrew/system_command.rb"),
-            command.as_bytes(),
-        );
+        for (name, text) in &files {
+            sys.add_file(&lib.join(name), text.as_bytes());
+        }
         let (ctx, _) = load(&sys);
-        let found = heimr::doctor::interfaces(&ctx).into_iter().any(|x| {
-            x.level == heimr::doctor::Level::Problem && x.text.contains("HOMEBREW_SUDO_CHECKED")
-        });
-        assert_eq!(found, broken, "{command}");
+        let found: Vec<&str> = heimr::doctor::interfaces(&ctx)
+            .into_iter()
+            .filter(|x| x.level == heimr::doctor::Level::Problem)
+            .filter_map(|x| {
+                ["HOMEBREW_SUDO_CHECKED", "SUDO_ASKPASS"]
+                    .into_iter()
+                    .find(|name| x.text.contains(name))
+            })
+            .collect();
+        assert_eq!(found, lost, "{files:?}");
     }
 }
 
@@ -1203,6 +1252,26 @@ fn keynote_waits_scenario() {
 }
 
 #[test]
+fn quiet_upgrades_scenario() {
+    if child() {
+        crate::support::quiet();
+        keynote_waits_scenario();
+        rust_waits_scenario();
+    }
+}
+
+#[test]
+fn a_quiet_upgrade_says_what_was_left_out() {
+    let text = printed!("quiet_upgrades_scenario");
+    for line in [
+        "1 package left out because no password was given",
+        "Nothing upgraded on TestMac; 1 package waits for a newer Rust.",
+    ] {
+        assert!(text.contains(line), "{line}\n{text}");
+    }
+}
+
+#[test]
 fn an_app_store_app_left_out_for_the_password_says_how_to_enter_it() {
     let text = printed!("keynote_waits_scenario");
     assert!(
@@ -1515,6 +1584,296 @@ fn two_crates_mac(bar_needs: &str) -> FakeSystem {
         "200",
     );
     sys
+}
+
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+const HOST: &str = "rustc 1.100.0\nhost: aarch64-apple-darwin\nrelease: 1.100.0\n";
+
+fn trunk_record(version: &str, programs: &[&str], target: &str) -> Vec<u8> {
+    serde_json::json!({ "installs": {
+        format!("trunk {version} ({CRATES_IO})"): {
+            "bins": programs,
+            "features": [],
+            "profile": "release",
+            "target": target,
+            "rustc": HOST,
+        }
+    }})
+    .to_string()
+    .into_bytes()
+}
+
+fn trunk_mac(before: &[&str], target: &str) -> FakeSystem {
+    let sys = rust_mac("1.99.1", "1.80");
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &trunk_record("0.21.14", before, target),
+    );
+    sys
+}
+
+fn trunk_source(sys: &FakeSystem) {
+    sys.add_file(
+        Path::new("/Users/test/.cargo/registry/src/index.crates.io-1949/trunk-0.21.14/Cargo.toml"),
+        b"[package]\nname = \"trunk\"\nversion = \"0.21.14\"\n\n[[bin]]\nname = \"trunk\"\n\n[[bin]]\nname = \"twig\"\n\n[[bin]]\nname = \"leaf\"\nrequired-features = [\"leaf\"]\n",
+    );
+}
+
+fn installs_of(sys: &FakeSystem) -> Vec<String> {
+    let (ctx, mut state) = load(sys);
+    let names = ["trunk".to_string()];
+    let options = UpgradeOptions::default().yes(true);
+    let done = commands::upgrade_report(&ctx, &mut state, &names, &[], options).unwrap();
+    println!("exit {}", done.code);
+    let mut calls = sys.calls();
+    calls.retain(|c| c.starts_with("cargo install"));
+    calls
+}
+
+#[test]
+fn a_crate_keeps_the_target_it_was_built_for() {
+    let host = "aarch64-apple-darwin";
+    let sys = trunk_mac(&["trunk"], "x86_64-apple-darwin");
+    assert_eq!(
+        installs_of(&sys),
+        ["cargo install --locked --target x86_64-apple-darwin trunk@0.22.1"]
+    );
+    assert_eq!(installs_of(&trunk_mac(&["trunk"], host)), [INSTALL]);
+}
+
+#[test]
+fn a_program_that_was_left_out_stays_out() {
+    let host = "aarch64-apple-darwin";
+    let sys = trunk_mac(&["trunk"], host);
+    trunk_source(&sys);
+    assert_eq!(
+        installs_of(&sys),
+        ["cargo install --locked --bin trunk trunk@0.22.1"]
+    );
+    let sys = trunk_mac(&["trunk", "twig"], host);
+    trunk_source(&sys);
+    assert_eq!(installs_of(&sys), [INSTALL], "nothing was left out");
+    let sys = trunk_mac(&["an-example"], host);
+    trunk_source(&sys);
+    assert_eq!(installs_of(&sys), [INSTALL], "--bin takes no example");
+}
+
+#[test]
+fn programs_scenario() {
+    if !child() {
+        return;
+    }
+    let host = "aarch64-apple-darwin";
+    let record = Path::new("/Users/test/.cargo/.crates2.json");
+    let sys = trunk_mac(&["trunk"], host);
+    sys.set_file_after(
+        INSTALL,
+        record,
+        &trunk_record("0.22.1", &["trunk", "twig"], host),
+    );
+    installs_of(&sys);
+    println!("== renamed");
+    let sys = trunk_mac(&["trunk"], host);
+    trunk_source(&sys);
+    sys.set_output(
+        "cargo install --locked --bin trunk trunk@0.22.1",
+        101,
+        "error: failed to compile `trunk v0.22.1`, intermediate artifacts can be found at `/tmp/x`.\n\nCaused by:\n  no bin target named `trunk` in `registry+https://github.com/rust-lang/crates.io-index#trunk@0.22.1` package\n",
+    );
+    let kept = |version: &str, programs: &[&str]| {
+        (
+            format!("trunk {version} ({CRATES_IO})"),
+            serde_json::json!({ "bins": programs }),
+        )
+    };
+    let both: serde_json::Map<String, serde_json::Value> = [
+        kept("0.21.14", &["trunk"]),
+        kept("0.22.1", &["stem", "twig"]),
+    ]
+    .into_iter()
+    .collect();
+    sys.set_file_after(
+        INSTALL,
+        record,
+        serde_json::json!({ "installs": both })
+            .to_string()
+            .as_bytes(),
+    );
+    installs_of(&sys);
+}
+
+#[test]
+fn new_and_renamed_programs_of_a_crate_are_named() {
+    let out = printed!("programs_scenario");
+    let (added, renamed) = out.split_once("== renamed").unwrap();
+    assert!(
+        added.contains("cargo also installed twig, which trunk did not have here before; cargo uninstall trunk@0.22.1 --bin twig removes it"),
+        "{out}"
+    );
+    assert!(added.contains("exit 0"), "{out}");
+    assert!(
+        renamed.contains("trunk no longer has a program that was chosen here, so heimr installs all of its programs"),
+        "{out}"
+    );
+    assert!(
+        renamed.contains("--bin stem --bin twig removes them"),
+        "{out}"
+    );
+    assert!(renamed.contains("exit 0"), "{out}");
+}
+
+fn needs_features(program: &str, features: &str) -> String {
+    format!(
+        "  Installing trunk v0.22.1\nerror: failed to compile `trunk v0.22.1`, intermediate artifacts can be found at `/tmp/x`.\n\nCaused by:\n  target `{program}` in package `trunk` requires the features: {features}\n  Consider enabling them by passing, e.g., `--features=\"x\"`\n"
+    )
+}
+
+fn gated_mac() -> FakeSystem {
+    let sys = trunk_mac(&["trunk", "twig"], "aarch64-apple-darwin");
+    sys.add_file(
+        Path::new("/Users/test/.cargo/registry/src/index.crates.io-1949/trunk-0.21.14/Cargo.toml"),
+        b"[package]\nname = \"trunk\"\nversion = \"0.21.14\"\n\n[[bin]]\nname = \"trunk\"\n\n[[bin]]\nname = \"twig\"\n\n[[bin]]\nname = \"stem\"\n",
+    );
+    sys.set_output(
+        "cargo install --locked --bin trunk --bin twig trunk@0.22.1",
+        101,
+        needs_features("trunk", "`cli`, `net`"),
+    );
+    sys.set_output(
+        "cargo install --locked --features cli,net --bin trunk --bin twig trunk@0.22.1",
+        101,
+        needs_features("twig", "`web`"),
+    );
+    sys
+}
+
+const GATED: &str =
+    "cargo install --locked --features cli,net --features web --bin trunk --bin twig trunk@0.22.1";
+
+#[test]
+fn a_chosen_program_gets_the_features_it_needs_now() {
+    let sys = gated_mac();
+    sys.set_output(GATED, 0, "");
+    sys.set_file_after(
+        GATED,
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &trunk_record("0.22.1", &["trunk", "twig"], "aarch64-apple-darwin"),
+    );
+    let (ctx, mut state) = load(&sys);
+    let names = ["trunk".to_string()];
+    let options = UpgradeOptions::default().yes(true);
+    let done = commands::upgrade_report(&ctx, &mut state, &names, &[], options).unwrap();
+    assert!(sys.called(GATED), "{:?}", sys.calls());
+    assert_eq!(done.code, 0, "{done:?}");
+}
+
+#[test]
+fn needed_features_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = gated_mac();
+    sys.set_output(GATED, 101, needs_features("twig", "`web`"));
+    assert_eq!(installs_of(&sys).len(), 3);
+}
+
+#[test]
+fn features_a_program_needs_are_named() {
+    let out = printed!("needed_features_scenario");
+    assert!(
+        out.contains(
+            "trunk now needs the features cli, net, so heimr installs trunk 0.22.1 with them"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("twig now needs the feature web, so heimr installs trunk 0.22.1 with it"),
+        "{out}"
+    );
+    assert!(
+        out.contains("cargo: target `twig` in package `trunk` requires the features: `web`"),
+        "{out}"
+    );
+    assert!(out.contains("exit 1"), "{out}");
+}
+
+fn mixed_sources_mac() -> FakeSystem {
+    let sys = two_crates_mac("1.80");
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[packages]\ncargo = [\"alt\", \"bar\", \"gitty\", \"trunk\"]\n")
+            .as_bytes(),
+    );
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        serde_json::json!({ "installs": {
+            format!("trunk 0.21.14 ({CRATES_IO})"): {},
+            format!("bar 1.0.0 ({CRATES_IO})"): {},
+            "alt 1.0.0 (sparse+https://cargo.example.com/index/)": {},
+            "gitty 1.0.0 (git+https://git.example.com/gitty#aaaaaaa)": {},
+        }})
+        .to_string()
+        .as_bytes(),
+    );
+    sys
+}
+
+#[test]
+fn only_crates_from_crates_io_count_as_not_checked() {
+    let sys = mixed_sources_mac();
+    for index in [
+        TRUNK_INDEX.to_string(),
+        "https://index.crates.io/3/b/bar".into(),
+    ] {
+        sys.set_output(
+            &format!("curl -q -sL --max-time 5 -w %{{stderr}}%{{http_code}} {index}"),
+            28,
+            "",
+        );
+    }
+    let (ctx, mut state) = load(&sys);
+    let survey = commands::version_survey(&ctx, &mut state).unwrap();
+    assert_eq!(survey.unchecked, ["bar", "trunk"]);
+}
+
+#[test]
+fn an_upgrade_asks_crates_io_once_for_each_crate() {
+    let sys = two_crates_mac("1.80");
+    let (ctx, mut state) = load(&sys);
+    let options = UpgradeOptions::default().yes(true);
+    commands::upgrade_report(&ctx, &mut state, &[], &[], options).unwrap();
+    assert!(sys.called("cargo install"), "{:?}", sys.calls());
+    let mut asked = sys.calls();
+    asked.retain(|c| c.starts_with("curl") && c.contains("index.crates.io"));
+    assert_eq!(asked.len(), 2, "{asked:?}");
+}
+
+#[test]
+fn pinned_next_to_toolchains_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = rust_mac("1.90.0", "1.80");
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[{"name":"jq","full_name":"jq","installed":[{"version":"1.8.1","installed_on_request":true}],"versions":{"stable":"1.8.2"},"revision":0,"outdated":true,"pinned":true}],"casks":[]}"#,
+    );
+    let (ctx, mut state) = load(&sys);
+    commands::outdated(&ctx, &mut state, None, None, false).unwrap();
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &crates_file("0.22.1"),
+    );
+    commands::outdated(&ctx, &mut state, None, None, false).unwrap();
+}
+
+#[test]
+fn the_upgrade_hint_names_rustup_as_a_source() {
+    let out = printed!("pinned_next_to_toolchains_scenario");
+    assert!(out.contains("updates the 3 from rustup and cargo"), "{out}");
+    assert!(out.contains("updates the 2 from rustup)"), "{out}");
 }
 
 #[test]
@@ -1994,10 +2353,34 @@ fn node_mac() -> FakeSystem {
 }
 
 #[test]
-fn a_name_that_matches_packages_does_not_pull_in_dependencies() {
+fn an_upgrade_reads_the_installed_packages_once_before_and_once_after() {
     let sys = node_mac();
     let (ctx, mut state) = load(&sys);
-    let named = ["formula".to_string(), "zzz".to_string()];
+    let options = UpgradeOptions::default().yes(true);
+    commands::upgrade_report(&ctx, &mut state, &[], &[], options).unwrap();
+    assert!(
+        sys.called("brew upgrade --formula node c-ares"),
+        "{:?}",
+        sys.calls()
+    );
+    let reads = |c: &&String| c.as_str() == "brew info --json=v2 --installed";
+    assert_eq!(sys.calls().iter().filter(reads).count(), 2);
+}
+
+#[test]
+fn a_name_that_matches_packages_does_not_pull_in_dependencies() {
+    let sys = node_mac();
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        br#"{"installs":{"heimr 0.2.0 (git+ssh://git.example.com/me/heimr.git?tag=v0.2.0#aaaaaaa)":{}}}"#,
+    );
+    sys.set_output(
+        "git ls-remote --tags --refs ssh://git.example.com/me/heimr.git",
+        0,
+        "aaaaaaa\trefs/tags/v0.2.0\n",
+    );
+    let (ctx, mut state) = load(&sys);
+    let named = ["formula".to_string(), "heimr".to_string()];
     let _ = commands::upgrade_report(
         &ctx,
         &mut state,
@@ -2076,6 +2459,25 @@ fn rust_ignored_scenario() {
 }
 
 #[test]
+fn rust_ignored_by_the_base_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = ignoring_rust_mac(true);
+    let own = format!("{ONLY_PACKAGES}[packages]\ncargo = [\"trunk\"]\n");
+    sys.add_file(Path::new("/repo/heimr.toml"), own.as_bytes());
+    copy_base(&sys, "[packages]\nignore = [\"rust\"]\n");
+    let (ctx, mut state) = load(&sys);
+    let _ = commands::upgrade_report(
+        &ctx,
+        &mut state,
+        &["trunk".into()],
+        &[],
+        UpgradeOptions::default().yes(true),
+    );
+}
+
+#[test]
 fn rust_ignored_short_scenario() {
     if !child() {
         return;
@@ -2114,6 +2516,11 @@ fn the_ignore_list_is_named_only_when_it_is_what_holds_rust_back() {
     let text = printed!("rust_ignored_scenario");
     assert!(
         text.contains("cargo uses Homebrew's Rust here, but rust is on the ignore list in heimr.toml; with rust taken off the ignore list, heimr can upgrade it to 1.99.1 for trunk"),
+        "{text}"
+    );
+    let text = printed!("rust_ignored_by_the_base_scenario");
+    assert!(
+        text.contains("but rust is on the ignore list in base.toml; with rust taken off"),
         "{text}"
     );
     let text = printed!("rust_ignored_current_scenario");
@@ -2420,6 +2827,65 @@ fn a_mac_that_does_not_manage_packages_keeps_its_dependencies() {
     assert!(!sys.called("brew update --quiet"), "{:?}", sys.calls());
 }
 
+const NIGHTLY: &str = "nightly-aarch64-apple-darwin";
+
+fn unmanaged_mac() -> FakeSystem {
+    let sys = node_mac();
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        ONLY_PACKAGES
+            .replace("apps = false\n", "apps = false\npackages = false\n")
+            .as_bytes(),
+    );
+    sys.set_output("rustup --version", 0, "rustup 1.29.0 (2026-09-01)\n");
+    sys.set_output("rustup toolchain list", 0, format!("{NIGHTLY}\n"));
+    sys.set_output(
+        "rustup check",
+        100,
+        format!("{NIGHTLY} - update available: 1.90.0-nightly (aaaaaaaaa 2026-01-01) -> 1.91.0-nightly (bbbbbbbbb 2026-02-01)\n"),
+    );
+    sys.set_output(
+        "npm ls -g --json --depth=0",
+        0,
+        r#"{"dependencies":{"cowsay":{"version":"1.0.0"}}}"#,
+    );
+    sys
+}
+
+#[test]
+fn mistyped_except_without_packages_scenario() {
+    if !child() {
+        return;
+    }
+    let update = format!("rustup update --no-self-update {NIGHTLY}");
+    let run = |except: &str| {
+        let sys = unmanaged_mac();
+        let (ctx, mut state) = load(&sys);
+        let options = UpgradeOptions::default().yes(true);
+        let done = commands::upgrade_report(&ctx, &mut state, &[], &[except.to_string()], options);
+        (done.unwrap().code, sys.called(&update))
+    };
+    for name in ["nighly", "hiemr", "npm/cowsy", "cask/node", "cargo/cowsay"] {
+        assert_eq!(run(name), (2, false), "{name}");
+    }
+    for name in ["node", "formula/node", "cowsay", "npm/cowsay"] {
+        assert!(run(name).1, "{name}");
+    }
+    assert_eq!(run("nightly"), (0, false));
+}
+
+#[test]
+fn a_mistyped_except_stops_the_upgrade_where_packages_are_off() {
+    let out = printed!("mistyped_except_without_packages_scenario");
+    let count = |line: &str| out.matches(line).count();
+    assert_eq!(count("names no package on this Mac"), 5, "{out}");
+    let covers = "packages are off under [manage] on this Mac, so this run covers only heimr and the Rust toolchains";
+    assert_eq!(count(covers), 5, "{out}");
+    assert_eq!(count("heimr status"), 0, "{out}");
+    let note = "packages are off under [manage] on this Mac, so --except changes nothing";
+    assert_eq!(count(note), 4, "{out}");
+}
+
 fn docker_mac(first: (i32, &str), after: Option<String>) -> FakeSystem {
     let sys = FakeSystem::new("TestMac");
     sys.add_file(
@@ -2482,6 +2948,70 @@ fn failed_and_gone_scenario() {
 }
 
 #[test]
+fn unlisted_and_gone_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = docker_mac(
+        (1, "Error: docker-desktop: the installer failed\n"),
+        Some(r#"{"formulae":[],"casks":[]}"#.to_string()),
+    );
+    sys.add_file(Path::new("/repo/heimr.toml"), ONLY_PACKAGES.as_bytes());
+    upgrade_and_print(&sys);
+}
+
+const NOVA_INFO: &str = r#"{"formulae":[],"casks":[{"token":"nova@12","full_token":"me/mac/nova@12","installed":"12.3","version":"12.4","outdated":true,"pinned":false,"auto_updates":true}]}"#;
+
+fn nova_mac(after: &str) -> FakeSystem {
+    let sys = FakeSystem::new("TestMac");
+    let nova = "taps = [\"me/mac\"]\ncasks = [\"me/mac/nova@12\"]\n";
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[tap]\nname = \"me/mac\"\n\n[packages]\n{nova}").as_bytes(),
+    );
+    sys.add_file(
+        Path::new("/repo/Casks/nova@12.rb"),
+        b"cask \"nova@12\" do\n  version \"12.4\"\n  app \"Nova.app\"\nend\n",
+    );
+    sys.add_file(
+        Path::new("/Users/test/Library/Caches/Homebrew/api/internal/packages.arm64_test.jws.json"),
+        serde_json::json!({
+            "payload": r#"{"metadata":{"generated_at":1},"formulae":{},"casks":{"nova":{"version":"14.1"}}}"#,
+            "signatures": []
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    sys.set_output("brew info --json=v2 --installed", 0, NOVA_INFO);
+    sys.set_output("brew --version", 0, "Homebrew 7.0.21\n");
+    sys.set_output("brew tap", 0, "me/mac\n");
+    sys.set_output("brew update --quiet", 0, "");
+    let cmd = "brew upgrade --cask me/mac/nova@12";
+    sys.set_output(cmd, 0, "");
+    sys.set_output_after(cmd, "brew info --json=v2 --installed", 0, after);
+    sys
+}
+
+#[test]
+fn a_cask_that_reached_its_pin_is_upgraded() {
+    let run = |after: &str| {
+        let sys = nova_mac(after);
+        let (ctx, mut state) = load(&sys);
+        let options = UpgradeOptions::default().yes(true);
+        let up = commands::upgrade_report(&ctx, &mut state, &[], &[], options).unwrap();
+        assert!(sys.called("brew upgrade --cask me/mac/nova@12"));
+        let rows = commands::outdated(&ctx, &mut state, None, None, true);
+        assert_eq!(rows.unwrap(), 0);
+        (up.code, up.done)
+    };
+    let current = NOVA_INFO
+        .replace("\"installed\":\"12.3\"", "\"installed\":\"12.4\"")
+        .replace("\"outdated\":true", "\"outdated\":false");
+    assert_eq!(run(&current), (0, vec!["cask/me/mac/nova@12".to_string()]));
+    assert_eq!(run(NOVA_INFO), (1, vec![]));
+}
+
+#[test]
 fn declined_password_scenario() {
     if !child() {
         return;
@@ -2513,6 +3043,47 @@ fn a_reported_failure_always_gets_a_line_of_its_own() {
     );
     assert!(out.contains("still behind or not checked"), "{out}");
     assert!(out.contains("done [] exit 1"), "{out}");
+    assert!(
+        out.contains("\"heimr apply packages cask/docker-desktop\" installs it again"),
+        "{out}"
+    );
+    assert!(!out.contains("tries it again"), "{out}");
+
+    let out = printed!("unlisted_and_gone_scenario");
+    assert!(out.contains("no longer installed: docker-desktop"), "{out}");
+    assert!(
+        out.contains("\"brew install --cask docker-desktop\" installs it again"),
+        "{out}"
+    );
+    assert!(!out.contains("tries it again"), "{out}");
+}
+
+#[test]
+fn an_app_lost_in_an_upgrade_does_not_count_as_removed_by_hand() {
+    let gone = r#"{"formulae":[],"casks":[]}"#;
+    let info = "brew info --json=v2 --installed";
+    let cmd = "brew upgrade --cask docker-desktop";
+    for cut_off in [false, true] {
+        let sys = docker_mac((1, "Error: docker-desktop: failed\n"), None);
+        let (ctx, mut state) = load(&sys);
+        let rows = commands::collect(&ctx, &state, Some("packages"), None).unwrap();
+        commands::remember_in_sync(&rows, &mut state);
+        assert!(state.get("packages/cask/docker-desktop").is_some());
+        let answer = if cut_off { (1, "") } else { (0, gone) };
+        sys.set_output_after(cmd, info, answer.0, answer.1);
+        let options = UpgradeOptions::default().yes(true);
+        let _ = commands::upgrade(&ctx, &mut state, None, options);
+        let written = sys.file_text(Path::new("/state.json")).unwrap();
+        assert!(!written.contains("docker-desktop"), "{written}");
+        sys.set_output(info, 0, gone);
+        let rows = commands::collect(&ctx, &state, Some("packages"), None).unwrap();
+        assert!(rows.iter().all(|r| r.status == Status::New));
+    }
+    let sys = docker_mac((1, "Error: docker-desktop: failed\n"), None);
+    let (ctx, mut state) = load(&sys);
+    let options = UpgradeOptions::default().yes(true);
+    let _ = commands::upgrade(&ctx, &mut state, None, options);
+    assert!(state.get("packages/cask/docker-desktop").is_some());
 }
 
 #[test]
@@ -2703,5 +3274,345 @@ fn a_request_from_another_mac_never_lets_homebrew_reach_root_through_sudo() {
         !sys.called("brew upgrade --cask docker-desktop"),
         "{:?}",
         sys.calls()
+    );
+}
+
+fn tool_info(installed: &str, outdated: bool) -> String {
+    format!(
+        r#"{{"formulae":[],"casks":[{{"token":"tool","full_token":"tool","installed":"{installed}","version":"4.0,101","outdated":{outdated},"pinned":false,"auto_updates":null,"bundle_short_version":null}}]}}"#
+    )
+}
+
+fn tool_mac(installed: &str, outdated: bool, update: i32) -> FakeSystem {
+    let sys = FakeSystem::new("TestMac");
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[packages]\ncasks = [\"tool\"]\n").as_bytes(),
+    );
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        tool_info(installed, outdated),
+    );
+    sys.set_output("brew update --quiet", update, "");
+    let upgrade = "brew upgrade --cask tool";
+    sys.set_output(upgrade, 0, "");
+    sys.set_output_after(
+        upgrade,
+        "brew info --json=v2 --installed",
+        0,
+        tool_info("4.0,101", false),
+    );
+    sys
+}
+
+#[test]
+fn only_the_build_changed_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = tool_mac("4.0,100", true, 0);
+    let (ctx, mut state) = load(&sys);
+    commands::outdated(&ctx, &mut state, None, None, false).unwrap();
+}
+
+#[test]
+fn versions_that_differ_only_behind_the_comma_are_shown_in_full() {
+    let out = printed!("only_the_build_changed_scenario");
+    let row = out
+        .lines()
+        .find(|l| l.contains("Homebrew app tool"))
+        .unwrap_or_else(|| panic!("{out}"));
+    assert!(row.contains("4.0,100") && row.contains("4.0,101"), "{out}");
+    let versions = |installed: &str, available: &str| heimr::model::Versions {
+        installed: installed.into(),
+        available: available.into(),
+        outdated: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        versions("4.0,100", "4.0,101").newer().as_deref(),
+        Some("4.0,100 installed, 4.0,101 available")
+    );
+    assert_eq!(
+        versions("4.0,100", "4.1,101").newer().as_deref(),
+        Some("4.0 installed, 4.1 available")
+    );
+}
+
+#[test]
+fn partial_names_scenario() {
+    if !child() {
+        return;
+    }
+    for name in [
+        "trun",
+        "TRUN",
+        "Trunk",
+        "cargo/trun",
+        "stable-aarch64",
+        "RUST",
+        "nothing",
+    ] {
+        let sys = rust_mac("1.90.0", "1.80");
+        let (ctx, mut state) = load(&sys);
+        println!("name {name}");
+        let code = commands::outdated(&ctx, &mut state, None, Some(name), false).unwrap();
+        println!("exit {code}");
+    }
+}
+
+#[test]
+fn part_of_a_name_finds_the_update_in_any_spelling() {
+    let out = printed!("partial_names_scenario");
+    let of = |name: &str| {
+        let (_, rest) = out.split_once(&format!("name {name}\n")).unwrap();
+        rest.split("exit ").next().unwrap().to_string()
+    };
+    for name in ["trun", "TRUN", "Trunk", "cargo/trun"] {
+        let said = of(name);
+        assert!(said.contains("0.22.1"), "{name}: {out}");
+        assert!(!said.contains("1.99.1"), "{name}: {out}");
+    }
+    for name in ["stable-aarch64", "RUST"] {
+        assert!(of(name).contains("1.99.1"), "{name}: {out}");
+        assert!(!of(name).contains("0.22.1"), "{name}: {out}");
+        assert!(
+            out.contains(&format!(
+                "No entry is named {name:?}; showing the entries that contain it"
+            )),
+            "{name}: {out}"
+        );
+    }
+    assert!(
+        of("nothing").contains("Nothing matches \"nothing\" on TestMac."),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_name_is_looked_up_at_each_source_once() {
+    let url = "https://git.example.com/me/heimr.git";
+    let commit = "aaaaaaa1111111111111111111111111111111111";
+    let tags = format!("git ls-remote --tags --refs {url}");
+    for (name, asks) in [("cargo/heimr", 1), ("HEIMR", 1), ("stable-aarch64", 0)] {
+        let sys = rust_mac("1.90.0", "1.80");
+        let installed = format!("heimr 0.2.0 (git+{url}?tag=v0.2.0#{commit})");
+        sys.add_file(
+            Path::new("/Users/test/.cargo/.crates2.json"),
+            serde_json::json!({ "installs": { installed: {} } })
+                .to_string()
+                .as_bytes(),
+        );
+        sys.set_output(&tags, 0, format!("{commit}\trefs/tags/v0.2.0\n"));
+        let (ctx, mut state) = load(&sys);
+        commands::outdated(&ctx, &mut state, None, Some(name), false).unwrap();
+        let ran = |call: &str| sys.calls().iter().filter(|c| *c == call).count();
+        assert_eq!(ran(&tags), asks, "{name}: {:?}", sys.calls());
+        for call in ["rustup --version", "rustup toolchain list"] {
+            assert_eq!(ran(call), 1, "{name}: {:?}", sys.calls());
+        }
+        assert_eq!(ran("rustup check"), 1 - asks, "{name}: {:?}", sys.calls());
+    }
+}
+
+#[test]
+fn stale_homebrew_nothing_behind_scenario() {
+    if !child() {
+        return;
+    }
+    upgrade_and_print(&tool_mac("4.0,101", false, 1));
+}
+
+#[test]
+fn stale_homebrew_one_behind_scenario() {
+    if !child() {
+        return;
+    }
+    upgrade_and_print(&tool_mac("4.0,100", true, 1));
+}
+
+#[test]
+fn an_upgrade_after_a_failed_brew_update_is_not_a_success() {
+    let out = printed!("stale_homebrew_nothing_behind_scenario");
+    assert!(
+        out.contains("Nothing to upgrade on TestMac among what could be checked; brew update failed, so Homebrew may have newer versions."),
+        "{out}"
+    );
+    assert!(out.contains("exit 1"), "{out}");
+    let out = printed!("stale_homebrew_one_behind_scenario");
+    assert!(
+        out.contains(
+            "Upgraded 1 package; brew update failed, so Homebrew may have newer versions."
+        ),
+        "{out}"
+    );
+    assert!(out.contains("exit 1"), "{out}");
+}
+
+#[test]
+fn failed_brew_update_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = tool_mac("4.0,101", false, 0);
+    sys.set_output_full(
+        "brew update --quiet",
+        1,
+        "Updated 1 tap\n",
+        "Warning: something unrelated first\nError: fetching https://me:s3cret@git.example.com/me/tap failed: the real reason\nNote: https://git.example.com/me/tap?token=k3-s3cret-one\n",
+    );
+    upgrade_and_print(&sys);
+    let dir = Path::new("/Users/test/Library/Logs/heimr");
+    let logs = heimr::system::System::list_dir(&sys, dir).unwrap();
+    println!("logs {}", logs.len());
+    println!("{}", sys.file_text(&logs[0]).unwrap());
+}
+
+#[test]
+fn a_failed_brew_update_names_the_error_and_the_log() {
+    let out = printed!("failed_brew_update_scenario");
+    assert!(
+        out.contains("brew update failed, so the versions are as of the last update: fetching https://***@git.example.com/me/tap failed: the real reason"),
+        "{out}"
+    );
+    assert!(
+        out.contains("the full output is in ~/Library/Logs/heimr/upgrade-"),
+        "{out}"
+    );
+    let (said, log) = out.split_once("logs 1\n").unwrap();
+    assert!(!said.contains("something unrelated"), "{out}");
+    for line in [
+        "$ brew update --quiet",
+        "Updated 1 tap",
+        "Warning: something unrelated first",
+        "Error: fetching",
+    ] {
+        assert!(log.contains(line), "{line}: {out}");
+    }
+    assert!(!out.contains("s3cret"), "{out}");
+}
+
+#[test]
+fn a_failed_brew_update_does_not_count_for_a_crate_named_alone() {
+    let sys = rust_mac("1.90.0", "1.80");
+    sys.set_output("brew update --quiet", 1, "");
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &crates_file("99.0.0"),
+    );
+    let (ctx, mut state) = load(&sys);
+    let code = commands::upgrade(
+        &ctx,
+        &mut state,
+        Some("trunk"),
+        UpgradeOptions::default().yes(true),
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+}
+
+#[test]
+fn retry_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = rust_mac("1.90.0", "1.80");
+    sys.set_output(INSTALL, 101, "error: linker failed\n");
+    sys.set_file_after(
+        INSTALL,
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &crates_file("0.21.14"),
+    );
+    let (ctx, mut state) = load(&sys);
+    let options = UpgradeOptions::default().yes(true).no_quit(true);
+    let _ = commands::upgrade_report(&ctx, &mut state, &["trunk".into()], &[], options);
+}
+
+#[test]
+fn the_retry_hint_keeps_no_quit() {
+    let text = printed!("retry_scenario");
+    assert!(
+        text.contains("\"heimr upgrade cargo/trunk --no-quit\" tries it again"),
+        "{text}"
+    );
+}
+
+#[test]
+fn dependency_retry_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = rust_mac("1.90.0", "1.80");
+    sys.set_output(
+        "brew info --json=v2 --installed",
+        0,
+        r#"{"formulae":[{"name":"libx","full_name":"libx","installed":[{"version":"1.0","installed_on_request":false,"installed_as_dependency":true}],"versions":{"stable":"2.0"},"revision":0,"outdated":true,"pinned":false}],"casks":[]}"#,
+    );
+    let (ctx, mut state) = load(&sys);
+    let options = UpgradeOptions::default().yes(true).no_quit(true);
+    let _ = commands::upgrade_report(&ctx, &mut state, &[], &["trunk".into()], options);
+}
+
+#[test]
+fn the_retry_hint_for_dependencies_keeps_except() {
+    let text = printed!("dependency_retry_scenario");
+    assert!(
+        text.contains("\"heimr upgrade --except trunk --no-quit\" tries again"),
+        "{text}"
+    );
+}
+
+#[test]
+fn package_retry_with_except_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = rust_mac("1.90.0", "1.80");
+    sys.set_output(INSTALL, 101, "error: linker failed\n");
+    sys.set_file_after(
+        INSTALL,
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &crates_file("0.21.14"),
+    );
+    let (ctx, mut state) = load(&sys);
+    let options = UpgradeOptions::default().yes(true);
+    let _ = commands::upgrade_report(&ctx, &mut state, &[], &["heimr".into()], options);
+}
+
+#[test]
+fn the_retry_hint_for_a_package_keeps_except() {
+    let text = printed!("package_retry_with_except_scenario");
+    assert!(
+        text.contains("\"heimr upgrade cargo/trunk --except heimr\" tries it again"),
+        "{text}"
+    );
+}
+
+#[test]
+fn doctor_checks_heimr_itself_without_homebrew() {
+    let sys = rust_mac("1.90.0", "1.80");
+    let text = |sys: &FakeSystem| -> Vec<String> {
+        let (ctx, _) = load(sys);
+        heimr::doctor::interfaces(&ctx)
+            .into_iter()
+            .map(|f| f.text)
+            .collect()
+    };
+    sys.add_file(
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        br#"{"installs":{"heimr 0.2.0 (git+ssh://git.example.com/me/heimr.git?tag=v0.2.0#aaaaaaa)":{}}}"#,
+    );
+    sys.without_tool("brew");
+    let found = text(&sys);
+    assert!(
+        found.iter().any(|t| t == "Homebrew does not answer"),
+        "{found:?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|t| t.contains("heimr follows the releases")),
+        "{found:?}"
     );
 }

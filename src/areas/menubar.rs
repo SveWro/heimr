@@ -13,6 +13,7 @@ use toml_edit::{Array, DocumentMut, Item, TableLike};
 pub struct Menubar;
 
 pub const DOMAIN: &str = "com.apple.systemuiserver";
+pub const LIST: &str = "menuExtras";
 pub const EXTRAS_DIR: &str = "/System/Library/CoreServices/Menu Extras";
 
 pub fn extra_path(name: &str) -> String {
@@ -36,7 +37,7 @@ pub fn extra_name(path: &str) -> Option<&str> {
 pub fn try_current_extras(sys: &dyn System) -> Option<Vec<String>> {
     let d = try_read_domain(sys, DOMAIN, false)?;
     Some(
-        d.get("menuExtras")
+        d.get(LIST)
             .and_then(Value::as_array)
             .map(|a| {
                 a.iter()
@@ -68,6 +69,36 @@ fn extra_of(e: &Entry) -> Option<&str> {
     }
 }
 
+fn on_this_mac(sys: &dyn System, name: &str) -> bool {
+    sys.exists(&PathBuf::from(extra_path(name)))
+}
+
+pub fn undo_refusal(ctx: &Ctx, name: &str, old: Option<&Value>) -> Option<String> {
+    (old.is_some() && !on_this_mac(ctx.sys, name))
+        .then(|| format!("there is no {name}.menu on this Mac"))
+}
+
+fn unmanaged(ctx: &Ctx) -> Vec<Entry> {
+    let listed = |name: &str| areas::menu_extra_value(&ctx.desired, name).is_some();
+    try_current_extras(ctx.sys)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|p| extra_name(p))
+        .filter(|name| !listed(name))
+        .map(|name| Entry {
+            id: EntryId::MenuExtra(name.to_string()),
+            label: format!("menu extra {name}"),
+            display: None,
+            repo: None,
+            mac: Some(Val::Present),
+            needs_root: false,
+            note: Some("shown".into()),
+            unreadable: None,
+            versions: None,
+        })
+        .collect()
+}
+
 impl Area for Menubar {
     fn kind(&self) -> AreaKind {
         AreaKind::Menubar
@@ -75,27 +106,10 @@ impl Area for Menubar {
 
     fn entries(&self, ctx: &Ctx) -> Result<Vec<Entry>> {
         let d = &ctx.desired;
-        let mut out = Vec::new();
         if d.hide_extras.is_empty() && d.show_extras.is_empty() {
-            let Some(current) = try_current_extras(ctx.sys) else {
-                return Ok(out);
-            };
-            for p in &current {
-                let Some(name) = extra_name(p) else { continue };
-                out.push(Entry {
-                    id: EntryId::MenuExtra(name.to_string()),
-                    label: format!("menu extra {name}"),
-                    display: None,
-                    repo: None,
-                    mac: Some(Val::Present),
-                    needs_root: false,
-                    note: Some("shown".into()),
-                    unreadable: None,
-                    versions: None,
-                });
-            }
-            return Ok(out);
+            return Ok(unmanaged(ctx));
         }
+        let mut out = Vec::new();
         let read = try_current_extras(ctx.sys);
         let current = read.clone().unwrap_or_default();
         let mut push = |name: &str, want: bool| {
@@ -106,6 +120,12 @@ impl Area for Menubar {
                 return;
             }
             let present = current.iter().any(|p| p == &extra_path(name));
+            if want && read.is_some() && !present && !on_this_mac(ctx.sys, name) {
+                crate::ui::warn(&format!(
+                    "menu extra {name}: there is no {name}.menu on this Mac, skipped"
+                ));
+                return;
+            }
             out.push(Entry {
                 id: EntryId::MenuExtra(name.to_string()),
                 label: format!("menu extra {name}"),
@@ -132,6 +152,10 @@ impl Area for Menubar {
             mark_unreadable(&mut out);
         }
         Ok(out)
+    }
+
+    fn undeclared(&self, ctx: &Ctx) -> Vec<Entry> {
+        unmanaged(ctx)
     }
 
     fn describe(&self, _ctx: &Ctx, e: &Entry) -> String {
@@ -164,13 +188,14 @@ impl Area for Menubar {
             };
             let path = extra_path(name);
             let show = !matches!(e.repo, Some(Val::Absent));
-            if show && !ctx.sys.exists(std::path::Path::new(&path)) {
+            if show && !on_this_mac(ctx.sys, name) {
                 done.notes.push(format!(
                     "{}: there is no {name}.menu on this Mac, so it was left out",
                     e.label
                 ));
                 continue;
             }
+            done.keys.push(e.key());
             if show {
                 if !list.contains(&path) {
                     list.push(path);
@@ -190,21 +215,15 @@ impl Area for Menubar {
                 }
             }
         }
-        let mut args: Vec<&str> = vec!["write", DOMAIN, "menuExtras", "-array"];
+        if done.keys.is_empty() {
+            return Ok(done);
+        }
+        let mut args: Vec<&str> = vec!["write", DOMAIN, LIST, "-array"];
         args.extend(list.iter().map(String::as_str));
         let out = ctx.sys.run("defaults", &args)?;
         if !out.ok() {
             anyhow::bail!("defaults write menuExtras failed: {}", out.stderr.trim());
         }
-        done.keys.extend(
-            sel.iter()
-                .filter(|e| {
-                    matches!(e.repo, Some(Val::Absent))
-                        || extra_of(e)
-                            .is_some_and(|n| ctx.sys.exists(std::path::Path::new(&extra_path(n))))
-                })
-                .map(|e| e.key()),
-        );
         done.followups.push(FollowUp::KillSystemUIServer);
         Ok(done)
     }

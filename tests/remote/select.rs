@@ -3,7 +3,7 @@ use heimr::commands;
 use heimr::config::Config;
 use heimr::fleet;
 use heimr::rollout::Rollout;
-use heimr::select::{matches, resolve};
+use heimr::select::{matches, resolve, with_profiles};
 
 const CLUSTER: &str = "[profile.build]\nssh = \"admin@{machine}.local\"\n\n[profile.gpu]\nssh = \"ops@{machine}\"\n\n[profile.empty]\n\n[machine.Pro]\n\n[machine.node-01]\nprofiles = [\"build\"]\n\n[machine.node-02]\nprofiles = [\"build\", \"gpu\"]\n\n[machine.node-10]\nprofiles = [\"gpu\", \"build\"]\nssh = \"root@10.0.0.10\"\n\n[machine.Studio]\nssh = \"me@studio\"\n";
 
@@ -60,6 +60,37 @@ fn machines_take_names_patterns_and_profiles() {
         ["Nope"],
         "an unknown name passes through so the fleet commands can report it"
     );
+}
+
+#[test]
+fn a_profile_picks_its_machines_and_adds_to_the_named_ones() {
+    let chosen = |machines: Option<&str>, profiles: &[&str], except: Option<&str>| {
+        let profiles: Vec<String> = profiles.iter().map(|p| p.to_string()).collect();
+        let picked = with_profiles(machines, &profiles);
+        resolve(&cluster(), picked.as_deref(), except)
+    };
+    let names = |found: Result<Option<Vec<String>>, String>| found.unwrap().unwrap();
+    assert_eq!(chosen(None, &[], None).unwrap(), None);
+    assert_eq!(names(chosen(None, &["gpu"], None)), ["node-02", "node-10"]);
+    assert_eq!(names(chosen(None, &["@gpu"], None)), ["node-02", "node-10"]);
+    assert_eq!(
+        names(chosen(Some("Studio,node-02"), &["gpu"], None)),
+        ["Studio", "node-02", "node-10"]
+    );
+    assert_eq!(
+        names(chosen(None, &["gpu", "build"], Some("node-02"))),
+        ["node-10", "node-01"]
+    );
+    for (profile, why) in [
+        ("Gpu", "has no profile Gpu; it knows @build, @empty, @gpu"),
+        ("empty", "no [machine] section lists the profile empty"),
+        ("", "a profile is given without its name"),
+        (" ", "a profile is given without its name"),
+        ("b*", "has no profile b*"),
+    ] {
+        let e = chosen(Some("Studio"), &[profile], None).unwrap_err();
+        assert!(e.contains(why), "{profile:?}: {e}");
+    }
 }
 
 #[test]
@@ -155,7 +186,7 @@ fn fleet_over_ssh_reaches_a_machine_at_its_profile_address() {
     let sys = setup_as("Pro", CLUSTER);
     let (ctx, mut state) = load(&sys);
     let command = format!(
-        "ssh -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=yes admin@node-01.local -- {}",
+        "ssh -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=15 -o StrictHostKeyChecking=yes admin@node-01.local -- {}",
         fleet::remote_command(&ctx, "node-01", "status --json")
     );
     sys.set_output(&command, 0, r#"[{"status":"in_sync"}]"#);

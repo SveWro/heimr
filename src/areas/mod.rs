@@ -1,12 +1,15 @@
 pub mod appearance;
 pub mod apps;
+pub mod default_apps;
 pub mod defaults;
 pub mod dock;
 pub mod files;
 pub mod headless;
 pub mod menubar;
 pub mod packages;
+pub mod services;
 pub mod sudo;
+pub mod system;
 pub mod terminal;
 pub mod wallpaper;
 
@@ -15,6 +18,7 @@ use crate::layers::Cleared;
 use crate::model::{DockSide, Entry, EntryId};
 use crate::tomlutil::{self, Layer};
 use anyhow::{anyhow, Result};
+use defaults::Write;
 use packages::PackageKind;
 use toml_edit::{DocumentMut, Item, TableLike};
 
@@ -23,6 +27,8 @@ pub enum AreaKind {
     Files,
     Sudo,
     Packages,
+    Services,
+    DefaultApps,
     Defaults,
     Apps,
     Appearance,
@@ -31,13 +37,16 @@ pub enum AreaKind {
     Dock,
     Wallpaper,
     Headless,
+    System,
 }
 
 impl AreaKind {
-    pub const ALL: [AreaKind; 11] = [
+    pub const ALL: [AreaKind; 14] = [
         AreaKind::Files,
         AreaKind::Sudo,
         AreaKind::Packages,
+        AreaKind::Services,
+        AreaKind::DefaultApps,
         AreaKind::Defaults,
         AreaKind::Apps,
         AreaKind::Appearance,
@@ -46,6 +55,7 @@ impl AreaKind {
         AreaKind::Dock,
         AreaKind::Wallpaper,
         AreaKind::Headless,
+        AreaKind::System,
     ];
 
     pub fn name(self) -> &'static str {
@@ -53,6 +63,8 @@ impl AreaKind {
             AreaKind::Files => "files",
             AreaKind::Sudo => "sudo",
             AreaKind::Packages => "packages",
+            AreaKind::Services => "services",
+            AreaKind::DefaultApps => "default_apps",
             AreaKind::Defaults => "defaults",
             AreaKind::Apps => "apps",
             AreaKind::Appearance => "appearance",
@@ -61,6 +73,7 @@ impl AreaKind {
             AreaKind::Dock => "dock",
             AreaKind::Wallpaper => "wallpaper",
             AreaKind::Headless => "headless",
+            AreaKind::System => "system",
         }
     }
 
@@ -79,29 +92,40 @@ impl AreaKind {
             AreaKind::Files
             | AreaKind::Sudo
             | AreaKind::Packages
+            | AreaKind::Services
+            | AreaKind::DefaultApps
             | AreaKind::Terminal
-            | AreaKind::Headless => false,
+            | AreaKind::Headless
+            | AreaKind::System => false,
         }
     }
 
     pub fn needs_session(self) -> bool {
         match self {
-            AreaKind::Defaults
+            AreaKind::Services
+            | AreaKind::DefaultApps
+            | AreaKind::Defaults
             | AreaKind::Apps
             | AreaKind::Appearance
             | AreaKind::Menubar
             | AreaKind::Terminal
             | AreaKind::Dock
             | AreaKind::Wallpaper => true,
-            AreaKind::Files | AreaKind::Sudo | AreaKind::Packages | AreaKind::Headless => false,
+            AreaKind::Files
+            | AreaKind::Sudo
+            | AreaKind::Packages
+            | AreaKind::Headless
+            | AreaKind::System => false,
         }
     }
 
     pub fn from_afar(self) -> bool {
         match self {
-            AreaKind::Sudo | AreaKind::Headless => false,
+            AreaKind::Sudo | AreaKind::Headless | AreaKind::System => false,
             AreaKind::Files
             | AreaKind::Packages
+            | AreaKind::Services
+            | AreaKind::DefaultApps
             | AreaKind::Defaults
             | AreaKind::Apps
             | AreaKind::Appearance
@@ -130,7 +154,9 @@ pub enum FollowUp {
     KillSystemUIServer,
     KillDock,
     RestartApp(String),
-    LaunchApp(String),
+    WriteAgain { process: String, write: Write },
+    LaunchApp { process: String, domain: String },
+    ReloadAgent(String),
     Note(String),
 }
 
@@ -145,6 +171,13 @@ pub struct Done {
     pub placed: Vec<(String, Layer)>,
     pub refused: Vec<crate::areas::packages::Refusal>,
     pub left_out: Vec<String>,
+}
+
+pub struct PutBack {
+    pub entry: Entry,
+    pub old: Option<plist::Value>,
+    pub keys: Vec<String>,
+    pub app: Option<crate::journal::AppOf>,
 }
 
 pub trait Area {
@@ -171,10 +204,34 @@ pub trait Area {
     ) -> Result<Done>;
 }
 
+pub fn area_writing(d: &crate::config::Desired, domain: &str, key: &str) -> Option<AreaKind> {
+    let dock = |side: fn(&crate::config::Dock) -> bool| d.dock.as_ref().is_some_and(side);
+    let extras = !(d.hide_extras.is_empty() && d.show_extras.is_empty());
+    let (area, used) = match (domain, key) {
+        ("com.apple.dock", "persistent-apps") => (AreaKind::Dock, dock(|d| d.left.is_some())),
+        ("com.apple.dock", "persistent-others") => (AreaKind::Dock, dock(|d| d.right.is_some())),
+        (menubar::DOMAIN, "menuExtras") => (AreaKind::Menubar, extras),
+        (terminal::DOMAIN, terminal::PROFILES) => (AreaKind::Terminal, d.terminal_plist.is_some()),
+        (terminal::DOMAIN, _) => {
+            let in_file = d.terminal_keys.iter().any(|k| k == key);
+            (AreaKind::Terminal, in_file)
+        }
+        _ => return None,
+    };
+    used.then_some(area)
+}
+
 pub fn origin(ctx: &Ctx, doc: &DocumentMut, has: &dyn Fn(&dyn TableLike) -> bool) -> Option<Layer> {
     crate::layers::deciding(&ctx.chain(), &|l| {
-        tomlutil::layer_table_ref(doc, l).map(has).unwrap_or(false)
+        ctx.table(doc, l).map(has).unwrap_or(false)
     })
+}
+
+pub fn writable(layer: Layer) -> Layer {
+    match layer {
+        Layer::Base => Layer::Shared,
+        other => other,
+    }
 }
 
 pub fn place(
@@ -184,7 +241,7 @@ pub fn place(
     has: &dyn Fn(&dyn TableLike) -> bool,
 ) -> Layer {
     to.cloned()
-        .or_else(|| origin(ctx, doc, has))
+        .or_else(|| origin(ctx, doc, has).map(writable))
         .unwrap_or(Layer::Shared)
 }
 
@@ -200,7 +257,7 @@ pub fn plan_clear(
     chains.extend(others.iter().map(|n| ctx.config.chain_for(n)));
     let mut known: Vec<(Layer, Option<String>)> = Vec::new();
     for l in chains.iter().flatten() {
-        if !known.iter().any(|(k, _)| k == l) {
+        if *l != Layer::Base && !known.iter().any(|(k, _)| k == l) {
             known.push((l.clone(), value(l)));
         }
     }
@@ -247,6 +304,8 @@ pub fn entry_value(d: &crate::config::Desired, id: &EntryId) -> Option<String> {
             .map(|v| v.to_string()),
         EntryId::Appearance(key) => d.appearance.get(key).map(|v| v.to_string()),
         EntryId::Headless(key) => d.headless.get(key).map(|v| v.to_string()),
+        EntryId::DefaultApp(key) => d.default_apps.get(key).cloned(),
+        EntryId::System(key) => d.system.get(key).map(|v| v.to_string()),
         EntryId::MenuExtra(name) => menu_extra_value(d, name),
         EntryId::Dock(side) => d
             .dock
@@ -264,6 +323,9 @@ pub fn entry_value(d: &crate::config::Desired, id: &EntryId) -> Option<String> {
         EntryId::Package(kind, name) => {
             package_present(d, *kind, name).then(|| "present".to_string())
         }
+        EntryId::Service(kind, name) => {
+            services::listed_name(d, *kind, name).map(|_| "present".to_string())
+        }
         EntryId::Toolchain(_) => None,
         EntryId::TouchId => d.sudo_touch_id.then(|| "present".to_string()),
     }
@@ -275,11 +337,10 @@ fn default_value(
     key: &str,
     host: bool,
 ) -> Option<String> {
-    let reset = !host
-        && d.defaults_reset
-            .get(domain)
-            .map(|l| l.iter().any(|k| k == key))
-            .unwrap_or(false);
+    let reset = d
+        .resets(host)
+        .get(domain)
+        .is_some_and(|l| l.iter().any(|k| k == key));
     if reset {
         return Some(ABSENT.to_string());
     }
@@ -289,7 +350,7 @@ fn default_value(
         .map(|v| v.to_string())
 }
 
-fn menu_extra_value(d: &crate::config::Desired, name: &str) -> Option<String> {
+pub fn menu_extra_value(d: &crate::config::Desired, name: &str) -> Option<String> {
     if d.show_extras.iter().any(|x| x == name) {
         Some("shown".into())
     } else if d.hide_extras.iter().any(|x| x == name) {
@@ -355,25 +416,10 @@ fn layer_slice(src: &dyn TableLike, id: &EntryId) -> toml_edit::Table {
     match id {
         EntryId::Domain(domain) => copy_item(src, &mut out, &["defaults_whole", domain]),
         EntryId::Default { host, domain, key } => {
-            let sec = if *host { "defaults_host" } else { "defaults" };
+            let sec = defaults::section(*host);
             copy_item(src, &mut out, &[sec, domain, key]);
-            if *host {
-                return out;
-            }
-            let unreset = format!("-{key}");
-            let list = tomlutil::nested_ref(src, &["defaults_reset"])
-                .and_then(|t| t.get(domain))
-                .and_then(Item::as_array);
-            if let Some(list) = list {
-                let mut kept = toml_edit::Array::new();
-                for v in list.iter() {
-                    if v.as_str() == Some(key.as_str()) || v.as_str() == Some(unreset.as_str()) {
-                        kept.push(v.clone());
-                    }
-                }
-                if let Some(t) = tomlutil::nested_mut(&mut out, &["defaults_reset"], true) {
-                    t.insert(domain, toml_edit::value(kept));
-                }
+            if let Some(resets) = tomlutil::reset_section(sec) {
+                copy_resets(src, &mut out, (resets, domain), key);
             }
         }
         EntryId::AppValue { app, key } => {
@@ -383,17 +429,82 @@ fn layer_slice(src: &dyn TableLike, id: &EntryId) -> toml_edit::Table {
         }
         EntryId::Appearance(key) => copy_item(src, &mut out, &["appearance", key]),
         EntryId::Headless(key) => copy_item(src, &mut out, &["headless", key]),
+        EntryId::DefaultApp(key) => copy_item(src, &mut out, &[default_apps::SECTION, key]),
+        EntryId::System(key) => copy_item(src, &mut out, &[system::SECTION, key]),
         EntryId::Package(kind, name) => packages_slice(src, &mut out, *kind, name),
         EntryId::Toolchain(_) => copy_item(src, &mut out, &["packages"]),
         EntryId::File(_)
         | EntryId::TouchId
+        | EntryId::Service(..)
         | EntryId::MenuExtra(_)
         | EntryId::TerminalProfile(_)
         | EntryId::TerminalKey(_)
         | EntryId::Dock(_)
         | EntryId::Wallpaper => copy_item(src, &mut out, &[id.area().name()]),
     }
+    if let Some(key) = written_key(id) {
+        copy_writers(src, &mut out, key);
+    }
     out
+}
+
+fn written_key(id: &EntryId) -> Option<&str> {
+    match id {
+        EntryId::Default {
+            host: false, key, ..
+        }
+        | EntryId::AppValue { key, .. } => Some(key),
+        EntryId::Appearance(friendly) => appearance::domain_key(friendly),
+        EntryId::Dock(side) => Some(side.plist_key()),
+        EntryId::MenuExtra(_) => Some(menubar::LIST),
+        _ => None,
+    }
+}
+
+fn copy_resets(
+    src: &dyn TableLike,
+    out: &mut toml_edit::Table,
+    (section, domain): (&str, &str),
+    key: &str,
+) {
+    let list = tomlutil::nested_ref(src, &[section])
+        .and_then(|t| t.get(domain))
+        .and_then(Item::as_array);
+    let Some(list) = list else {
+        return;
+    };
+    let unreset = format!("-{key}");
+    let named = |v: &&toml_edit::Value| v.as_str().is_some_and(|k| k == key || k == unreset);
+    let kept: toml_edit::Array = list.iter().filter(named).cloned().collect();
+    if let Some(t) = tomlutil::nested_mut(out, &[section], true) {
+        t.insert(domain, toml_edit::value(kept));
+    }
+}
+
+fn copy_writers(src: &dyn TableLike, out: &mut toml_edit::Table, key: &str) {
+    let names = |section: &str| -> Vec<String> {
+        tomlutil::nested_ref(src, &[section])
+            .map(|t| t.iter().map(|(name, _)| name.to_string()).collect())
+            .unwrap_or_default()
+    };
+    for domain in names("defaults") {
+        copy_item(src, out, &["defaults", &domain, key]);
+    }
+    for domain in names("defaults_reset") {
+        copy_resets(src, out, ("defaults_reset", &domain), key);
+    }
+    for app in names("apps") {
+        copy_item(src, out, &["apps", &app, "values", key]);
+    }
+    for section in [
+        "defaults_whole",
+        "appearance",
+        "dock",
+        "menubar",
+        "terminal",
+    ] {
+        copy_item(src, out, &[section]);
+    }
 }
 
 fn packages_slice(src: &dyn TableLike, out: &mut toml_edit::Table, kind: PackageKind, name: &str) {
@@ -462,12 +573,21 @@ pub fn entry_slice(doc: &DocumentMut, id: &EntryId) -> DocumentMut {
 }
 
 pub fn resolved_values(
+    config: &crate::config::Config,
     doc: &DocumentMut,
     machines: &[String],
     id: &EntryId,
 ) -> Option<Vec<Option<String>>> {
     let shown = entry_slice(doc, id);
-    let config = crate::config::Config::parse(&shown.to_string()).ok()?;
+    let base = match &config.base {
+        Some(base) => Some(std::sync::Arc::new(
+            base.only(&|doc| entry_slice(doc, id)).ok()?,
+        )),
+        None => None,
+    };
+    let config = crate::config::Config::parse(&shown.to_string())
+        .ok()?
+        .with_base(base);
     Some(
         machines
             .iter()
@@ -513,7 +633,8 @@ pub fn clear_above(
         .collect();
     let mut machines = vec![ctx.machine.clone()];
     machines.extend(others);
-    let resolve = |stripped: &[Layer]| resolved_values(&strip(stripped), &machines, id);
+    let resolve =
+        |stripped: &[Layer]| resolved_values(&ctx.config, &strip(stripped), &machines, id);
     let (gone, cleared) = crate::layers::clear(&candidates, &uses, &resolve);
     for l in &gone {
         if let Some(t) = tomlutil::layer_table_mut(doc, l, false) {
@@ -536,7 +657,7 @@ pub fn defined_below_any(
         .any(|chain| match chain.iter().position(|l| l == layer) {
             Some(at) => chain[..at]
                 .iter()
-                .any(|l| tomlutil::layer_table_ref(doc, l).map(has).unwrap_or(false)),
+                .any(|l| ctx.table(doc, l).map(has).unwrap_or(false)),
             None => false,
         })
 }
@@ -652,6 +773,20 @@ pub fn layering_notes(
         ));
     }
     notes
+}
+
+pub fn end_reset(
+    table: &mut dyn TableLike,
+    layer: &Layer,
+    (domain, key): (&str, &str),
+) -> Option<String> {
+    let gone = tomlutil::remove_from_array(table, &["defaults_reset"], domain, key);
+    gone.then(|| {
+        format!(
+            "{domain} {key}: the reset in {} is gone, because it would undo the captured value",
+            layer.label()
+        )
+    })
 }
 
 pub const AUTOMATION: &str = "System Events did not answer within 30 s; a permission prompt may be waiting. Allow this app under System Settings, Privacy & Security, Automation";
@@ -810,7 +945,7 @@ pub fn pointer_file(
     let effective = norm_rel(effective);
     let effective = effective.as_str();
     let has = |t: &dyn TableLike| pointer_of(t, path, key).is_some();
-    let from = origin(ctx, doc, &has).unwrap_or(Layer::Shared);
+    let from = origin(ctx, doc, &has).map_or(Layer::Shared, writable);
     let layer = to.cloned().unwrap_or_else(|| from.clone());
     let own = tomlutil::layer_table_ref(doc, &layer).and_then(|t| pointer_of(t, path, key));
     if let Some(r) = own.as_deref().filter(|r| !crate::ctx::safe_rel(r)) {
@@ -897,6 +1032,8 @@ pub fn all() -> Vec<Box<dyn Area>> {
         Box::new(files::Files),
         Box::new(sudo::Sudo),
         Box::new(packages::Packages),
+        Box::new(services::ServicesArea),
+        Box::new(default_apps::DefaultApps),
         Box::new(defaults::Defaults),
         Box::new(apps::Apps),
         Box::new(appearance::Appearance),
@@ -905,5 +1042,6 @@ pub fn all() -> Vec<Box<dyn Area>> {
         Box::new(dock::Dock),
         Box::new(wallpaper::WallpaperArea),
         Box::new(headless::Headless),
+        Box::new(system::SystemArea),
     ]
 }

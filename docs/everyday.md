@@ -35,7 +35,7 @@ Return accepts what the table shows, so the value goes to both Macs. With `h`
 it would apply to Studio alone.
 
 heimr watches only the keys in `heimr.toml`. For a setting that isn't in there
-yet, use `heimr record`, as [Settings](settings.md) shows.
+yet, use [`heimr record`](settings.md#find-the-key-behind-a-switch).
 
 ## Undo a change made in System Settings
 
@@ -49,6 +49,9 @@ defaults  com.apple.dock show-recents  defaults write com.apple.dock show-recent
 ~ Apply 1 change? y yes, n no (no) y
 ```
 
+To take back something `heimr apply` itself changed, use
+[`heimr undo`](undo.md).
+
 ## Carry changes to the other Mac
 
 Send them from the Mac where you made them:
@@ -56,6 +59,10 @@ Send them from the Mac where you made them:
 ```bash
 heimr commit --push
 ```
+
+`heimr commit` takes `heimr.toml` and the files heimr manages. Anything else in
+the repository, such as a README of your own, you commit with git. heimr writes
+the message itself, and `heimr commit -m "Bigger Dock"` uses yours.
 
 On the other Mac, `sync` fetches the new commits and shows what they mean
 there. `apply` then makes the changes:
@@ -71,7 +78,7 @@ $ heimr apply
 ```
 
 `sync` itself changes nothing on the Mac. If both Macs have new commits, it
-combines them entry by entry, as [Syncing several Macs](sync.md) describes.
+[combines them entry by entry](sync.md).
 
 An entry this Mac has never had, such as a program added on Studio, shows as
 `new`. A plain `heimr apply` leaves it out and waits for you to name it:
@@ -85,11 +92,24 @@ $ heimr apply packages jq
 ```
 
 `heimr apply --all` takes everything from the repository at once, but it also
-overwrites what you changed on this Mac and haven't captured.
+overwrites what you changed on this Mac and haven't captured. Answer its
+question with `p` to pick single entries.
+
+## Edit heimr.toml by hand
+
+A line you type into `heimr.toml` yourself is `new` on this Mac too, because
+heimr has never compared it there. Name the entry to apply it:
+
+```bash
+heimr apply defaults com.apple.dock/autohide
+```
+
+A changed value of an entry that was in sync before shows as `apply`, and a
+plain `heimr apply` takes it.
 
 ## Keep something on one Mac
 
-Every command that writes to the repository takes `--to here`:
+The commands that add, change or capture an entry take `--to here`:
 
 ```console
 $ heimr add stats --to here
@@ -103,9 +123,11 @@ The entry goes into Studio's own section, and Laptop never sees it:
 casks = ["stats"]
 ```
 
-It works the other way round as well. If all Macs get Rectangle except
-Studio, put `casks = ["-rectangle"]` there. For a group of Macs, such as
-those used for work, write a [profile](config.md#layers).
+It works the other way round as well. If all Macs get Rectangle except Studio,
+add `"-rectangle"` to the list, so that it reads
+`casks = ["stats", "-rectangle"]`. A Rectangle that is already on Studio stays
+until you run `heimr prune rectangle --yes` there. For a group of Macs, such as those
+used for work, write a [profile](config.md#layers).
 
 ## Settle a conflict
 
@@ -113,16 +135,22 @@ A conflict means that a value changed in the repository and on this Mac since
 the two were last in sync. Here Studio made the Dock smaller for all Macs,
 while on Laptop it was made bigger by hand:
 
-![heimr sync reports com.apple.dock tilesize as a conflict, 44 in the repository and 72 on the Mac](images/conflict.png)
+```text
+AREA      ENTRY                    STATUS    DETAIL
+defaults  com.apple.dock tilesize  conflict  repo 44.0, mac 72.0
+```
 
 `apply` and `capture` both leave a conflict alone until you name it. One of
 these three settles it:
 
 ```bash
-heimr apply defaults com.apple.dock/tilesize              # the repository is right
-heimr capture defaults com.apple.dock/tilesize            # this Mac is right, for all Macs
-heimr capture defaults com.apple.dock/tilesize --to here  # both are right, each on its own Mac
+heimr apply defaults com.apple.dock/tilesize
+heimr capture defaults com.apple.dock/tilesize
+heimr capture defaults com.apple.dock/tilesize --to here
 ```
+
+The first takes the repository's value, the second takes the one from this Mac
+for all Macs. With `--to here` both stay, each on its own Mac.
 
 `heimr diff` shows both values in full and the section of `heimr.toml` the
 entry comes from.
@@ -145,13 +173,14 @@ ripgrep removed
 ✓ Removed 1 package.
 ```
 
-Other Macs keep the program after `heimr sync` until you run `heimr prune`
-there too. Without a name, `prune` covers everything the repository doesn't
-list. Without `--yes`, it only shows what it would remove.
-[Packages](packages.md) covers programs for one Mac, taps and other sources.
+Other Macs keep the program after `heimr sync` until you run
+`heimr prune ripgrep --yes` there too. Without a name, `prune` covers what the
+repository doesn't list, except apps you installed by hand and
+[sources it lists nothing from](package-sources.md#what-prune-removes). Without
+`--yes`, it only shows what it would remove.
 
-To keep a program that shouldn't be in the repository, add its name to
-`ignore` under `[packages]`.
+To keep a program that shouldn't be in the repository, run `heimr ignore` with
+its name, for example `heimr ignore docker-desktop`.
 
 ## Update programs
 
@@ -159,8 +188,8 @@ To keep a program that shouldn't be in the repository, add its name to
 heimr upgrade
 ```
 
-This updates Homebrew packages, App Store apps, Cargo crates, Rust toolchains
-and heimr itself. It shows the list first, and `p` lets you pick.
+This updates Homebrew packages, App Store apps, tools from Cargo, Go, npm and
+uv, VS Code extensions, Rust toolchains and heimr itself. It shows the list first, and `p` lets you pick.
 `heimr status --outdated` only shows what is behind.
 
 ## Manage dotfiles
@@ -168,15 +197,19 @@ and heimr itself. It shows the list first, and `p` lets you pick.
 ```bash
 heimr files add ~/.zshrc
 heimr files add ~/.config/git/ignore
+heimr files add ~/.config/nvim
 ```
 
 heimr puts a copy into `files/home/` in the repository. If you edit the file
 in your home folder, `status` shows `capture`. If you edit the copy in the
-repository, it shows `apply`. heimr doesn't use links, so a program that
-replaces its settings file does no harm.
+repository, it shows `apply`. [Permissions](dotfiles.md#permissions) and
+[a different file on one Mac](dotfiles.md#a-different-file-on-one-mac) need one
+option each.
 
-heimr refuses private keys, tokens and login files such as `.netrc`.
-[Dotfiles](dotfiles.md) covers permissions, a file of its own for one Mac and more.
+heimr refuses private keys, tokens and login files such as `.netrc`. For a file
+that needs a token, the repository can hold [a
+reference](dotfiles.md#files-with-a-secret-in-them) to 1Password or the
+keychain.
 
 ## Let heimr run in the background
 
@@ -195,30 +228,18 @@ Each Mac then decides for itself how much of that it allows:
 heimr agent install --allow defaults,dock
 ```
 
-Only what both sides name is applied. macOS announces that heimr can run in
-the background. `heimr agent status` shows the last run and what is waiting
-for you:
-
-```console
-$ heimr agent status
-applies    defaults, dock; never files, sudo, packages, terminal, headless,
-           whole domains, Terminal, anything that needs root,
-           new entries or conflicts
-
-waiting for a person, new or in conflict: formula jq
-
-LAST RUN
-when     2026-12-17 07:14
-machine  Laptop
-commit   e8ccb65
-entries  8 in sync, 0 to apply, 0 to capture, 0 conflicts, 1 new, 0 unmanaged
-applied  1; root skipped 0, held for a person 0
-```
-
-In this run the agent changed the size of the Dock and left the new program
-for you. The agent changes only values this Mac has already had in sync, and
-it never installs anything. `heimr agent uninstall` removes it.
+Only what both sides name is applied, and only to values this Mac has already
+had in sync. For settings, that means Apple's own domains until you
+[name others](agent.md#allow-settings-of-other-apps). The agent never installs
+anything. `heimr agent status` shows the [last run](agent.md#see-what-it-did)
+and what is waiting for you, and `heimr agent uninstall` removes the agent.
 
 Anyone who can push to the repository can change settings on a Mac with an
-agent. [Agent security](agent-security.md) explains the checks and how to accept
-signed commits only.
+agent. You can limit that to [signed commits](agent-security.md#signed-commits).
+
+## A page that lists everything
+
+`heimr docs` writes `docs/catalog.md`, a page with the machines, packages,
+settings and files from `heimr.toml`, which you can read on your Git host. Once
+it is there, `heimr commit` keeps it up to date. `heimr docs --check` changes
+nothing and returns exit code 2 when the page is out of date.

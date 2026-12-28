@@ -1,16 +1,28 @@
 use crate::agent::{self, Answer, Report};
-use crate::commands;
+use crate::areas::{self, AreaKind};
+use crate::commands::{self, Row};
 use crate::ctx::{Ctx, CONFIG_FILE};
+use crate::journal;
 use crate::model::Status;
-use crate::output::{n, shell_quote};
-use crate::remote::{self, Ask, Request, Seen, Sent};
+use crate::output::{n, quoted_names, shell_quote};
+use crate::power;
+use crate::remote::{self, Ask, Checked, Request, Seen, Sent, Unpushed};
+use crate::repo;
 use crate::rollout::{self, Halt, Rollout};
-use crate::setup;
+use crate::setup::{self, Place, Stand};
 use crate::state::State;
 use crate::system::Output;
 use crate::ui::{self, Mark};
 use anyhow::Result;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+pub mod direct;
+pub mod machine_readable;
+pub mod removal;
+pub mod report;
+pub mod undo;
+pub mod waves;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Counts {
@@ -48,7 +60,38 @@ fn wanted(only: Option<&str>) -> Option<Vec<&str>> {
     only.map(|s| s.split(',').map(str::trim).collect())
 }
 
+fn refuse_controllers(ctx: &Ctx, only: Option<&str>) -> Option<i32> {
+    let Some(named) = wanted(only) else {
+        if ctx.config.machine_names().is_empty() || !ctx.config.managed_machines().is_empty() {
+            return None;
+        }
+        ui::done(
+            Mark::Skip,
+            &format!("{CONFIG_FILE} lists no Mac to manage yet."),
+        );
+        return Some(0);
+    };
+    let found: Vec<&str> = named
+        .into_iter()
+        .filter(|m| ctx.config.controls(m))
+        .collect();
+    if found.is_empty() {
+        return None;
+    }
+    ui::failure(&ui::Failure {
+        what: format!("{} takes no requests", found.join(", ")),
+        why: vec![format!(
+            "{CONFIG_FILE} has control = true for it, so it only controls the other Macs; nothing was run"
+        )],
+        commands: Vec::new(),
+    });
+    Some(2)
+}
+
 pub fn refuse_unknown(ctx: &Ctx, only: Option<&str>) -> Option<i32> {
+    if let Some(code) = refuse_controllers(ctx, only) {
+        return Some(code);
+    }
     let unknown: Vec<String> = wanted(only)?
         .into_iter()
         .filter(|m| !ctx.config.root.machine.contains_key(*m))
@@ -57,7 +100,7 @@ pub fn refuse_unknown(ctx: &Ctx, only: Option<&str>) -> Option<i32> {
     if unknown.is_empty() {
         return None;
     }
-    let known = ctx.config.machine_names();
+    let known = ctx.config.managed_machines();
     ui::failure(&ui::Failure {
         what: format!(
             "{CONFIG_FILE} has no {} {}",
@@ -85,6 +128,7 @@ pub fn targets(ctx: &Ctx, only: Option<&str>) -> Vec<(String, Option<String>)> {
         .root
         .machine
         .iter()
+        .filter(|(_, raw)| !raw.control)
         .filter(|(m, _)| {
             wanted
                 .as_ref()
@@ -93,7 +137,7 @@ pub fn targets(ctx: &Ctx, only: Option<&str>) -> Vec<(String, Option<String>)> {
         })
         .map(|(m, _)| (m.clone(), ctx.config.ssh_for(m)))
         .collect();
-    if out.is_empty() {
+    if out.is_empty() && !ctx.only_controls() {
         out.push((ctx.machine.clone(), None));
     }
     out
@@ -101,29 +145,79 @@ pub fn targets(ctx: &Ctx, only: Option<&str>) -> Vec<(String, Option<String>)> {
 
 pub const REMOTE_PATH: &str = "$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin";
 
-pub fn remote_command(ctx: &Ctx, machine: &str, args: &str) -> String {
-    let repo = match ctx.repo.strip_prefix(&ctx.home) {
+pub fn repo_there(ctx: &Ctx) -> String {
+    let here = remote::lexical(&agent::absolute(&ctx.repo));
+    let repo = match here.strip_prefix(&ctx.home) {
         Ok(rel) if !rel.as_os_str().is_empty() => {
             format!("\"$HOME\"/{}", shell_quote(&rel.to_string_lossy()))
         }
-        _ => shell_quote(&ctx.repo.to_string_lossy()),
+        _ => shell_quote(&here.to_string_lossy()),
     };
+    format!("repo={repo}; [ -e \"$repo/{CONFIG_FILE}\" ] || repo=\"$HOME/.config/heimr/repo\"")
+}
+
+pub const FOR_FLEET: &str = "HEIMR_FLEET";
+pub const NAME_RUN: &str = "HEIMR_NAME_RUN";
+
+pub fn remote_command(ctx: &Ctx, machine: &str, args: &str) -> String {
+    command_there(ctx, machine, &format!("{NAME_RUN}=1 heimr"), args)
+}
+
+pub fn terminal_command(ctx: &Ctx, machine: &str, args: &str) -> String {
+    command_there(ctx, machine, &format!("{FOR_FLEET}=1 heimr"), args)
+}
+
+pub fn guarded_command(ctx: &Ctx, machine: &str, args: &str, at: &str) -> String {
+    command_there(
+        ctx,
+        machine,
+        &format!("{}{NAME_RUN}=1 heimr", waves::guard(at)),
+        args,
+    )
+}
+
+fn command_there(ctx: &Ctx, machine: &str, heimr: &str, args: &str) -> String {
+    let repo = repo_there(ctx);
     let inner = format!(
-        "PATH=\"{REMOTE_PATH}:$PATH\"; export PATH; repo={repo}; [ -e \"$repo/{CONFIG_FILE}\" ] || repo=\"$HOME/.config/heimr/repo\"; heimr --repo \"$repo\" --machine {} {args}",
+        "PATH=\"{REMOTE_PATH}:$PATH\"; export PATH; {repo}; {heimr} --repo \"$repo\" --machine {} {args}",
         shell_quote(machine)
     );
     format!("sh -lc {}", shell_quote(&inner))
 }
 
-fn unreachable_why(target: &str, stderr: &str) -> String {
-    if stderr.contains("Host key verification failed")
-        || stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
-    {
-        return format!(
+pub fn host_key_why(target: &str, stderr: &str) -> Option<String> {
+    let refused = stderr.contains("Host key verification failed")
+        || stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED");
+    refused.then(|| {
+        format!(
             "the host key of {target} is not known here or has changed; ssh {target} once in a terminal shows which"
-        );
+        )
+    })
+}
+
+const FOREIGN_LINE: usize = 300;
+
+const UNLOCKS: &str =
+    "a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it";
+
+fn unreachable_why(target: &str, stderr: &str) -> String {
+    if let Some(why) = host_key_why(target, stderr) {
+        return why;
     }
-    format!("unreachable: {}", last_line(stderr))
+    if power::is_locked(stderr) {
+        return "it waits for its FileVault password; heimr fleet unlock opens it".into();
+    }
+    if let Some(why) = power::too_many_keys(target, stderr) {
+        return format!("unreachable: {why}; {UNLOCKS}");
+    }
+    let said = match last_line(stderr) {
+        said if said.is_empty() => return "unreachable".into(),
+        said => format!("unreachable: {}", ui::foreign(&said, FOREIGN_LINE)),
+    };
+    if power::refuses_the_key(stderr) {
+        return format!("{said}; {UNLOCKS}");
+    }
+    said
 }
 
 pub fn ssh_args<'a>(target: &'a str, remote: &'a str) -> Vec<&'a str> {
@@ -133,6 +227,8 @@ pub fn ssh_args<'a>(target: &'a str, remote: &'a str) -> Vec<&'a str> {
         "-o",
         "ConnectTimeout=5",
         "-o",
+        "ServerAliveInterval=15",
+        "-o",
         "StrictHostKeyChecking=yes",
         target,
         "--",
@@ -141,18 +237,28 @@ pub fn ssh_args<'a>(target: &'a str, remote: &'a str) -> Vec<&'a str> {
 }
 
 fn last_line(text: &str) -> String {
-    text.trim()
-        .lines()
-        .rfind(|l| !l.trim_start().starts_with('('))
+    let lines = || {
+        text.trim()
+            .lines()
+            .filter(|l| !l.trim_start().starts_with('('))
+    };
+    let says_why = |l: &&str| !l.starts_with("Disconnected from ");
+    lines()
+        .rfind(says_why)
+        .or_else(|| lines().next_back())
         .unwrap_or("")
         .to_string()
 }
 
+fn is_failure(line: &str) -> bool {
+    ["FAIL ", "× ", "[x] "]
+        .iter()
+        .any(|mark| line.starts_with(mark))
+}
+
 pub fn remote_error(stderr: &str) -> String {
     let lines: Vec<&str> = stderr.lines().collect();
-    let failed = lines
-        .iter()
-        .position(|l| l.starts_with("FAIL ") || l.starts_with("× ") || l.starts_with("[x] "));
+    let failed = lines.iter().position(|l| is_failure(l));
     let Some(at) = failed else {
         return last_line(stderr);
     };
@@ -254,9 +360,13 @@ fn counts_table(results: &BTreeMap<String, Result<Counts, String>>) {
     ui::table(&t);
 }
 
+const OFF_FOR_ALL: &str = "remote = \"off\" under [automation] in heimr.toml";
+
+const NOTHING_TO_APPLY: &str = "nothing to apply";
+
 const UNREAD: &str = "some areas could not be read there";
 
-fn print(results: &BTreeMap<String, Result<Counts, String>>, plan: bool) {
+fn print(results: &BTreeMap<String, Result<Counts, String>>, plan: bool, elsewhere: usize) {
     counts_table(results);
     let answered: Vec<&Counts> = results.values().filter_map(|r| r.as_ref().ok()).collect();
     let unaddressed = results
@@ -265,6 +375,15 @@ fn print(results: &BTreeMap<String, Result<Counts, String>>, plan: bool) {
         .count();
     let (mut mark, mut text) = unanswered(results.len(), answered.len(), unaddressed)
         .unwrap_or_else(|| asked_summary(&answered, unaddressed, plan));
+    if elsewhere > 0 {
+        let apart = elsewhere_text(elsewhere);
+        text = if mark == Mark::Ok {
+            apart
+        } else {
+            format!("{text} {apart}")
+        };
+        mark = Mark::Warn;
+    }
     let unread = answered.iter().filter(|c| c.unread).count();
     if unread > 0 {
         text.push_str(&format!(
@@ -288,7 +407,13 @@ fn asked_summary(answered: &[&Counts], unaddressed: usize, plan: bool) -> (Mark,
         machines(unaddressed),
         if unaddressed == 1 { "was" } else { "were" }
     ));
-    (if mark == Mark::Ok { Mark::Skip } else { mark }, text)
+    let failed = mark == Mark::Fail;
+    (if failed { mark } else { Mark::Warn }, text)
+}
+
+fn elsewhere_text(count: usize) -> String {
+    let get = if count == 1 { "does" } else { "do" };
+    format!("{} {get} not get the commits of this Mac.", machines(count))
 }
 
 fn machines(k: usize) -> String {
@@ -364,26 +489,47 @@ fn ask_counts(
     rollout: Rollout,
     fresh: bool,
     results: &mut BTreeMap<String, Result<Counts, String>>,
-) {
+) -> usize {
     if jobs.is_empty() {
-        return;
+        return 0;
     }
     let spinner = ui::Spinner::start(&format!("Asking {} for heimr status", machines(jobs.len())));
     let only_parallel = Rollout {
         parallel: rollout.parallel,
         ..Rollout::default()
     };
-    let work = |job: &Job| Reply {
-        note: fresh
-            .then(|| sync_there(ctx, job))
-            .and_then(Synced::problem),
-        said: reach(ctx, job, "status --json", STATUS_SECS),
+    let here = Here::read(ctx);
+    let work = |job: &Job| {
+        in_this_repository(ctx, &here, job, |stand| Reply {
+            note: if fresh {
+                sync_there(ctx, &here, job, stand).problem()
+            } else {
+                stuck_there(&here, job, stand)
+            },
+            said: Some(reach(ctx, job, "status --json", STATUS_SECS)),
+        })
     };
     let mut stale = Vec::new();
+    let mut elsewhere = 0;
     let mut done = |i: usize, reply: &Reply| {
         let Job { machine, target } = &jobs[i];
-        results.insert(machine.clone(), counts_from(target, &reply.said));
-        stale.extend(reply.note.iter().map(|why| format!("{machine} {why}")));
+        let note = reply.note.as_ref().map(|n| n.text.clone());
+        let counts = match &reply.said {
+            Some(said) => {
+                stale.extend(note.map(|text| format!("{machine} {text}")));
+                let counts = counts_from(target, said);
+                let apart = reply.note.as_ref().is_some_and(|n| n.failed);
+                elsewhere += usize::from(apart && counts.is_ok());
+                counts
+            }
+            None => Err(note.unwrap_or_default()),
+        };
+        if counts.is_ok() {
+            machine_readable::rows_there(machine, reply.said.as_ref());
+        }
+        let stuck = reply.note.as_ref().filter(|n| n.failed);
+        machine_readable::over_ssh(machine, &counts, stuck.map(|n| n.text.as_str()));
+        results.insert(machine.clone(), counts);
         spinner.detail(&format!("{} of {}", i + 1, jobs.len()));
     };
     rollout::run(jobs, only_parallel, &work, &|_| false, &mut done);
@@ -391,53 +537,282 @@ fn ask_counts(
     for note in stale {
         ui::warn(&note);
     }
+    elsewhere
+}
+
+fn stuck_there(here: &Here, job: &Job, stand: Option<Stand>) -> Option<Note> {
+    let stand = stand.filter(|stand| !stand.has)?;
+    Some(here.cause(&job.machine, &stand.place)?.works_with())
+}
+
+fn unpushed_text(unpushed: &Unpushed) -> (String, &'static str, &'static str) {
+    let commits = "this Mac has commits that are not pushed";
+    let end = "so the other Macs cannot take them";
+    match unpushed {
+        Unpushed::Waiting => (
+            format!("{commits}, {end}"),
+            "heimr commit --push",
+            "pushes them",
+        ),
+        Unpushed::BranchGone(gone) => (
+            format!("{commits}, and its branch {gone}, {end}"),
+            "heimr sync",
+            "says how to follow a renamed branch",
+        ),
+    }
+}
+
+fn asked_without_push(
+    ctx: &Ctx,
+    results: &BTreeMap<String, Result<Counts, String>>,
+    jobs: &[Job],
+) -> Option<usize> {
+    let answered = jobs
+        .iter()
+        .filter(|j| results.get(&j.machine).is_some_and(|r| r.is_ok()))
+        .count();
+    if answered == 0 {
+        return None;
+    }
+    let (why, command, helps) = unpushed_text(&remote::unpushed(ctx)?);
+    ui::warn(&format!("{why}; {} {helps}", ui::with_prefix(command)));
+    Some(answered)
+}
+
+struct Stuck {
+    why: String,
+    way: Option<String>,
+}
+
+impl Stuck {
+    fn new(why: impl Into<String>, way: impl Into<String>) -> Self {
+        Stuck {
+            why: why.into(),
+            way: Some(way.into()),
+        }
+    }
+
+    fn elsewhere(there: &str, here: &str) -> Self {
+        Stuck::new(
+            format!("its repository follows the branch {there}, while this Mac follows {here}"),
+            format!(
+                "`git fetch` and then `git switch {}` in the repository on that Mac make it follow {here} too",
+                shell_quote(here)
+            ),
+        )
+    }
+
+    fn or_left_out(mut self, machine: &str, there: &str) -> Self {
+        let out = format!(
+            "; if it should stay on {there}, --except {} leaves it out",
+            shell_quote(machine)
+        );
+        self.way.iter_mut().for_each(|way| way.push_str(&out));
+        self
+    }
+
+    fn with_way(&self, text: String) -> String {
+        match &self.way {
+            Some(way) => format!("{text}; {way}"),
+            None => text,
+        }
+    }
+
+    fn works_with(&self) -> Note {
+        Note::failed(self.with_way(format!(
+            "works with the commit it has, because {}",
+            self.why
+        )))
+    }
 }
 
 enum Synced {
     Current,
     Took(String),
+    Unknown,
+    Kept(String),
     Failed(String),
+    Stuck(Stuck),
+}
+
+const NO_COMMITS: &str =
+    "has no Git working copy, so heimr cannot tell whether the commits of this Mac are there";
+
+fn sync_failed(why: &str) -> String {
+    format!("works with the commit it has, because heimr sync failed there: {why}")
 }
 
 impl Synced {
-    fn problem(self) -> Option<String> {
+    fn problem(self) -> Option<Note> {
         match self {
-            Synced::Failed(why) => Some(format!(
-                "works with the commit it has, because heimr sync failed there: {why}"
-            )),
-            _ => None,
+            Synced::Current | Synced::Took(_) => None,
+            Synced::Unknown => Some(Note::plain(NO_COMMITS.into())),
+            Synced::Kept(why) => Some(Note::plain(sync_failed(&why))),
+            Synced::Failed(why) => Some(Note::failed(sync_failed(&why))),
+            Synced::Stuck(stuck) => Some(stuck.works_with()),
         }
     }
 
-    fn note(self) -> Option<String> {
+    fn note(self) -> Option<Note> {
         match self {
-            Synced::Took(what) => Some(what),
+            Synced::Took(what) => Some(Note::plain(what)),
+            Synced::Failed(why) => Some(Note::stopping(format!(
+                "nothing was run there; it {}",
+                sync_failed(&why)
+            ))),
+            Synced::Stuck(stuck) => Some(Note::stopping(
+                stuck.with_way(format!("{}, so nothing was run there", stuck.why)),
+            )),
             other => other.problem(),
         }
     }
 }
 
-fn sync_there(ctx: &Ctx, job: &Job) -> Synced {
-    let Ok(o) = reach(ctx, job, "sync", STATUS_SECS) else {
-        return Synced::Current;
-    };
-    if matches!(o.code, 127 | 255) {
-        return Synced::Current;
+struct Here {
+    commit: Option<String>,
+    branch: Option<String>,
+}
+
+impl Here {
+    fn read(ctx: &Ctx) -> Here {
+        Here {
+            commit: remote::last_pushed(ctx),
+            branch: remote::followed_branch(ctx),
+        }
     }
-    if o.code != 0 {
-        let warned = o.stderr.lines().find_map(|l| {
-            l.split_once(" WARN ")
-                .map(|(_, why)| why.trim().to_string())
-        });
-        return Synced::Failed(warned.unwrap_or_else(|| remote_error(&o.stderr)));
+
+    fn cause(&self, machine: &str, place: &Place) -> Option<Stuck> {
+        match place {
+            Place::Plain => None,
+            Place::Detached => Some(Stuck::new(agent::NO_BRANCH, agent::BRANCH_WAY)),
+            Place::Unfollowed => Some(Stuck::new(agent::NO_UPSTREAM, agent::UPSTREAM_WAY)),
+            Place::Follows(there) => {
+                let here = self.branch.as_ref().filter(|here| *here != there)?;
+                Some(Stuck::elsewhere(there, here).or_left_out(machine, there))
+            }
+        }
+    }
+
+    fn missing(&self) -> Stuck {
+        let commit = self.commit.as_deref().unwrap_or_default();
+        Stuck {
+            why: format!(
+                "commit {} of this Mac did not arrive there",
+                commit.get(..8).unwrap_or(commit)
+            ),
+            way: None,
+        }
+    }
+}
+
+fn repository_at(ctx: &Ctx, here: &Here, target: &str) -> Said {
+    let probe = setup::repository_probe(ctx, here.commit.as_deref());
+    ctx.sys
+        .run_timeout("ssh", &ssh_args(target, &probe), STATUS_SECS)
+        .map_err(|e| format!("{e:#}"))
+}
+
+fn in_this_repository(
+    ctx: &Ctx,
+    here: &Here,
+    job: &Job,
+    run: impl FnOnce(Option<Stand>) -> Reply,
+) -> Reply {
+    let answer = match repository_at(ctx, here, &job.target) {
+        Ok(o) if o.code != 255 => o,
+        said => {
+            return Reply {
+                note: None,
+                said: Some(said),
+            }
+        }
+    };
+    match setup::other_repository(ctx, &answer) {
+        None => run(setup::stand_there(&answer)),
+        Some(other) => Reply {
+            note: Some(Note::failed(format!(
+                "follows another repository, {other}; nothing was run there"
+            ))),
+            said: None,
+        },
+    }
+}
+
+fn commits_there(ctx: &Ctx, job: &Job) -> Said {
+    let o = reach(ctx, job, "sync --no-status", STATUS_SECS)?;
+    if o.code == 2 && o.stderr.contains("--no-status") {
+        return reach(ctx, job, "sync", STATUS_SECS);
+    }
+    Ok(o)
+}
+
+fn why_stopped(stderr: &str) -> Option<String> {
+    let mut why = None;
+    let warned = stderr.lines().filter_map(|l| l.split_once(" WARN "));
+    for text in warned.map(|(_, text)| text.trim()) {
+        let reason = text.strip_suffix(repo::LOCAL_STATE);
+        let said = reason.unwrap_or(text).trim_end_matches("; ");
+        if !said.is_empty() && !said.contains(&format!("; {} ", repo::LOOKS_FOR)) {
+            why = Some(said.to_string());
+        }
+        if reason.is_some() {
+            break;
+        }
+    }
+    why
+}
+
+fn sync_there(ctx: &Ctx, here: &Here, job: &Job, stand: Option<Stand>) -> Synced {
+    let lacks = here.commit.is_some() && !stand.as_ref().is_some_and(|stand| stand.has);
+    let failed = |why: String| {
+        if lacks {
+            Synced::Failed(why)
+        } else {
+            Synced::Kept(why)
+        }
+    };
+    let o = match commits_there(ctx, job) {
+        Ok(o) => o,
+        Err(e) => return failed(e),
+    };
+    match o.code {
+        127 => return Synced::Current,
+        255 => return failed(unreachable_why(&job.target, &o.stderr)),
+        _ => {}
     }
     let text = format!("{}\n{}", o.stdout_str(), o.stderr);
+    let went = text.contains("Took ") || text.contains("Up to date with ");
+    if o.stderr.contains(repo::DETACHED) {
+        return Synced::Stuck(Stuck::new(agent::NO_BRANCH, agent::BRANCH_WAY));
+    }
+    if o.code != 0 && !went {
+        return failed(why_stopped(&o.stderr).unwrap_or_else(|| remote_error(&o.stderr)));
+    }
     let took = text
         .lines()
-        .find_map(|l| l.find("Took ").map(|at| &l[at..]));
-    took.map_or(Synced::Current, |t| {
-        Synced::Took(t.trim_end_matches('.').replacen("Took", "took", 1))
-    })
+        .find_map(|l| l.find("Took ").map(|at| &l[at..]))
+        .map(|t| t.trim_end_matches('.').replacen("Took", "took", 1));
+    if let Some(stand) = stand.filter(|stand| !stand.has) {
+        if stand.place == Place::Plain {
+            return Synced::Unknown;
+        }
+        let cause = here.cause(&job.machine, &stand.place);
+        let followed = went && cause.is_none() && here.branch.is_some();
+        match stand_now(ctx, here, job) {
+            Err(why) => return Synced::Failed(why),
+            Ok(Some(now)) if now.has || (now.shallow && followed) => {}
+            Ok(_) => return Synced::Stuck(cause.unwrap_or_else(|| here.missing())),
+        }
+    }
+    took.map_or(Synced::Current, Synced::Took)
+}
+
+fn stand_now(ctx: &Ctx, here: &Here, job: &Job) -> Result<Option<Stand>, String> {
+    let answer = repository_at(ctx, here, &job.target)?;
+    if answer.code == 255 {
+        return Err(unreachable_why(&job.target, &answer.stderr));
+    }
+    Ok(setup::stand_there(&answer))
 }
 
 pub fn status_ssh(
@@ -460,6 +835,7 @@ pub fn status_ssh(
         }
         let Some(target) = ssh else {
             unaddressed.push(m.clone());
+            machine_readable::not_asked(&m, "no ssh = \"user@host\" in its [machine] section");
             results.insert(
                 m,
                 Err("no ssh = \"user@host\" in its [machine] section".into()),
@@ -469,14 +845,20 @@ pub fn status_ssh(
         match check_target(&target) {
             Ok(()) => jobs.push(Job { machine: m, target }),
             Err(e) => {
+                machine_readable::not_asked(&m, &e);
                 results.insert(m, Err(e));
             }
         }
     }
-    ask_counts(ctx, &jobs, rollout, plan, &mut results);
+    let mut elsewhere = ask_counts(ctx, &jobs, rollout, plan, &mut results);
+    if plan {
+        elsewhere = asked_without_push(ctx, &results, &jobs).unwrap_or(elsewhere);
+    }
     state.save(ctx.sys)?;
-    print(&results, plan);
-    Ok(status_code(&results, &unaddressed, plan))
+    print(&results, plan, elsewhere);
+    let code = status_code(&results, &unaddressed, plan);
+    let nobody = only.is_some() && !results.is_empty() && unaddressed.len() == results.len();
+    Ok(if elsewhere > 0 || nobody { 1 } else { code })
 }
 
 fn status_code(
@@ -515,7 +897,25 @@ struct Reached {
     done: usize,
     current: usize,
     skipped: usize,
+    nowhere: usize,
     failed: usize,
+    went: BTreeMap<String, Remote>,
+    cut: BTreeSet<String>,
+}
+
+impl Reached {
+    fn idle(&self) -> i32 {
+        let others = self.skipped - usize::from(self.here);
+        i32::from(self.nowhere > 0 && self.nowhere == others)
+    }
+
+    fn idle_mark(&self) -> Mark {
+        if self.skipped > usize::from(self.here) {
+            Mark::Warn
+        } else {
+            Mark::Skip
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -535,10 +935,17 @@ type Said = Result<Output, String>;
 
 struct Step<'a> {
     args: &'a str,
+    at: Option<&'a str>,
     outcome: &'a dyn Fn(&Output) -> Remote,
     show: &'a dyn Fn(&Job, &Output, Remote),
     before: Option<&'a Before<'a>>,
     root: &'a Root,
+}
+
+impl Step<'_> {
+    fn in_terminal(&self) -> bool {
+        matches!(self.root, Root::Each)
+    }
 }
 
 pub enum Root {
@@ -547,11 +954,57 @@ pub enum Root {
     Once(String),
 }
 
-type Before<'a> = dyn Fn(&Job) -> Option<String> + Sync + 'a;
+type Before<'a> = dyn Fn(&Here, &Job, Option<Stand>) -> Option<Note> + Sync + 'a;
+
+struct Note {
+    text: String,
+    failed: bool,
+    stops: bool,
+}
+
+impl Note {
+    fn plain(text: String) -> Self {
+        Note {
+            text,
+            failed: false,
+            stops: false,
+        }
+    }
+
+    fn failed(text: String) -> Self {
+        Note {
+            text,
+            failed: true,
+            stops: false,
+        }
+    }
+
+    fn stopping(text: String) -> Self {
+        Note {
+            stops: true,
+            ..Note::failed(text)
+        }
+    }
+}
 
 struct Reply {
-    note: Option<String>,
-    said: Said,
+    note: Option<Note>,
+    said: Option<Said>,
+}
+
+impl Reply {
+    fn remote(&self, step: &Step) -> Remote {
+        if self.note.as_ref().is_some_and(|n| n.failed) {
+            return Remote::Failed;
+        }
+        self.said
+            .as_ref()
+            .map_or(Remote::Failed, |said| said_outcome(said, step.outcome))
+    }
+}
+
+fn said_outcome(said: &Said, outcome: &dyn Fn(&Output) -> Remote) -> Remote {
+    said.as_ref().map_or(Remote::Failed, outcome)
 }
 
 fn jobs(ctx: &Ctx, only: Option<&str>, reached: &mut Reached) -> Vec<Job> {
@@ -565,8 +1018,12 @@ fn jobs(ctx: &Ctx, only: Option<&str>, reached: &mut Reached) -> Vec<Job> {
             continue;
         }
         let Some(target) = ssh else {
-            ui::mark(Mark::Skip, &format!("{m}  {}", o.dim("no SSH address")));
+            ui::mark(
+                Mark::Warn,
+                &format!("{m}  {}", o.dim("no SSH address, left out")),
+            );
             reached.skipped += 1;
+            reached.nowhere += 1;
             continue;
         };
         if let Err(e) = check_target(&target) {
@@ -590,12 +1047,25 @@ fn reach(ctx: &Ctx, job: &Job, args: &str, secs: u64) -> Said {
 pub fn log_path(ctx: &Ctx, machine: &str) -> std::path::PathBuf {
     agent::log_dir(ctx)
         .join("fleet")
+        .join(log_folder(ctx))
         .join(format!("{}.log", remote::slot(machine)))
 }
 
-fn keep_log(ctx: &Ctx, job: &Job, args: &str, said: &Said) -> std::path::PathBuf {
+fn log_folder(ctx: &Ctx) -> String {
+    let name = |p: Option<&std::ffi::OsStr>| p.map(|n| n.to_string_lossy().into_owned());
+    let folder = name(ctx.repo.file_name()).unwrap_or_default();
+    let state = name(ctx.state_path.file_stem()).unwrap_or_default();
+    let mark = state.strip_prefix("state").unwrap_or_default();
+    remote::slot(&format!("{folder}{mark}"))
+}
+
+fn keep_log(ctx: &Ctx, job: &Job, step: &Step, said: &Said) -> std::path::PathBuf {
     let path = log_path(ctx, &job.machine);
     let body = match said {
+        Ok(o) if step.in_terminal() && o.stderr.is_empty() => format!(
+            "exit {}\n\nthe output appeared in the terminal and is not kept here",
+            o.code
+        ),
         Ok(o) => format!(
             "exit {}\n\n{}\n{}",
             o.code,
@@ -605,9 +1075,10 @@ fn keep_log(ctx: &Ctx, job: &Job, args: &str, said: &Said) -> std::path::PathBuf
         Err(e) => format!("ssh did not start: {e}"),
     };
     let text = format!(
-        "{}\nssh {} -- heimr {args}\n{}\n",
+        "{}\nssh {} -- heimr {}\n{}\n",
         agent::local_time(agent::now()),
         job.target,
+        step.args,
         agent::without_credentials(&body)
     );
     let _ = ctx.sys.write(&path, text.as_bytes(), Some(0o600));
@@ -633,12 +1104,19 @@ fn tally(reached: &mut Reached, remote: Remote) {
     }
 }
 
-fn reach_as(ctx: &Ctx, job: &Job, args: &str, root: &Root) -> Said {
+fn reach_as(ctx: &Ctx, job: &Job, (args, at): (&str, Option<&str>), root: &Root) -> Said {
     let failed = |e: anyhow::Error| format!("{e:#}");
+    if let Some(at) = at {
+        let command = guarded_command(ctx, &job.machine, args, at);
+        return ctx
+            .sys
+            .run_timeout("ssh", &ssh_args(&job.target, &command), RUN_SECS)
+            .map_err(failed);
+    }
     match root {
         Root::Plain => reach(ctx, job, args, RUN_SECS),
         Root::Each => {
-            let command = remote_command(ctx, &job.machine, args);
+            let command = terminal_command(ctx, &job.machine, args);
             let code = ctx
                 .sys
                 .run_inherit(
@@ -647,6 +1125,8 @@ fn reach_as(ctx: &Ctx, job: &Job, args: &str, root: &Root) -> Said {
                         "-t",
                         "-o",
                         "ConnectTimeout=5",
+                        "-o",
+                        "ServerAliveInterval=15",
                         "-o",
                         "StrictHostKeyChecking=yes",
                         &job.target,
@@ -664,10 +1144,11 @@ fn reach_as(ctx: &Ctx, job: &Job, args: &str, root: &Root) -> Said {
         Root::Once(password) => {
             let command = remote_command(ctx, &job.machine, &format!("{args} --password-stdin"));
             ctx.sys
-                .run_input(
+                .run_input_timeout(
                     "ssh",
                     &ssh_args(&job.target, &command),
                     format!("{password}\n").as_bytes(),
+                    RUN_SECS,
                 )
                 .map_err(failed)
         }
@@ -676,25 +1157,31 @@ fn reach_as(ctx: &Ctx, job: &Job, args: &str, root: &Root) -> Said {
 
 fn report_one(ctx: &Ctx, step: &Step, job: &Job, reply: &Reply) -> Remote {
     if let Some(note) = &reply.note {
-        ui::mark(
-            Mark::Step,
-            &format!("{}  {}", job.machine, ui::out().dim(note)),
-        );
+        if note.failed {
+            ui::mark(Mark::Fail, &format!("{}  {}", job.machine, note.text));
+        } else {
+            ui::mark(
+                Mark::Step,
+                &format!("{}  {}", job.machine, ui::out().dim(&note.text)),
+            );
+        }
     }
-    let said = &reply.said;
-    let log = keep_log(ctx, job, step.args, said);
-    let remote = said.as_ref().map_or(Remote::Failed, |o| (step.outcome)(o));
+    let Some(said) = &reply.said else {
+        return Remote::Failed;
+    };
+    let log = keep_log(ctx, job, step, said);
+    let remote = said_outcome(said, step.outcome);
     match said {
         Ok(o) => (step.show)(job, o, remote),
         Err(e) => ui::mark(Mark::Fail, &format!("{}  ssh failed: {e}", job.machine)),
     }
-    if remote == Remote::Failed {
+    if remote == Remote::Failed && !step.in_terminal() {
         ui::line(&format!(
             "    {}",
             ui::out().dim(&ui::tilde(&ctx.home, &log))
         ));
     }
-    remote
+    reply.remote(step)
 }
 
 fn for_each_remote(
@@ -708,7 +1195,7 @@ fn for_each_remote(
     if jobs.is_empty() {
         return Ok(reached);
     }
-    let asks = matches!(step.root, Root::Each);
+    let asks = step.in_terminal();
     let rollout = if asks {
         Rollout {
             parallel: 1,
@@ -721,25 +1208,45 @@ fn for_each_remote(
         (!asks).then(|| ui::Spinner::start(&running_label(step.args, jobs.len(), rollout)));
     let mut finished = 0;
     let mut done = |i: usize, reply: &Reply| {
-        tally(&mut reached, report_one(ctx, step, &jobs[i], reply));
+        let went = report_one(ctx, step, &jobs[i], reply);
+        reached.went.insert(jobs[i].machine.clone(), went);
+        tally(&mut reached, went);
         finished += 1;
         if let Some(s) = &spinner {
             s.detail(&format!("{finished} of {}", jobs.len()));
         }
     };
-    let (before, args, root) = (step.before, step.args, step.root);
-    let work = |job: &Job| Reply {
-        note: before.and_then(|before| before(job)),
-        said: reach_as(ctx, job, args, root),
+    let (before, args, at, root) = (step.before, step.args, step.at, step.root);
+    let here = Here::read(ctx);
+    let cut = Mutex::new(BTreeSet::new());
+    let work = |job: &Job| {
+        in_this_repository(ctx, &here, job, |stand| {
+            let note = before.and_then(|before| before(&here, job, stand));
+            let stopped = note.as_ref().is_some_and(|n| n.stops);
+            let said = (!stopped).then(|| reach_as(ctx, job, (args, at), root));
+            if said.as_ref().is_some_and(was_cut) {
+                cut.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(job.machine.clone());
+            }
+            Reply { note, said }
+        })
     };
-    let outcome = |said: &Said| said.as_ref().map_or(Remote::Failed, |o| (step.outcome)(o));
-    let failed = |reply: &Reply| outcome(&reply.said) == Remote::Failed;
+    let failed = |reply: &Reply| reply.remote(step) == Remote::Failed;
     let result = rollout::run(&jobs, rollout, &work, &failed, &mut done);
     if let Some(s) = spinner {
         s.stop();
     }
     halt_note(&jobs, &result);
+    reached.cut = cut.into_inner().unwrap_or_else(|e| e.into_inner());
     Ok(reached)
+}
+
+fn was_cut(said: &Said) -> bool {
+    match said {
+        Ok(o) => o.code == 255 && !remote::never_connected(&o.stderr),
+        Err(_) => true,
+    }
 }
 
 fn halt_note(jobs: &[Job], result: &rollout::Finished<Reply>) {
@@ -797,15 +1304,27 @@ pub fn apply_with(
             "Runs heimr apply --yes on every reachable machine; needs --yes.",
         ));
     }
-    let sync = |job: &Job| sync_there(ctx, job).note();
+    let unpushed = remote::unpushed(ctx).filter(|_| !others(ctx, only).is_empty());
+    if let Some(unpushed) = unpushed {
+        let (why, command, _) = unpushed_text(&unpushed);
+        ui::failure(&ui::Failure {
+            what: "Nothing applied".into(),
+            why: vec![why],
+            commands: vec![command.into()],
+        });
+        return Ok(1);
+    }
+    let sync =
+        |here: &Here, job: &Job, stand: Option<Stand>| sync_there(ctx, here, job, stand).note();
     let step = Step {
         args: "apply --yes",
+        at: None,
         outcome: if matches!(root, Root::Each) {
             &apply_outcome_in_terminal
         } else {
             &apply_outcome
         },
-        show: &apply_show,
+        show: &|job, answer, remote| apply_show(root, job, answer, remote),
         before: Some(&sync),
         root,
     };
@@ -830,10 +1349,10 @@ fn apply_summary(reached: &Reached) -> i32 {
         1
     } else if reached.done == 0 {
         ui::done(
-            Mark::Skip,
+            reached.idle_mark(),
             &format!("Nothing applied; {} skipped.", machines(reached.skipped)),
         );
-        0
+        reached.idle()
     } else {
         ui::done(Mark::Ok, &format!("Applied on {}.", machines(reached.done)));
         0
@@ -843,6 +1362,7 @@ fn apply_summary(reached: &Reached) -> i32 {
 fn apply_outcome(answer: &Output) -> Remote {
     match answer.code {
         0 => Remote::Done,
+        1 if left_unread(answer).is_some() => Remote::Done,
         2 if answer.stdout_str().contains("for a decision") => Remote::Skipped,
         _ => Remote::Failed,
     }
@@ -850,20 +1370,26 @@ fn apply_outcome(answer: &Output) -> Remote {
 
 fn apply_outcome_in_terminal(answer: &Output) -> Remote {
     match answer.code {
-        0 => Remote::Done,
+        0 | commands::ONLY_UNREADABLE => Remote::Done,
         2 => Remote::Skipped,
         _ => Remote::Failed,
     }
 }
 
-fn shown_lines(answer: &Output) {
+fn shown_lines(m: &str, answer: &Output) {
+    let _forced = ui::force();
+    let lead = if ui::ui().quiet {
+        format!("{m}  ")
+    } else {
+        "    ".into()
+    };
     let said = answer.stdout_str();
     for l in said
         .lines()
         .chain(answer.stderr.lines())
-        .filter(|l| worth_showing(l))
+        .filter(|l| worth_showing(l) && !journal::is_for_the_fleet(l.trim()))
     {
-        ui::line(&format!("    {l}"));
+        ui::line(&format!("{lead}{l}"));
     }
 }
 
@@ -872,27 +1398,73 @@ fn told(answer: &Output) -> String {
         .stdout_str()
         .lines()
         .rev()
-        .find(|l| !l.trim().is_empty())
+        .find(|l| !l.trim().is_empty() && !journal::is_for_the_fleet(l.trim()))
         .map(remote_mark)
         .unwrap_or("")
         .to_string()
 }
 
-fn apply_show(job: &Job, answer: &Output, remote: Remote) {
+fn run_named(answer: &Output) -> Option<Option<u64>> {
+    let said = answer.stdout_str();
+    said.lines()
+        .rev()
+        .find_map(|l| journal::read_name(l.trim()))
+}
+
+fn left_unread(answer: &Output) -> Option<String> {
+    if answer.code == commands::ONLY_UNREADABLE {
+        return Some("applied; some entries were left out, heimr status there says why".into());
+    }
+    let last = told(answer);
+    let reasons = commands::REASONS_ABOVE.iter();
+    let start = reasons
+        .copied()
+        .find_map(|end| last.strip_suffix('.')?.strip_suffix(end));
+    let here = match start {
+        Some(start) => format!("{start}, and heimr status on that Mac says why."),
+        None => last.clone(),
+    };
+    if last.starts_with("Nothing to apply; ")
+        && (start.is_some() || last.ends_with(" not readable."))
+    {
+        return Some(here);
+    }
+    let left_out = [
+        " is not readable and was left out.",
+        " are not readable and were left out.",
+    ];
+    if start.is_none() && !left_out.iter().any(|end| last.ends_with(end)) {
+        return None;
+    }
+    let said = answer.stdout_str();
+    let differs = |l: &str| remote_mark(l).starts_with("still differs: ");
+    let applied = said
+        .lines()
+        .rfind(|l| remote_mark(l).starts_with("Applied "))
+        .filter(|_| !said.lines().any(differs))?;
+    (!worth_showing(applied)).then(|| format!("{} {here}", remote_mark(applied)))
+}
+
+fn apply_show(root: &Root, job: &Job, answer: &Output, remote: Remote) {
     let m = &job.machine;
-    shown_lines(answer);
+    shown_lines(m, answer);
     let told = told(answer);
-    match remote {
-        Remote::Skipped => ui::mark(
+    let unread = left_unread(answer);
+    match (remote, unread) {
+        (Remote::Skipped, _) => ui::mark(
             Mark::Warn,
             &format!("{m}  nothing applied; entries there are new or in conflict and wait for a decision at that Mac"),
         ),
-        Remote::Failed if answer.code == 255 => failed_on(
+        (Remote::Failed, _) if answer.code == 255 => failed_on(
             m,
             255,
             Some(&unreachable_why(&job.target, &answer.stderr)),
         ),
-        Remote::Failed => failed_on(m, answer.code, refused_password(answer)),
+        (Remote::Failed, _) => {
+            let rights = missing_rights(root, answer).map(String::from);
+            failed_on(m, answer.code, left_undone(rights, answer).as_deref());
+        }
+        (_, Some(unread)) => ui::mark(Mark::Warn, &format!("{m}  {unread}")),
         _ => ui::mark(
             Mark::Ok,
             &format!(
@@ -903,10 +1475,67 @@ fn apply_show(job: &Job, answer: &Output, remote: Remote) {
     }
 }
 
-fn refused_password(answer: &Output) -> Option<&'static str> {
-    let said = answer.stdout_str().contains("rights, and none were given")
-        || answer.stderr.contains("rights, and none were given");
-    said.then_some("that Mac got no administrator rights, so the password was missing or wrong")
+fn left_undone(rights: Option<String>, answer: &Output) -> Option<String> {
+    let stdout = answer.stdout_str();
+    let asks = areas::headless::ASKS_FOR_A_PASSWORD;
+    let for_a_password = asks.split_once(';').map_or(asks, |(said, _)| said);
+    let at_the_screen = [
+        (for_a_password, "automatic login asks for the password of its account, so somebody has to run heimr apply headless --all in a terminal at the screen of that Mac, outside tmux"),
+        (areas::default_apps::OVER_SSH, "macOS asks at the screen before it changes a default app, so somebody has to run heimr apply default_apps at that Mac"),
+    ];
+    let times = at_the_screen.map(|(said, why)| (stdout.matches(said).count(), why));
+    let asked: usize = times.iter().map(|(count, _)| count).sum();
+    if asked == 0 {
+        return rights;
+    }
+    let counted = rights.is_none().then_some(asked);
+    let mut reasons: Vec<String> = rights.into_iter().collect();
+    let left = times.iter().filter(|(count, _)| *count > 0);
+    reasons.extend(left.map(|(_, why)| why.to_string()));
+    reasons.extend(undone_besides(answer, counted));
+    Some(reasons.join("; "))
+}
+
+fn undone_besides(answer: &Output, asked: Option<usize>) -> Option<String> {
+    if answer.stderr.lines().any(is_failure) {
+        let why = remote_error(&answer.stderr);
+        let why = ui::foreign(&why, FOREIGN_LINE);
+        return Some(format!("apply also failed there: {why}"));
+    }
+    let said = answer.stdout_str();
+    let missed = said.lines().rev().map(remote_mark).find_map(|l| {
+        let applied = l.strip_prefix("Applied ")?;
+        let (_, missed) = applied
+            .strip_suffix(" skipped or failed.")?
+            .rsplit_once(", ")?;
+        missed.parse::<usize>().ok()
+    });
+    let marked = said.lines().map(remote_mark);
+    let differ = marked.filter(|l| l.starts_with("still differs: ")).count();
+    let others = missed.unwrap_or(0).saturating_sub(asked?) + differ;
+    (others > 0).then(|| {
+        format!(
+            "{} did not go through there either, and heimr status on that Mac says why",
+            n(others, "other entry", "other entries")
+        )
+    })
+}
+
+fn missing_rights(root: &Root, answer: &Output) -> Option<&'static str> {
+    let stdout = answer.stdout_str();
+    let said = |text: &str| stdout.contains(text) || answer.stderr.contains(text);
+    let asks = said("needs administrator rights; heimr apply in a terminal asks for them");
+    if said("rights, and none were given") || (asks && matches!(root, Root::Once(_))) {
+        return Some("that Mac got no administrator rights, so the password was missing or wrong");
+    }
+    if said("sudo needs root; run") {
+        return Some(
+            "Touch ID for sudo there needs administrator rights, and --sudo each gives them",
+        );
+    }
+    (asks || said("settings need root; run")).then_some(
+        "some changes there need administrator rights, and --sudo each or --sudo once gives them",
+    )
 }
 
 fn remote_mark(line: &str) -> &str {
@@ -951,13 +1580,14 @@ pub fn upgrade_ssh(
         return Ok(upgrade_preview(ctx, only, no_quit, rollout));
     }
     let binary = setup::own_binary(ctx).ok();
-    let refresh = |job: &Job| refresh_copy(ctx, job, binary.as_deref());
+    let refresh = |_: &Here, job: &Job, _: Option<Stand>| refresh_copy(ctx, job, binary.as_deref());
     let step = Step {
         args: if no_quit {
             "upgrade --yes --no-quit"
         } else {
             "upgrade --yes"
         },
+        at: None,
         outcome: &upgrade_outcome,
         show: &upgrade_show,
         before: Some(&refresh),
@@ -997,7 +1627,7 @@ fn upgrade_preview(ctx: &Ctx, only: Option<&str>, no_quit: bool, rollout: Rollou
     )
 }
 
-fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<String> {
+fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<Note> {
     let probe = ctx
         .sys
         .run_timeout("ssh", &ssh_args(&job.target, &setup::probe()), STATUS_SECS)
@@ -1009,21 +1639,21 @@ fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<String> {
     }
     let had = probe.version.clone().unwrap_or_else(|| "none".into());
     if let Some(system) = probe.other_system() {
-        return Some(format!(
+        return Some(Note::plain(format!(
             "the heimr copy there stays at {had}, because that machine runs {system}"
-        ));
+        )));
     }
     if !probe.fits() {
-        return Some(format!(
+        return Some(Note::plain(format!(
             "the heimr copy on that Mac stays at {had}, because that Mac is {} and this heimr is built for {}",
             probe.arch,
             setup::own_arch()
-        ));
+        )));
     }
     let Some(binary) = binary else {
-        return Some(
+        return Some(Note::failed(
             "this heimr could not read its own executable, so the copy there stays as it is".into(),
-        );
+        ));
     };
     let command = setup::copy_command(&ctx.machine);
     match ctx.sys.run_input(
@@ -1031,12 +1661,15 @@ fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<String> {
         &ssh_args(&job.target, &command),
         &setup::framed(binary),
     ) {
-        Ok(o) if o.ok() => Some(format!(
+        Ok(o) if o.ok() => Some(Note::plain(format!(
             "heimr {} copied there, replacing {had}",
             setup::own_version()
-        )),
-        Ok(o) => Some(format!("copying heimr failed: {}", remote_error(&o.stderr))),
-        Err(e) => Some(format!("copying heimr failed: {e:#}")),
+        ))),
+        Ok(o) => Some(Note::failed(format!(
+            "copying heimr failed: {}",
+            remote_error(&o.stderr)
+        ))),
+        Err(e) => Some(Note::failed(format!("copying heimr failed: {e:#}"))),
     }
 }
 
@@ -1052,7 +1685,7 @@ fn upgrade_outcome(answer: &Output) -> Remote {
 
 fn upgrade_show(job: &Job, answer: &Output, remote: Remote) {
     let (o, m) = (ui::out(), &job.machine);
-    shown_lines(answer);
+    shown_lines(m, answer);
     let told = told(answer);
     match remote {
         Remote::Current => ui::mark(Mark::Ok, &format!("{m}  {}", o.dim(&told))),
@@ -1063,7 +1696,7 @@ fn upgrade_show(job: &Job, answer: &Output, remote: Remote) {
                 o.dim(if told.is_empty() { "upgraded" } else { &told })
             ),
         ),
-        Remote::Skipped => ui::mark(Mark::Skip, &format!("{m}  {}", o.dim(&told))),
+        Remote::Skipped => ui::mark(Mark::Warn, &format!("{m}  {}", o.dim(&told))),
         Remote::Failed => match answer.code {
             255 => failed_on(m, 255, Some(&unreachable_why(&job.target, &answer.stderr))),
             127 => failed_on(m, 127, None),
@@ -1127,18 +1760,27 @@ fn upgrade_summary(reached: &Reached) -> i32 {
         0
     } else {
         ui::done(
-            Mark::Skip,
+            reached.idle_mark(),
             &format!("Nothing upgraded; {} skipped.", machines(skipped)),
         );
-        0
+        reached.idle()
     }
 }
 
-fn local_counts(ctx: &Ctx, state: &mut State) -> Result<Counts> {
+fn local_rows(ctx: &Ctx, state: &mut State) -> Result<Vec<Row>> {
     let rows = commands::collect(ctx, state, None, None)?;
-    commands::remember_in_sync(&rows, state);
+    commands::remember_here(ctx, &rows, state);
+    machine_readable::here(ctx, &rows);
+    Ok(rows)
+}
+
+fn local_counts(ctx: &Ctx, state: &mut State) -> Result<Counts> {
+    Ok(counted(&local_rows(ctx, state)?))
+}
+
+fn counted(rows: &[Row]) -> Counts {
     let mut c = Counts::default();
-    for r in &rows {
+    for r in rows {
         match r.status {
             Status::InSync => c.in_sync += 1,
             Status::Apply => c.apply += 1,
@@ -1150,7 +1792,7 @@ fn local_counts(ctx: &Ctx, state: &mut State) -> Result<Counts> {
         }
     }
     c.unread = c.unread || !commands::unread_areas().is_empty();
-    Ok(c)
+    c
 }
 
 fn counts_of(r: &Report) -> Counts {
@@ -1165,7 +1807,7 @@ fn counts_of(r: &Report) -> Counts {
     }
 }
 
-fn others(ctx: &Ctx, only: Option<&str>) -> Vec<String> {
+pub(crate) fn others(ctx: &Ctx, only: Option<&str>) -> Vec<String> {
     targets(ctx, only)
         .into_iter()
         .map(|(m, _)| m)
@@ -1174,9 +1816,10 @@ fn others(ctx: &Ctx, only: Option<&str>) -> Vec<String> {
 }
 
 fn here_wanted(ctx: &Ctx, only: Option<&str>) -> bool {
-    wanted(only)
-        .map(|w| w.contains(&ctx.machine.as_str()))
-        .unwrap_or(true)
+    !ctx.only_controls()
+        && wanted(only)
+            .map(|w| w.contains(&ctx.machine.as_str()))
+            .unwrap_or(true)
 }
 
 fn last_request(r: &Report) -> String {
@@ -1197,56 +1840,286 @@ pub fn status_pull(ctx: &Ctx, state: &mut State, only: Option<&str>) -> Result<i
     }
     let machines = others(ctx, only);
     let look = if machines.is_empty() {
-        remote::Look {
-            seen: BTreeMap::new(),
-        }
+        remote::Look::default()
     } else {
         remote::reports(ctx, &machines)?
     };
+    let shown = Shown {
+        machines: &machines,
+        look: &look,
+        silent: &BTreeMap::new(),
+    };
+    show_reports(ctx, state, only, &shown)
+}
+
+struct Shown<'a> {
+    machines: &'a [String],
+    look: &'a remote::Look,
+    silent: &'a BTreeMap<String, String>,
+}
+
+fn show_reports(ctx: &Ctx, state: &mut State, only: Option<&str>, shown: &Shown) -> Result<i32> {
+    let Shown {
+        machines,
+        look,
+        silent,
+    } = *shown;
     let mut t = pull_table();
+    let mut unread = Vec::new();
     if here_wanted(ctx, only) {
-        t.row(here_row(ctx, state)?);
+        let rows = local_rows(ctx, state)?;
+        unread = agent::unread_names(&rows);
+        t.row(here_row(ctx, &counted(&rows)));
     }
     let now = agent::now();
-    let (mut silent, mut doubtful, mut failed) = (0, 0, 0);
-    let mut unread: Vec<String> = Vec::new();
-    for m in &machines {
-        match look.seen.get(m) {
-            Some(Seen::Trusted(r)) => {
-                if !r.ok {
-                    failed += 1;
-                } else if !r.unread.is_empty() {
-                    unread.push(format!(
-                        "{m}: {} could not be read there, so the numbers leave it out",
-                        agent::listing(&r.unread)
-                    ));
-                }
-                t.row(reported_row(m, r, now));
-            }
-            Some(Seen::Untrusted(why)) => {
-                doubtful += 1;
-                let mut row = vec![m.clone(), String::new(), "not trusted".into()];
-                row.extend(std::iter::repeat_n(String::new(), 5));
-                row.push(why.clone());
-                t.row(row);
-            }
-            _ => {
-                silent += 1;
-                let mut row = vec![m.clone(), String::new(), "no report".into()];
-                row.extend(std::iter::repeat_n(String::new(), 6));
-                t.row(row);
-            }
+    let mut found = Pulled::default();
+    for m in machines {
+        if let Some(why) = silent.get(m) {
+            let why = ui::as_typed(why, "heimr fleet");
+            machine_readable::no_answer(m, &why);
+            t.row(note_row(m, String::new(), "no answer".into(), why));
+            continue;
         }
+        found.count(m, look.seen.get(m), now);
+        machine_readable::seen(m, look.seen.get(m), now);
+        t.row(seen_row(m, look.seen.get(m), now));
     }
     state.save(ctx.sys)?;
     ui::table(&t);
-    for note in &unread {
-        ui::note(note);
+    if !unread.is_empty() {
+        ui::left_out_note(&format!(
+            "{}: {} could not be read, so the numbers leave it out",
+            ctx.machine,
+            agent::listing(&unread)
+        ));
     }
-    if !unread.is_empty() && doubtful + failed == 0 {
-        return Ok(unread_done(unread.len()));
+    let notes = [&found.unread, &found.stuck, &found.waiting];
+    for note in notes.into_iter().flatten() {
+        ui::left_out_note(note);
     }
-    Ok(pull_summary(machines.len(), silent, doubtful, failed))
+    if !silent.is_empty() {
+        return Ok(direct::without_answer(silent.len(), machines.len()));
+    }
+    if let Some(code) = odd_end(ctx, machines.len(), &found) {
+        return Ok(code);
+    }
+    Ok(pull_summary(
+        machines.len(),
+        found.silent,
+        found.doubtful,
+        found.failed,
+        found.stale,
+    ))
+}
+
+fn odd_end(ctx: &Ctx, asked: usize, found: &Pulled) -> Option<i32> {
+    if found.doubtful + found.failed + found.stale > 0 {
+        return None;
+    }
+    if !found.unread.is_empty() {
+        return Some(unread_done(found.unread.len()));
+    }
+    if !found.stuck.is_empty() {
+        return Some(stuck_done(found.stuck.len(), found.unfetched));
+    }
+    if found.renamed > 0 {
+        return Some(renamed_done(found.renamed));
+    }
+    let off = found.silent > 0 && switched_off_for_all(ctx);
+    off.then(|| switched_off_done(asked, found.silent))
+}
+
+#[derive(Default)]
+struct Pulled {
+    renamed: usize,
+    silent: usize,
+    doubtful: usize,
+    failed: usize,
+    stale: usize,
+    unread: Vec<String>,
+    stuck: Vec<String>,
+    unfetched: usize,
+    waiting: Vec<String>,
+}
+
+impl Pulled {
+    fn count(&mut self, m: &str, seen: Option<&Seen>, now: u64) {
+        let r = match seen {
+            Some(Seen::Trusted(r)) => r,
+            Some(Seen::Untrusted(_)) => {
+                self.doubtful += 1;
+                return;
+            }
+            Some(Seen::Renamed(_)) => {
+                self.renamed += 1;
+                return;
+            }
+            _ => {
+                self.silent += 1;
+                return;
+            }
+        };
+        self.waiting.extend(over_ssh_note(m, r));
+        if remote::stopped(r) {
+            self.silent += 1;
+        } else if !r.ok {
+            self.failed += 1;
+        } else if remote::stale(r, now) {
+            self.stale += 1;
+        } else {
+            if !r.unread.is_empty() {
+                self.unread.push(format!(
+                    "{m}: {} could not be read there, so the numbers leave it out",
+                    agent::listing(&r.unread)
+                ));
+            }
+            self.stuck.extend(stuck_note(m, r));
+            self.waiting.extend(blocked_note(m, r));
+            self.unfetched += usize::from(agent::failing_fetches(r).is_some());
+            self.waiting.extend(login_note(m, r));
+            self.waiting.extend(secrets_note(m, r));
+        }
+    }
+}
+
+fn stuck_note(m: &str, r: &agent::Report) -> Option<String> {
+    apart_note(m, r).filter(|_| !r.caught_up)
+}
+
+pub(crate) fn blocked_note(m: &str, r: &agent::Report) -> Option<String> {
+    let why = r.blocked.as_ref()?;
+    let behind = r.behind.as_deref();
+    let step = behind.and_then(|behind| behind.strip_suffix(agent::STEP_OPEN));
+    let is_told = step.is_some_and(|step| why.starts_with(step)) && !r.caught_up;
+    (!is_told).then(|| format!("{m}: the agent applies nothing, because {why}"))
+}
+
+fn held_back_note(m: &str, r: &agent::Report) -> Option<String> {
+    let notes: Vec<String> = [stuck_note(m, r), blocked_note(m, r)]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!notes.is_empty()).then(|| notes.join("; "))
+}
+
+fn apart_note(m: &str, r: &agent::Report) -> Option<String> {
+    let stuck = stuck_by(r)?;
+    Some(works_apart(
+        m,
+        match (&r.behind, &r.branch) {
+            (None, Some(there)) => stuck.or_left_out(m, there),
+            _ => stuck,
+        },
+    ))
+}
+
+pub(crate) fn stuck_in_overview(m: &str, r: &agent::Report) -> Option<String> {
+    let stuck = stuck_by(r).filter(|_| !r.caught_up)?;
+    Some(works_apart(m, stuck))
+}
+
+fn works_apart(m: &str, stuck: Stuck) -> String {
+    if stuck.why.starts_with(agent::FETCH_FAILS) {
+        return stuck.with_way(format!("{m} gets no new commits, because {}", stuck.why));
+    }
+    stuck.with_way(format!(
+        "{m} works with other commits than the repository, because {}",
+        stuck.why
+    ))
+}
+
+fn stuck_by(r: &agent::Report) -> Option<Stuck> {
+    Some(match (r.behind.as_deref(), &r.branch, &r.apart) {
+        (Some(agent::NO_BRANCH), ..) => Stuck::new(agent::NO_BRANCH, agent::BRANCH_WAY),
+        (Some(agent::NO_UPSTREAM), ..) => Stuck::new(agent::NO_UPSTREAM, agent::UPSTREAM_WAY),
+        (Some(agent::NOT_PUSHED), ..) => Stuck::new(agent::NOT_PUSHED, agent::PUSH_WAY),
+        (Some(why), ..) if why.ends_with(agent::STEP_OPEN) => Stuck::new(why, agent::STEP_WAY),
+        (Some(why), ..) if why.starts_with(agent::FETCH_FAILS) => {
+            Stuck::new(why, agent::fetch_way(why, "that Mac"))
+        }
+        (Some(why), ..) => Stuck::new(why, "run heimr sync on that Mac"),
+        (None, Some(there), Some(here)) => Stuck::elsewhere(there, here),
+        _ => return None,
+    })
+}
+
+fn waits_for_login(r: &Report) -> bool {
+    r.notes.iter().any(|note| note == agent::NO_SESSION)
+}
+
+pub(crate) fn login_note(m: &str, r: &Report) -> Option<String> {
+    waits_for_login(r).then(|| format!("{m}: {}", agent::NO_SESSION))
+}
+
+pub(crate) fn secrets_note(m: &str, r: &Report) -> Option<String> {
+    let told = r.notes.iter().any(|note| note == agent::NO_NOTES);
+    told.then(|| format!("{m}: {}", agent::NO_NOTES))
+}
+
+pub(crate) fn over_ssh_note(m: &str, r: &Report) -> Option<String> {
+    r.over_ssh.then(|| {
+        format!("{m}: this is its last answer over SSH, because its report in the repository is older or missing; if that stays, {m} cannot push its reports or someone put an old one back")
+    })
+}
+
+fn switched_off_for_all(ctx: &Ctx) -> bool {
+    remote::cap(ctx) == Some(remote::Mode::Off)
+}
+
+fn switched_off_done(asked: usize, silent: usize) -> i32 {
+    let who = if silent == asked {
+        "No other machine reports".to_string()
+    } else {
+        format!("{} of {} report", asked - silent, machines(asked))
+    };
+    ui::done(
+        Mark::Step,
+        &format!("{who}; {OFF_FOR_ALL} keeps remote control off on every Mac."),
+    );
+    0
+}
+
+fn renamed_done(count: usize) -> i32 {
+    let their = if count == 1 {
+        "has not reported under its"
+    } else {
+        "have not reported under their"
+    };
+    let text = format!("{} {their} new name yet.", machines(count));
+    ui::done(Mark::Warn, &text);
+    1
+}
+
+fn stuck_done(count: usize, unfetched: usize) -> i32 {
+    ui::done(
+        Mark::Warn,
+        &if unfetched == count {
+            let get = if count == 1 { "gets" } else { "get" };
+            format!("{} {get} no new commits.", machines(count))
+        } else if unfetched > 0 {
+            format!(
+                "{count} machines work with other commits than the repository or get no new ones."
+            )
+        } else if count == 1 {
+            "1 machine works with other commits than the repository.".to_string()
+        } else {
+            format!("{count} machines work with other commits than the repository.")
+        },
+    );
+    1
+}
+
+pub(crate) fn seen_row(m: &str, seen: Option<&Seen>, now: u64) -> Vec<String> {
+    let (reported, last) = match seen {
+        Some(Seen::Trusted(r)) => return reported_row(m, r, now),
+        Some(Seen::Untrusted(why)) => ("not trusted", ui::as_typed(why, "heimr fleet")),
+        Some(Seen::Renamed(why)) => ("old name", why.clone()),
+        _ => ("no report", String::new()),
+    };
+    let mut row = vec![m.to_string(), String::new(), reported.to_string()];
+    row.extend(std::iter::repeat_n(String::new(), 5));
+    row.push(last);
+    row
 }
 
 fn pull_table() -> ui::Table {
@@ -1267,21 +2140,21 @@ fn pull_table() -> ui::Table {
     t
 }
 
+fn unread_text(count: usize) -> String {
+    format!(
+        "{} left areas out because they could not be read.",
+        machines(count)
+    )
+}
+
 fn unread_done(count: usize) -> i32 {
-    ui::done(
-        Mark::Warn,
-        &format!(
-            "{} left areas out because they could not be read.",
-            machines(count)
-        ),
-    );
+    ui::done(Mark::Warn, &unread_text(count));
     1
 }
 
-fn here_row(ctx: &Ctx, state: &mut State) -> Result<Vec<String>> {
-    let c = local_counts(ctx, state)?;
+fn here_row(ctx: &Ctx, c: &Counts) -> Vec<String> {
     let grant = remote::load_grant(ctx).ok().flatten();
-    Ok(vec![
+    vec![
         format!("{} (here)", ctx.machine),
         remote::effective(ctx, grant.as_ref()).name().to_string(),
         "now".into(),
@@ -1291,22 +2164,41 @@ fn here_row(ctx: &Ctx, state: &mut State) -> Result<Vec<String>> {
         c.conflict.to_string(),
         c.new.to_string(),
         String::new(),
-    ])
+    ]
+}
+
+fn note_row(m: &str, mode: String, age: String, note: String) -> Vec<String> {
+    let mut row = vec![m.to_string(), mode, age];
+    row.extend(std::iter::repeat_n(String::new(), 5));
+    row.push(note);
+    row
+}
+
+fn failure(r: &Report) -> String {
+    let found = |wanted: &dyn Fn(&str) -> bool| r.notes.iter().find(|note| wanted(note));
+    r.why
+        .as_ref()
+        .or_else(|| found(&|note| note.contains("nothing applied")))
+        .or(r.notes.last())
+        .cloned()
+        .unwrap_or_else(|| "no reason given".into())
 }
 
 pub fn reported_row(m: &str, r: &Report, now: u64) -> Vec<String> {
     let mode = r.mode.clone().unwrap_or_else(|| "off".into());
-    let age = format!("{} ago", remote::span(now.saturating_sub(r.at)));
+    let mut age = format!("{} ago", remote::span(now.saturating_sub(r.at)));
+    if remote::stopped(r) {
+        let last = match last_request(r) {
+            last if last.is_empty() => String::new(),
+            last => format!("; last request {last}"),
+        };
+        return note_row(m, mode, age, format!("stopped reporting{last}"));
+    }
+    if remote::stale(r, now) {
+        age.push_str(" (stale)");
+    }
     if !r.ok {
-        let why = r
-            .notes
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "no reason given".into());
-        let mut row = vec![m.to_string(), mode, age];
-        row.extend(std::iter::repeat_n(String::new(), 5));
-        row.push(format!("failed: {why}"));
-        return row;
+        return note_row(m, mode, age, format!("failed: {}", failure(r)));
     }
     vec![
         m.to_string(),
@@ -1321,7 +2213,7 @@ pub fn reported_row(m: &str, r: &Report, now: u64) -> Vec<String> {
     ]
 }
 
-pub fn pull_summary(asked: usize, silent: usize, doubtful: usize, failed: usize) -> i32 {
+fn pull_problem(asked: usize, doubtful: usize, failed: usize, stale: usize) -> Option<i32> {
     if doubtful > 0 {
         ui::done(
             Mark::Warn,
@@ -1334,7 +2226,7 @@ pub fn pull_summary(asked: usize, silent: usize, doubtful: usize, failed: usize)
                 }
             ),
         );
-        return 1;
+        return Some(1);
     }
     if failed > 0 {
         ui::done(
@@ -1345,7 +2237,34 @@ pub fn pull_summary(asked: usize, silent: usize, doubtful: usize, failed: usize)
                 machines(asked)
             ),
         );
-        return 1;
+        return Some(1);
+    }
+    if stale > 0 {
+        ui::done(
+            Mark::Warn,
+            &format!(
+                "{} not updated for too long; it may be offline, or a client is holding an old report back. A Mac that was replaced or got a new logic board needs `heimr agent install` there once.",
+                if stale == 1 {
+                    "1 report was".to_string()
+                } else {
+                    format!("{stale} reports were")
+                }
+            ),
+        );
+        return Some(1);
+    }
+    None
+}
+
+pub fn pull_summary(
+    asked: usize,
+    silent: usize,
+    doubtful: usize,
+    failed: usize,
+    stale: usize,
+) -> i32 {
+    if let Some(code) = pull_problem(asked, doubtful, failed, stale) {
+        return code;
     }
     if asked == 0 {
         ui::done(
@@ -1366,9 +2285,10 @@ pub fn pull_summary(asked: usize, silent: usize, doubtful: usize, failed: usize)
         ui::done(
             Mark::Step,
             &format!(
-                "{} of {} report; the others have remote control off or no agent, and heimr fleet add sets them up.",
+                "{} of {} report; the others have remote control off or no agent, and {} sets them up.",
                 asked - silent,
-                machines(asked)
+                machines(asked),
+                ui::with_prefix("heimr fleet add")
             ),
         );
     } else {
@@ -1396,15 +2316,25 @@ pub fn ask_pull(
         );
         return Ok(0);
     }
-    let sent = remote::send(ctx, &machines, &ask)?;
+    let wanted = machines.len();
+    let mut checked = Checked::default();
+    let machines = without_stopped(ctx, machines, command, &mut checked);
+    if machines.is_empty() {
+        return Ok(not_sent(command, "no Mac asked can take one now"));
+    }
+    let sent = remote::send_after(ctx, &machines, &ask, &mut checked)?;
     let machines = without_held(machines, &sent, command);
     if machines.is_empty() {
-        ui::done(
-            Mark::Warn,
-            &format!("No {command} request sent; every Mac asked still has a request waiting."),
-        );
-        return Ok(1);
+        return Ok(not_sent(
+            command,
+            "every Mac asked still has a request waiting",
+        ));
     }
+    if let Some(why) = &sent.doubt {
+        return Ok(may_have_arrived(&machines, &sent, why));
+    }
+    machine_readable::asked(&machines);
+    let left_out = only.map_or(0, |_| wanted - machines.len());
     ui::mark(
         Mark::Step,
         &format!(
@@ -1416,26 +2346,18 @@ pub fn ask_pull(
     if wait == 0 {
         ui::blank();
         ui::hint("heimr fleet status", "shows the answers once they arrive");
-        ui::done(Mark::Ok, "Request sent.");
-        return Ok(0);
+        return Ok(concluded((Mark::Ok, "Request sent.".into(), 0), left_out));
     }
-    let look = remote::wait(ctx, &machines, &sent, wait)?;
-    let silent: Vec<String> = machines
-        .iter()
-        .filter(|m| remote::answer_for(look.seen.get(*m), &sent).is_none())
-        .cloned()
-        .collect();
-    let gone = if silent.is_empty() {
-        Vec::new()
-    } else {
-        remote::replaced(ctx, &silent, &sent)
-    };
+    let look = remote::wait_after(ctx, &machines, &sent, wait, &mut checked)?;
+    let gone = replaced_unread(ctx, &machines, &look, &sent);
     let replies = Replies {
         machines: &machines,
         look: &look,
-        sent: &sent,
+        sent: std::slice::from_ref(&sent),
         gone: &gone,
         wait,
+        left_out,
+        direct: false,
     };
     if command == "plan" {
         return show_plan(ctx, state, only, &replies);
@@ -1443,11 +2365,126 @@ pub fn ask_pull(
     Ok(show_answers(&replies))
 }
 
+fn may_have_arrived(machines: &[String], sent: &Sent, why: &remote::Doubt) -> i32 {
+    let command = &sent.req.command;
+    let until = agent::local_time(sent.req.expires);
+    for m in machines {
+        machine_readable::no_answer(m, &why.broke);
+    }
+    ui::failure(&ui::Failure {
+        what: format!("heimr cannot tell whether the {command} request was sent"),
+        why: vec![
+            why.broke.clone(),
+            why.after.clone(),
+            format!(
+                "if it arrived, {} may still take it until {until}; a new {command} request replaces it",
+                machines.join(", ")
+            ),
+        ],
+        commands: vec!["heimr fleet status".into()],
+    });
+    1
+}
+
+fn replaced_unread(
+    ctx: &Ctx,
+    machines: &[String],
+    look: &remote::Look,
+    sent: &Sent,
+) -> remote::Instead {
+    let silent: Vec<(&str, &Sent)> = machines
+        .iter()
+        .filter(|m| look.open.contains(*m))
+        .map(|m| (m.as_str(), sent))
+        .collect();
+    remote::replaced(ctx, &silent)
+}
+
+fn not_sent(command: &str, why: &str) -> i32 {
+    ui::done(Mark::Warn, &format!("No {command} request sent; {why}."));
+    1
+}
+
+fn no_request_note(ctx: &Ctx, m: &str, why: &str) {
+    machine_readable::not_asked(m, why);
+    if switched_off_for_all(ctx) {
+        ui::mark(
+            Mark::Warn,
+            &format!("{OFF_FOR_ALL} keeps remote control off on every Mac, so {m} gets no request"),
+        );
+    } else {
+        ui::mark(Mark::Warn, why);
+    }
+}
+
+fn without_stopped(
+    ctx: &Ctx,
+    machines: Vec<String>,
+    command: &str,
+    checked: &mut Checked,
+) -> Vec<String> {
+    let Ok(look) = remote::reports_since(ctx, &machines, checked) else {
+        return machines;
+    };
+    let off = |m: &String| matches!(look.seen.get(m), Some(Seen::Trusted(r)) if remote::stopped(r));
+    let (stopped, rest): (Vec<String>, Vec<String>) = machines.into_iter().partition(off);
+    for m in &stopped {
+        let why = format!(
+            "remote control is off on {m}, so it gets no request; heimr remote setup on that Mac switches it on"
+        );
+        no_request_note(ctx, m, &why);
+    }
+    let rest = without_renamed(rest, &look);
+    let trusted = remote::load_fleet(ctx).trusted;
+    let unknown = |m: &String| {
+        matches!(look.seen.get(m), Some(Seen::Missing))
+            && !look.unfetched.contains(m)
+            && !trusted.contains_key(m)
+    };
+    let (never, rest): (Vec<String>, Vec<String>) = rest.into_iter().partition(unknown);
+    for m in &never {
+        let why = format!(
+            "{m} has never reported through the repository, so it gets no request; `{} {}` sets it up",
+            ui::with_prefix("heimr fleet add"),
+            quoted_names(&[m])
+        );
+        no_request_note(ctx, m, &why);
+    }
+    if remote::lasting(command) {
+        note_apart(&rest, &look);
+    }
+    rest
+}
+
+fn without_renamed(machines: Vec<String>, look: &remote::Look) -> Vec<String> {
+    let old = |m: &String| match look.seen.get(m) {
+        Some(Seen::Renamed(why)) => Some(why),
+        _ => None,
+    };
+    for (m, why) in machines.iter().filter_map(|m| Some((m, old(m)?))) {
+        let why = format!("{m} gets no request: {why}");
+        machine_readable::not_asked(m, &why);
+        ui::mark(Mark::Warn, &why);
+    }
+    machines.into_iter().filter(|m| old(m).is_none()).collect()
+}
+
+fn note_apart(machines: &[String], look: &remote::Look) {
+    for m in machines {
+        match look.seen.get(m) {
+            Some(Seen::Trusted(r)) if r.apart.is_some() => {
+                apart_note(m, r).iter().for_each(|note| ui::note(note));
+            }
+            _ => {}
+        }
+    }
+}
+
 fn without_held(machines: Vec<String>, sent: &Sent, command: &str) -> Vec<String> {
     for (m, waiting) in &sent.held {
-        ui::note(&format!(
-            "{m} may not have taken its {waiting} request yet, so it gets no {command} request; try again after it has answered the {waiting}"
-        ));
+        let why = format!("{m} may not have taken its {waiting} request yet, so it gets no {command} request; try again after it has answered the {waiting}");
+        machine_readable::not_asked(m, &why);
+        ui::mark(Mark::Warn, &why);
     }
     machines
         .into_iter()
@@ -1455,36 +2492,80 @@ fn without_held(machines: Vec<String>, sent: &Sent, command: &str) -> Vec<String
         .collect()
 }
 
+const TOOK_ITS_PLACE: &str =
+    "another request took its place in the repository, and no answer has arrived; that Mac may still be working on it";
+
 fn outcome<'a>(
     look: &'a remote::Look,
     machine: &str,
     sent: &Sent,
-    gone: &[String],
+    gone: &remote::Instead,
 ) -> Option<Result<&'a Answer, String>> {
-    match remote::answer_for(look.seen.get(machine), sent) {
-        None if gone.iter().any(|g| g == machine) => Some(Err(
-            "the request was replaced in the repository before that Mac read it; send it again"
-                .into(),
-        )),
-        other => other,
+    let answered = if look.open.contains(machine) {
+        None
+    } else {
+        remote::answer_for(look.seen.get(machine), sent)
+    };
+    answered.or_else(|| {
+        let there = gone.get(machine)?.as_deref();
+        let why = remote::read_instead(look.seen.get(machine), sent, there);
+        Some(Err(why.unwrap_or(TOOK_ITS_PLACE).into()))
+    })
+}
+
+fn silence(look: &remote::Look, machine: &str, wait: u64) -> String {
+    match look.seen.get(machine) {
+        Some(Seen::Untrusted(why)) => format!(
+            "no answer within {wait} s, and {}",
+            ui::as_typed(why, "heimr fleet")
+        ),
+        _ => format!("no answer within {wait} s"),
     }
 }
 
 fn asleep_note(req: &Request) {
     ui::blank();
     ui::note(&format!(
-        "a Mac that is asleep picks the request up when it wakes, until {}; heimr fleet status shows its answer",
-        agent::local_time(req.expires)
+        "a Mac that is asleep picks the request up when it wakes, until {}; {} shows its answer",
+        agent::local_time(req.expires),
+        ui::with_prefix("heimr fleet status")
     ));
-    ui::note("a Mac that does not allow the key this Mac signs with answers with a refusal only at its next regular agent run, and one whose permission ran out stays silent; heimr remote status on that Mac shows both");
+    ui::note("a Mac that does not allow the key this Mac signs with, or whose permission ran out, says so only at its next regular agent run; heimr remote status on that Mac shows both");
 }
 
 struct Replies<'a> {
     machines: &'a [String],
     look: &'a remote::Look,
-    sent: &'a Sent,
-    gone: &'a [String],
+    sent: &'a [Sent],
+    gone: &'a remote::Instead,
     wait: u64,
+    left_out: usize,
+    direct: bool,
+}
+
+impl<'a> Replies<'a> {
+    fn request(&self) -> &'a Request {
+        &self.sent[0].req
+    }
+
+    fn sent_to(&self, machine: &str) -> &'a Sent {
+        let names_it = |s: &&Sent| s.req.machines.iter().any(|m| m == machine);
+        self.sent.iter().find(names_it).unwrap_or(&self.sent[0])
+    }
+
+    fn outcome(&self, machine: &str) -> Option<Result<&'a Answer, String>> {
+        outcome(self.look, machine, self.sent_to(machine), self.gone)
+    }
+}
+
+fn concluded((mark, mut text, code): (Mark, String, i32), left_out: usize) -> i32 {
+    if left_out == 0 {
+        ui::done(mark, &text);
+        return code;
+    }
+    text.push_str(&format!(" {} got no request.", machines(left_out)));
+    ui::done(Mark::Warn, &text);
+    1
 }
 
 fn show_plan(ctx: &Ctx, state: &mut State, only: Option<&str>, replies: &Replies) -> Result<i32> {
@@ -1500,8 +2581,12 @@ fn show_plan(ctx: &Ctx, state: &mut State, only: Option<&str>, replies: &Replies
     results.extend(rows);
     counts_table(&results);
     let elsewhere = elsewhere_notes(replies);
+    let logins = login_notes(replies);
     if silent > 0 {
-        asleep_note(&replies.sent.req);
+        asleep_note(replies.request());
+    }
+    if refused > 0 && replies.direct {
+        return Ok(direct::without_answer(refused, replies.machines.len()));
     }
     if refused + silent > 0 {
         ui::done(
@@ -1525,14 +2610,36 @@ fn show_plan(ctx: &Ctx, state: &mut State, only: Option<&str>, replies: &Replies
         );
         return Ok(1);
     }
-    Ok(plan_done(&results))
+    Ok(concluded(plan_end(&results, logins), replies.left_out))
 }
 
-fn plan_done(results: &BTreeMap<String, Result<Counts, String>>) -> i32 {
+fn login_notes(replies: &Replies) -> usize {
+    let mut count = 0;
+    for m in replies.machines {
+        let Some(Seen::Trusted(r)) = replies.look.seen.get(m) else {
+            continue;
+        };
+        if let Some(note) = login_note(m, r) {
+            ui::note(&note);
+            count += 1;
+        }
+    }
+    count
+}
+
+fn login_wait(count: usize) -> String {
+    let wait = if count == 1 { "waits" } else { "wait" };
+    format!("{} {wait} for a login at the screen", machines(count))
+}
+
+fn plan_end(
+    results: &BTreeMap<String, Result<Counts, String>>,
+    logins: usize,
+) -> (Mark, String, i32) {
     let answered: Vec<&Counts> = results.values().filter_map(|r| r.as_ref().ok()).collect();
     let unread = answered.iter().filter(|c| c.unread).count();
     if unread > 0 {
-        return unread_done(unread);
+        return (Mark::Warn, unread_text(unread), 1);
     }
     let pending: usize = answered.iter().map(|c| c.apply + c.conflict + c.new).sum();
     if pending > 0 {
@@ -1540,21 +2647,19 @@ fn plan_done(results: &BTreeMap<String, Result<Counts, String>>) -> i32 {
             .iter()
             .filter(|c| c.apply + c.conflict + c.new > 0)
             .count();
-        ui::done(
-            Mark::Step,
-            &format!(
-                "{} pending on {}.",
-                n(pending, "change", "changes"),
-                machines(waiting)
-            ),
+        let text = format!(
+            "{} pending on {}.",
+            n(pending, "change", "changes"),
+            machines(waiting)
         );
-        return 2;
+        return (Mark::Step, text, 2);
     }
-    ui::done(
-        Mark::Ok,
-        &format!("Nothing to apply on {}.", machines(results.len())),
-    );
-    0
+    let nothing = format!("Nothing to apply on {}", machines(results.len()));
+    if logins > 0 {
+        let text = format!("{nothing}; {}.", login_wait(logins));
+        return (Mark::Step, text, 0);
+    }
+    (Mark::Ok, format!("{nothing}."), 0)
 }
 
 pub fn other_commit(sent: &Sent, a: &Answer) -> Option<(String, String)> {
@@ -1567,16 +2672,26 @@ pub fn other_commit(sent: &Sent, a: &Answer) -> Option<(String, String)> {
 fn elsewhere_notes(replies: &Replies) -> usize {
     let mut count = 0;
     for m in replies.machines {
-        let Some(Ok(a)) = outcome(replies.look, m, replies.sent, replies.gone) else {
+        let Some(Ok(a)) = replies.outcome(m) else {
             continue;
         };
-        let Some((there, here)) = other_commit(replies.sent, a) else {
+        let Some((there, here)) = other_commit(replies.sent_to(m), a) else {
             continue;
         };
         count += 1;
-        ui::note(&format!(
-            "{m} answered for commit {there} while this Mac is at {here}; either this Mac's repo differs from the remote, which heimr commit --push or heimr sync here resolves, or the fetch there failed"
-        ));
+        let reason = match replies.look.seen.get(m) {
+            Some(Seen::Trusted(r)) if !r.ok => Some(format!("its last run failed: {}", failure(r))),
+            Some(Seen::Trusted(r)) => apart_note(m, r),
+            _ => None,
+        };
+        ui::note(&match reason {
+            Some(why) => format!("{m} answered for commit {there} while this Mac is at {here}; {why}"),
+            None => format!(
+                "{m} answered for commit {there} while this Mac is at {here}; either this Mac's repo differs from the remote, which {} or {} here resolves, or the fetch there failed",
+                ui::with_prefix("heimr commit --push"),
+                ui::with_prefix("heimr sync")
+            ),
+        });
     }
     count
 }
@@ -1587,15 +2702,15 @@ fn plan_answers(replies: &Replies) -> (Vec<PlanRow>, usize, usize) {
     let Replies {
         machines,
         look,
-        sent,
-        gone,
         wait,
+        ..
     } = *replies;
     let (mut refused, mut silent) = (0, 0);
     let mut rows = Vec::new();
     for m in machines {
+        machine_readable::answered(m, replies);
         let seen = look.seen.get(m);
-        let row = match outcome(look, m, sent, gone) {
+        let row = match replies.outcome(m) {
             Some(Ok(a)) if a.outcome == "done" => match seen {
                 Some(Seen::Trusted(r)) => Ok(counts_of(r)),
                 _ => Err("no report".into()),
@@ -1610,11 +2725,11 @@ fn plan_answers(replies: &Replies) -> (Vec<PlanRow>, usize, usize) {
             }
             Some(Err(why)) => {
                 refused += 1;
-                Err(why)
+                Err(ui::as_typed(&why, "heimr fleet"))
             }
             None => {
                 silent += 1;
-                Err(format!("no answer within {wait} s"))
+                Err(silence(look, m, wait))
             }
         };
         rows.push((m.clone(), row));
@@ -1622,7 +2737,19 @@ fn plan_answers(replies: &Replies) -> (Vec<PlanRow>, usize, usize) {
     (rows, refused, silent)
 }
 
+fn too_old_for(a: &Answer) -> Option<String> {
+    let why = a.reason.as_deref()?;
+    let unknown = why.contains("is not a request heimr knows") || why.contains("unknown field");
+    (a.outcome == "refused" && unknown).then(|| {
+        "refused: the heimr there is older and does not know this request; update it there first"
+            .into()
+    })
+}
+
 fn answer_line(a: &Answer) -> String {
+    if let Some(why) = too_old_for(a) {
+        return why;
+    }
     if a.outcome != "done" {
         return format!(
             "{}: {}",
@@ -1631,8 +2758,10 @@ fn answer_line(a: &Answer) -> String {
         );
     }
     match a.command.as_str() {
-        "apply" if a.applied.is_empty() => "nothing to apply".into(),
+        "apply" if a.applied.is_empty() => NOTHING_TO_APPLY.into(),
         "apply" => format!("applied {}", a.applied.len()),
+        "undo" if a.applied.is_empty() => remote::NOTHING_TO_UNDO.into(),
+        "undo" => format!("took back {}", a.applied.len()),
         "upgrade" if a.applied.is_empty() => "nothing upgraded".into(),
         "upgrade" => format!("upgraded {}", a.applied.len()),
         _ => a.lines.first().cloned().unwrap_or_default(),
@@ -1641,10 +2770,17 @@ fn answer_line(a: &Answer) -> String {
 
 fn answer_detail(a: &Answer) {
     let o = ui::out();
-    let mut shown: Vec<String> = a.applied.iter().map(|x| format!("+ {x}")).collect();
+    let _forced = (a.outcome != "done" || left_waiting(a)).then(ui::force);
+    let mut shown: Vec<String> = Vec::new();
+    if a.outcome == "failed" || a.command != "doctor" {
+        let said = [NOTHING_TO_APPLY, remote::NOTHING_TO_UNDO];
+        let reasons = a.lines.iter().filter(|l| !said.contains(&l.as_str()));
+        shown.extend(reasons.cloned());
+    }
     shown.extend(a.left.iter().cloned());
-    if a.outcome == "failed" {
-        shown.extend(a.lines.iter().cloned());
+    if !ui::ui().quiet {
+        let mark = if a.command == "undo" { "back:" } else { "+" };
+        shown.extend(a.applied.iter().map(|x| format!("{mark} {x}")));
     }
     let more = shown.len().saturating_sub(8);
     for l in shown.iter().take(8) {
@@ -1661,6 +2797,7 @@ struct Answered {
     bad: usize,
     silent: usize,
     changed: usize,
+    logins: usize,
 }
 
 fn show_answers(replies: &Replies) -> i32 {
@@ -1670,10 +2807,11 @@ fn show_answers(replies: &Replies) -> i32 {
         bad,
         silent,
         changed,
+        logins,
     } = tally;
-    let sent = replies.sent;
+    let request = replies.request();
     if silent > 0 {
-        asleep_note(&sent.req);
+        asleep_note(request);
     }
     let later = if silent > 0 {
         format!(", {silent} not answered yet")
@@ -1682,7 +2820,7 @@ fn show_answers(replies: &Replies) -> i32 {
     };
     let asked = replies.machines.len();
     if bad > 0 {
-        let text = if sent.req.command == "doctor" {
+        let text = if request.command == "doctor" {
             format!("Problems on {bad} of {}{later}.", machines(asked))
         } else {
             format!("{bad} of {} did not go through{later}.", machines(asked))
@@ -1694,36 +2832,92 @@ fn show_answers(replies: &Replies) -> i32 {
         ui::done(Mark::Warn, &format!("{good} answered, {silent} not yet."));
         return 1;
     }
-    let text = match sent.req.command.as_str() {
-        "apply" => format!("Done on {}: {changed} applied.", machines(good)),
-        "upgrade" => format!("Done on {}: {changed} upgraded.", machines(good)),
-        _ => format!("No problem on {}.", machines(good)),
+    let text = match request.command.as_str() {
+        "apply" => format!("Done on {}: {changed} applied", machines(good)),
+        "undo" => format!("Done on {}: {changed} taken back", machines(good)),
+        "upgrade" => format!("Done on {}: {changed} upgraded", machines(good)),
+        _ => format!("No problem on {}", machines(good)),
     };
-    ui::done(Mark::Ok, &text);
-    0
+    let end = if logins > 0 {
+        (Mark::Step, format!("{text}; {}.", login_wait(logins)), 0)
+    } else {
+        (Mark::Ok, format!("{text}."), 0)
+    };
+    concluded(end, replies.left_out)
+}
+
+fn settings_wait(replies: &Replies, machine: &str) -> bool {
+    let req = replies.request();
+    req.command == "apply" && waits_there(&req.areas, replies.look.seen.get(machine))
+}
+
+fn waits_there(areas: &[String], seen: Option<&Seen>) -> bool {
+    let asked = areas.is_empty()
+        || areas
+            .iter()
+            .any(|a| AreaKind::parse(a).is_some_and(AreaKind::needs_session));
+    asked && matches!(seen, Some(Seen::Trusted(r)) if waits_for_login(r))
+}
+
+fn left_waiting(a: &Answer) -> bool {
+    !a.left.is_empty() || (a.command == "upgrade" && !a.lines.is_empty())
+}
+
+fn good_mark(m: &str, a: &Answer, waits: bool) {
+    let o = ui::out();
+    let mut line = answer_line(a);
+    if waits && a.applied.is_empty() {
+        line.push_str(" without a login");
+    }
+    let mark = if waits || left_waiting(a) {
+        Mark::Warn
+    } else {
+        Mark::Ok
+    };
+    ui::mark(mark, &format!("{m}  {}", o.dim(&line)));
+    if waits {
+        ui::line(&format!("    {}", o.dim(agent::NO_SESSION)));
+    }
+}
+
+fn again_after_the_login(m: &str, replies: &Replies) {
+    let req = replies.request();
+    let mut again = format!("heimr fleet apply --machines {}", shell_quote(m));
+    if !req.areas.is_empty() {
+        again.push_str(&format!(" --areas {}", req.areas.join(",")));
+    }
+    if req.new {
+        again.push_str(" --new");
+    }
+    if replies.direct {
+        again.push_str(" --direct");
+    }
+    let text = format!("this request does not wait for it; run `{again}` after the login");
+    ui::line(&format!("    {}", ui::out().dim(&text)));
 }
 
 fn answer_marks(replies: &Replies) -> Answered {
     let Replies {
         machines,
         look,
-        sent,
-        gone,
         wait,
+        ..
     } = *replies;
     let o = ui::out();
     let mut tally = Answered::default();
     for m in machines {
-        match outcome(look, m, sent, gone) {
+        machine_readable::answered(m, replies);
+        match replies.outcome(m) {
             None => {
                 tally.silent += 1;
                 ui::mark(
                     Mark::Warn,
-                    &format!("{m}  {}", o.dim(&format!("no answer within {wait} s"))),
+                    &format!("{m}  {}", o.dim(&silence(look, m, wait))),
                 );
             }
             Some(Err(why)) => {
                 tally.bad += 1;
+                let why = ui::as_typed(&why, "heimr fleet");
                 ui::mark(Mark::Fail, &format!("{m}  {why}"));
             }
             Some(Ok(a)) => {
@@ -1731,7 +2925,12 @@ fn answer_marks(replies: &Replies) -> Answered {
                 if fine {
                     tally.good += 1;
                     tally.changed += a.applied.len();
-                    ui::mark(Mark::Ok, &format!("{m}  {}", o.dim(&answer_line(a))));
+                    let waits = settings_wait(replies, m);
+                    tally.logins += usize::from(waits);
+                    good_mark(m, a, waits);
+                    if waits {
+                        again_after_the_login(m, replies);
+                    }
                 } else {
                     tally.bad += 1;
                     ui::mark(Mark::Fail, &format!("{m}  {}", answer_line(a)));
@@ -1750,10 +2949,10 @@ pub fn confirm_needed(only: Option<&str>, command: &str, extra: &str, why: &str)
     };
     again.push_str(extra);
     ui::failure(&ui::Failure {
-        what: if command == "upgrade" {
-            "Nothing upgraded".into()
-        } else {
-            "Nothing applied".into()
+        what: match command {
+            "upgrade" => "Nothing upgraded".into(),
+            "undo" => "Nothing taken back".into(),
+            _ => "Nothing applied".into(),
         },
         why: vec![why.to_string()],
         commands: vec![again],

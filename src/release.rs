@@ -22,22 +22,7 @@ pub fn signers(ctx: &Ctx) -> Vec<Key> {
     let Ok(Some(bytes)) = ctx.sys.read(&signers_path(ctx)) else {
         return Vec::new();
     };
-    let mut comment = String::new();
-    let mut keys = Vec::new();
-    for line in String::from_utf8_lossy(&bytes).lines() {
-        if let Some(c) = line.strip_prefix("# ") {
-            comment = c.to_string();
-            continue;
-        }
-        let words: Vec<&str> = line.split_whitespace().collect();
-        if let [_, _, kind, blob] = words[..] {
-            if let Ok(mut key) = remote::parse_key(&format!("{kind} {blob}")) {
-                key.comment = std::mem::take(&mut comment);
-                keys.push(key);
-            }
-        }
-    }
-    keys
+    crate::trusted_keys::release_keys(&String::from_utf8_lossy(&bytes))
 }
 
 fn signers_text(keys: &[Key]) -> String {
@@ -68,11 +53,17 @@ pub fn trust(ctx: &Ctx, given: &[String]) -> Result<i32> {
     if keys.is_empty() {
         bail!("name the public key that signs heimr's releases, a .pub file or the key line");
     }
+    let mut gone = signers(ctx);
+    gone.retain(|had| !keys.iter().any(|k| k.blob == had.blob));
     let path = signers_path(ctx);
     let tmp = path.with_extension("tmp");
     ctx.sys
         .write(&tmp, signers_text(&keys).as_bytes(), Some(0o600))?;
     ctx.sys.rename(&tmp, &path)?;
+    if !gone.is_empty() {
+        let gone: Vec<String> = gone.iter().map(remote::describe).collect();
+        ui::note(&format!("no longer trusted: {}", gone.join(", ")));
+    }
     let shown: Vec<String> = keys.iter().map(remote::describe).collect();
     ui::done(
         Mark::Ok,

@@ -1,22 +1,29 @@
-use crate::areas::defaults::{read_domain, try_read_domain};
-use crate::areas::{self, Area, AreaKind, Done, FollowUp};
+use crate::areas::defaults::{delete_keys, import_values, read_domain, try_read_domain};
+use crate::areas::{self, Area, AreaKind, Done, FollowUp, PutBack};
 use crate::ctx::Ctx;
 use crate::model::{Entry, EntryId, Val};
 use crate::plistutil;
+use crate::system::System;
 use crate::tomlutil::Layer;
+use crate::ui;
 use anyhow::{anyhow, bail, Result};
 use plist::{Dictionary, Value};
+use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, TableLike};
 
 pub struct Terminal;
 
 pub const DOMAIN: &str = "com.apple.Terminal";
+pub const PROFILES: &str = "Window Settings";
 pub const KEYS: [&str; 4] = [
     "Default Window Settings",
     "Startup Window Settings",
     "Man Page Window Settings",
     "SecureKeyboardEntry",
 ];
+
+const SHIPPED: &str =
+    "/System/Applications/Utilities/Terminal.app/Contents/Resources/Initial Settings";
 
 const DEFAULT_PLIST: &str = "files/defaults/com.apple.Terminal.plist";
 
@@ -66,15 +73,20 @@ fn repo_plist(ctx: &Ctx) -> Result<Option<(std::path::PathBuf, Dictionary)>> {
         );
     }
     let path = ctx.repo.join(rel);
-    let dict = match ctx.sys.read(&path)? {
-        Some(bytes) => plistutil::parse_dict(&bytes),
-        None => Dictionary::new(),
-    };
+    let dict = read_profiles(ctx, rel)?;
     Ok(Some((path, dict)))
 }
 
+fn read_profiles(ctx: &Ctx, rel: &str) -> Result<Dictionary> {
+    match ctx.sys.read(&ctx.repo.join(rel))? {
+        Some(bytes) => plistutil::try_parse_dict(&bytes)
+            .ok_or_else(|| anyhow!("terminal plist {rel} {}", plistutil::why_not(&bytes))),
+        None => Ok(Dictionary::new()),
+    }
+}
+
 fn profiles(d: &Dictionary) -> Dictionary {
-    d.get("Window Settings")
+    d.get(PROFILES)
         .and_then(Value::as_dictionary)
         .cloned()
         .unwrap_or_default()
@@ -82,6 +94,159 @@ fn profiles(d: &Dictionary) -> Dictionary {
 
 fn has_pointer(t: &dyn TableLike) -> bool {
     areas::pointer_of(t, &["terminal"], "plist").is_some()
+}
+
+pub fn keys_in(sys: &dyn System, repo: &Path, rel: &str) -> Vec<String> {
+    let usable = crate::ctx::safe_rel(rel) && crate::copies::link_in(sys, repo, rel).is_none();
+    let file = usable
+        .then(|| sys.read(&repo.join(rel)).ok().flatten())
+        .flatten()
+        .and_then(|bytes| plistutil::try_parse_dict(&bytes))
+        .unwrap_or_default();
+    KEYS.iter()
+        .filter(|key| file.contains_key(key))
+        .map(|key| key.to_string())
+        .collect()
+}
+
+fn import(ctx: &Ctx, dict: Dictionary) -> Result<()> {
+    let out = import_values(ctx, false, DOMAIN, dict)?;
+    if !out.ok() {
+        bail!("defaults import {DOMAIN} failed: {}", out.stderr.trim());
+    }
+    Ok(())
+}
+
+fn read_at_start() -> FollowUp {
+    FollowUp::Note("Terminal reads its profiles at start: quit it with ⌘Q and reopen it.".into())
+}
+
+fn with_earlier_keys(mac: &mut Dictionary, sel: &[&PutBack]) {
+    for p in sel {
+        match (&p.entry.id, &p.old) {
+            (EntryId::TerminalKey(key), Some(v)) => {
+                mac.insert(key.clone(), v.clone());
+            }
+            (EntryId::TerminalKey(key), None) => {
+                mac.remove(key);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn still_named(mac: &Dictionary, p: &PutBack) -> Option<String> {
+    let (EntryId::TerminalProfile(name), None) = (&p.entry.id, &p.old) else {
+        return None;
+    };
+    let key = PROFILE_CHOICES
+        .iter()
+        .find(|key| mac.get(key).and_then(Value::as_string) == Some(name))?;
+    Some(format!("Terminal uses this profile by now, as {key}"))
+}
+
+fn lost_profile(ctx: &Ctx, there: &Dictionary, sel: &[&PutBack], p: &PutBack) -> Option<String> {
+    let EntryId::TerminalKey(key) = &p.entry.id else {
+        return None;
+    };
+    let (_, name) = named_profile(key, p.old.as_ref()?)?;
+    let returns = |other: &&PutBack| {
+        other.old.is_some() && other.entry.id == EntryId::TerminalProfile(name.clone())
+    };
+    let ships = safe_name(&name) && ctx.sys.exists(&shipped(&name));
+    let known = there.contains_key(&name) || ships || sel.iter().any(returns);
+    (!known).then(|| {
+        format!(
+            "Terminal no longer has the profile {}",
+            ui::foreign(&name, 64)
+        )
+    })
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.contains('/') && !name.contains('\0')
+}
+
+fn shipped(name: &str) -> PathBuf {
+    Path::new(SHIPPED).join(format!("{name}.terminal"))
+}
+
+fn stay(ctx: &Ctx, mac: &Dictionary, sel: &[&PutBack]) -> Vec<Option<String>> {
+    let there = profiles(mac);
+    let mut why: Vec<Option<String>> = sel
+        .iter()
+        .map(|p| lost_profile(ctx, &there, sel, p))
+        .collect();
+    let going: Vec<&PutBack> = without(sel, &why);
+    let mut then = mac.clone();
+    with_earlier_keys(&mut then, &going);
+    for (why, p) in why.iter_mut().zip(sel) {
+        if why.is_none() {
+            *why = still_named(&then, p);
+        }
+    }
+    why
+}
+
+fn without<'a>(sel: &[&'a PutBack], why: &[Option<String>]) -> Vec<&'a PutBack> {
+    let pairs = sel.iter().zip(why);
+    pairs
+        .filter(|(_, why)| why.is_none())
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+pub fn staying(ctx: &Ctx, sel: &[&PutBack]) -> Vec<Option<String>> {
+    let mac = try_read_domain(ctx.sys, DOMAIN, false).unwrap_or_default();
+    stay(ctx, &mac, sel)
+}
+
+pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
+    let mut done = Done::default();
+    let Some(mut mac) = try_read_domain(ctx.sys, DOMAIN, false) else {
+        bail!("cannot read {DOMAIN}; Terminal was left alone");
+    };
+    let why = stay(ctx, &mac, sel);
+    for (p, why) in sel.iter().zip(&why) {
+        if let Some(why) = why {
+            done.notes.push(format!("{}: {why}", p.entry.label));
+        }
+    }
+    let going = without(sel, &why);
+    if going.is_empty() {
+        return Ok(done);
+    }
+    let mut prof = profiles(&mac);
+    with_earlier_keys(&mut mac, &going);
+    let mut gone = Vec::new();
+    for p in &going {
+        match (&p.entry.id, &p.old) {
+            (EntryId::TerminalProfile(name), Some(v)) => {
+                prof.insert(name.clone(), v.clone());
+            }
+            (EntryId::TerminalProfile(name), None) => {
+                prof.remove(name);
+            }
+            (EntryId::TerminalKey(key), None) => gone.push(key.as_str()),
+            _ => {}
+        }
+    }
+    mac.insert(PROFILES.into(), Value::Dictionary(prof));
+    import(ctx, mac)?;
+    let failed = delete_keys(ctx, DOMAIN, &gone);
+    for p in going {
+        match (&p.entry.id, &p.old) {
+            (EntryId::TerminalKey(key), None) if failed.iter().any(|(k, _)| k == key) => {}
+            _ => done.keys.push(p.entry.key()),
+        }
+    }
+    done.notes.extend(
+        failed
+            .iter()
+            .map(|(key, why)| format!("Terminal {key} could not be deleted: {why}")),
+    );
+    done.followups.push(read_at_start());
+    Ok(done)
 }
 
 impl Area for Terminal {
@@ -133,7 +298,7 @@ impl Area for Terminal {
                     mac,
                     None,
                 ));
-            } else if let (false, Some(v)) = (declared, mac.get(k)) {
+            } else if let Some(v) = mac.get(k) {
                 out.push(terminal_entry(
                     id,
                     label,
@@ -194,22 +359,10 @@ impl Area for Terminal {
                 bring_along(&mut prof, &named, &profiles(&repo), &mut done.notes);
             }
         }
-        mac.insert("Window Settings".into(), Value::Dictionary(prof));
-        let xml = plistutil::to_xml(&Value::Dictionary(mac))?;
-        let file = ctx.sys.temp_file("terminal.plist", &xml, 0o600)?;
-        let path = file
-            .to_str()
-            .ok_or_else(|| anyhow!("temp path is not UTF-8"))?;
-        let out = ctx.sys.run("defaults", &["import", DOMAIN, path]);
-        let _ = ctx.sys.remove(&file);
-        let out = out?;
-        if !out.ok() {
-            bail!("defaults import {DOMAIN} failed: {}", out.stderr.trim());
-        }
+        mac.insert(PROFILES.into(), Value::Dictionary(prof));
+        import(ctx, mac)?;
         done.keys.extend(sel.iter().map(|e| e.key()));
-        done.followups.push(FollowUp::Note(
-            "Terminal reads its profiles at start: quit it with ⌘Q and reopen it.".into(),
-        ));
+        done.followups.push(read_at_start());
         Ok(done)
     }
 
@@ -280,7 +433,7 @@ impl Area for Terminal {
             let mac = profiles(&read_domain(ctx.sys, DOMAIN, false));
             bring_along(&mut prof, &named, &mac, &mut done.notes);
         }
-        repo.insert("Window Settings".into(), Value::Dictionary(prof));
+        repo.insert(PROFILES.into(), Value::Dictionary(prof));
         done.writes
             .push((p.rel.clone(), plistutil::to_xml(&Value::Dictionary(repo))?));
         pointer_notes(ctx, doc, &p, &effective, &mut done);
@@ -379,7 +532,7 @@ fn refuse_switch(
     let others = ctx.other_machines();
     let after = sel
         .first()
-        .and_then(|e| areas::resolved_values(doc, &others, &e.id))
+        .and_then(|e| areas::resolved_values(&ctx.config, doc, &others, &e.id))
         .unwrap_or_default();
     let base = base_rel.map(areas::norm_rel);
     let moved: Vec<String> = others
@@ -410,15 +563,8 @@ fn refuse_switch(
 }
 
 fn base_plist(ctx: &Ctx, base_rel: Option<String>, kept: bool) -> Result<Dictionary> {
-    let read = |rel: &str| -> Result<Dictionary> {
-        Ok(ctx
-            .sys
-            .read(&ctx.repo.join(rel))?
-            .map(|b| plistutil::parse_dict(&b))
-            .unwrap_or_default())
-    };
     Ok(match (base_rel, kept) {
-        (Some(rel), _) => read(&rel)?,
+        (Some(rel), _) => read_profiles(ctx, &rel)?,
         (None, true) => Dictionary::new(),
         (None, false) => match repo_plist(ctx)? {
             Some((_, d)) => d,

@@ -122,10 +122,12 @@ fn upgrade_updates_a_crate_from_crates_io_and_checks_it_again() {
         0,
         "   Replaced package `trunk v0.21.14` with `trunk v0.21.20` (executable `trunk`)\n",
     );
-    sys.set_output_after_full(
+    sys.set_file_after(
         install,
-        &curl,
-        heimr::system::Output::text(0, "{\"vers\":\"0.21.14\",\"yanked\":false}\n", "200"),
+        Path::new("/Users/test/.cargo/.crates2.json"),
+        &crates_file(&[
+            "trunk 0.21.20 (registry+https://github.com/rust-lang/crates.io-index)".into(),
+        ]),
     );
     let (ctx, mut state) = load(&sys);
     assert_eq!(
@@ -182,6 +184,10 @@ fn a_heimr_from_crates_io_stays_without_a_newer_release_or_an_answer() {
         commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true)).unwrap();
         assert!(sys.called(HEIMR_ON_CRATES_IO), "{:?}", sys.calls());
         assert!(!sys.called("cargo install"), "{status}: {:?}", sys.calls());
+        let named = ["heimr".to_string()];
+        let options = UpgradeOptions::default().yes(true);
+        let code = commands::upgrade_named(&ctx, &mut state, &named, &[], options).unwrap();
+        assert_eq!(code, i32::from(status == "503"), "{status}");
     }
 }
 
@@ -338,6 +344,47 @@ fn heimr_installed_from_git_follows_its_releases() {
         !sys.called("cargo install"),
         "already on the newest release"
     );
+}
+
+#[test]
+fn a_missing_cargo_leaves_heimr_behind_and_the_app_store_still_runs() {
+    let sys = cargo_mac("appstore = [{ name = \"Keynote\", id = 361285480 }]\n");
+    crates(
+        &sys,
+        &[format!(
+            "heimr 0.2.0 (git+ssh://git.example.com/me/heimr.git#{OLD})"
+        )],
+    );
+    sys.set_output(TAGS, 0, format!("{NEW}\trefs/tags/v0.2.1\n"));
+    signed_release(
+        &sys,
+        "refs/tags/v0.2.1",
+        "+refs/tags/v0.2.1:refs/tags/v0.2.1",
+        "verify-tag",
+    );
+    sys.without_tool("cargo");
+    sys.set_output("mas list", 0, "361285480  Keynote  (14.0)\n");
+    sys.set_output(
+        "mas outdated --json",
+        0,
+        "{\"adamID\":361285480,\"name\":\"Keynote\",\"version\":\"14.0\",\"newVersion\":\"14.2\"}\n",
+    );
+    sys.set_output("/usr/bin/sudo -n true", 0, "");
+    let update = "/usr/bin/sudo -n /opt/homebrew/bin/mas update 361285480";
+    sys.set_output(update, 0, "==> Installed Keynote (14.2)\n");
+    sys.set_output_after(update, "mas outdated --json", 0, "");
+    let (ctx, mut state) = load(&sys);
+    let done = commands::upgrade_report(
+        &ctx,
+        &mut state,
+        &[],
+        &[],
+        UpgradeOptions::default().yes(true),
+    )
+    .unwrap();
+    assert_eq!(done.done, ["mas/361285480"], "{done:?}");
+    assert_eq!(done.code, 1, "{done:?}");
+    assert!(sys.called(&format!("/bin/rm -rf {CHECKED}")));
 }
 
 #[test]
@@ -512,10 +559,13 @@ fn a_heimr_left_out_is_not_counted_as_behind_as_well() {
         let install = "cargo install --locked trunk@0.21.20";
         if trunk_works {
             sys.set_output(install, 0, "");
-            sys.set_output_after_full(
+            sys.set_file_after(
                 install,
-                &curl,
-                heimr::system::Output::text(0, "{\"vers\":\"0.21.14\",\"yanked\":false}\n", "200"),
+                Path::new("/Users/test/.cargo/.crates2.json"),
+                &crates_file(&[
+                    "trunk 0.21.20 (registry+https://github.com/rust-lang/crates.io-index)".into(),
+                    format!("heimr 0.2.0 (git+ssh://git.example.com/me/heimr.git#{OLD})"),
+                ]),
             );
         } else {
             sys.set_output(install, 101, "error: failed to compile `trunk v0.21.20`\n");
@@ -803,6 +853,42 @@ fn the_way_out_fits_how_heimr_was_installed() {
 }
 
 #[test]
+fn a_heimr_from_an_unpacked_archive_is_not_told_to_pull() {
+    let sys = cargo_mac("");
+    sys.add_file(
+        Path::new("/repo/heimr.toml"),
+        format!("{ONLY_PACKAGES}[heimr]\nrequires = \"99.0.0\"\n").as_bytes(),
+    );
+    crates(
+        &sys,
+        &["heimr 0.3.0 (path+file:///Users/test/src/heimr)".into()],
+    );
+    sys.add_dir(Path::new("/Users/test/src/heimr"));
+    let (ctx, _) = load(&sys);
+    assert!(
+        commands::self_update_commands(&ctx).is_empty(),
+        "{:?}",
+        commands::self_update_commands(&ctx)
+    );
+    let doctor: Vec<String> = interfaces(&ctx).iter().map(|f| f.full()).collect();
+    assert!(
+        doctor.iter().any(|t| t.contains("needs heimr 99.0.0")
+            && t.contains("unpack a newer release and build it")),
+        "{doctor:?}"
+    );
+    assert!(!doctor.iter().any(|t| t.contains(" pull")), "{doctor:?}");
+    sys.add_dir(Path::new("/Users/test/src/heimr/.git"));
+    let (ctx, _) = load(&sys);
+    assert_eq!(
+        commands::self_update_commands(&ctx),
+        [
+            "git -C /Users/test/src/heimr pull",
+            "cargo install --path /Users/test/src/heimr --locked"
+        ]
+    );
+}
+
+#[test]
 fn doctor_says_a_heimr_from_crates_io_comes_without_a_signature() {
     let sys = cargo_mac("");
     crates(
@@ -845,6 +931,7 @@ fn a_heimr_built_from_a_folder_points_to_its_repository_the_way_forges_read_it()
         &sys,
         &["heimr 0.3.0 (path+file:///Users/test/src/heimr)".into()],
     );
+    sys.add_file(Path::new("/Users/test/src/heimr/.git/HEAD"), b"");
     sys.set_output(
         "git -C /Users/test/src/heimr remote get-url origin",
         0,
@@ -858,4 +945,58 @@ fn a_heimr_built_from_a_folder_points_to_its_repository_the_way_forges_read_it()
             .any(|t| t.contains("--git ssh://git.example.com/me/heimr.git")),
         "{found:?}"
     );
+}
+
+#[test]
+fn the_address_to_install_heimr_from_carries_no_login_and_is_quoted() {
+    for (origin, shown) in [
+        (
+            "https://me:tok@git.example/heimr.git",
+            "--git https://git.example/heimr.git --locked",
+        ),
+        (
+            "http://tok@git.example/my heimr.git",
+            "--git 'http://git.example/my heimr.git' --locked",
+        ),
+        (
+            "ssh://git:tok@git.example/heimr.git",
+            "--git ssh://git@git.example/heimr.git --locked",
+        ),
+        (
+            "ssh://git@git.example/heimr.git",
+            "--git ssh://git@git.example/heimr.git --locked",
+        ),
+    ] {
+        let sys = cargo_mac("");
+        crates(
+            &sys,
+            &["heimr 0.3.0 (path+file:///Users/test/src/heimr)".into()],
+        );
+        sys.add_file(Path::new("/Users/test/src/heimr/.git/HEAD"), b"");
+        sys.set_output(
+            "git -C /Users/test/src/heimr remote get-url origin",
+            0,
+            format!("{origin}\n"),
+        );
+        let (ctx, _) = load(&sys);
+        let found: Vec<String> = interfaces(&ctx).iter().map(|f| f.full()).collect();
+        assert!(found.iter().any(|t| t.contains(shown)), "{found:?}");
+    }
+}
+
+#[test]
+fn a_missing_cargo_does_not_stop_the_other_upgrades() {
+    let sys = cargo_mac("cargo = [\"trunk\"]\n");
+    crates(
+        &sys,
+        &["trunk 0.21.14 (registry+https://github.com/rust-lang/crates.io-index)".into()],
+    );
+    let curl = format!("curl -q -sL --max-time 5 -w %{{stderr}}%{{http_code}} {TRUNK_INDEX}");
+    let listed =
+        "{\"vers\":\"0.21.14\",\"yanked\":false}\n{\"vers\":\"0.21.20\",\"yanked\":false}\n";
+    sys.set_output_full(&curl, 0, listed, "200");
+    sys.without_tool("cargo");
+    let (ctx, mut state) = load(&sys);
+    let code = commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true));
+    assert_eq!(code.unwrap(), 1);
 }

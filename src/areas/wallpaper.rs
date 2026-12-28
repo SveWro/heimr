@@ -1,10 +1,11 @@
 use crate::areas::files::sha256;
-use crate::areas::{self, Area, AreaKind, Done, FollowUp};
+use crate::areas::{self, Area, AreaKind, Done, FollowUp, PutBack};
 use crate::config::Wallpaper;
 use crate::ctx::Ctx;
 use crate::model::{Entry, EntryId, Unreadable, Val};
 use crate::system::System;
 use crate::tomlutil::{self, Layer};
+use crate::unicode::{composed, same};
 use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
 use toml_edit::{DocumentMut, InlineTable, TableLike, Value};
@@ -14,11 +15,16 @@ pub struct WallpaperArea;
 pub const SYSTEM_DIR: &str = "/System/Library/Desktop Pictures";
 const GET_PICTURES: &str = "set out to {}\ntell application \"System Events\"\n\trepeat with d in desktops\n\t\tset shown to picture of d\n\t\tif shown is missing value then\n\t\t\tset end of out to \"a wallpaper of macOS\"\n\t\telse\n\t\t\ttry\n\t\t\t\tset end of out to POSIX path of (picture of d)\n\t\t\ton error\n\t\t\t\tset end of out to shown as text\n\t\t\tend try\n\t\tend if\n\tend repeat\nend tell\nset AppleScript's text item delimiters to linefeed\nreturn out as text";
 
+pub const SOURCES: [&str; 4] = ["file", "url", "system", "path"];
+
 pub const NO_PICTURE: &str = "a wallpaper of macOS";
 
 const IMAGE_EXTENSIONS: [&str; 10] = [
     "heic", "heif", "jpg", "jpeg", "png", "tif", "tiff", "gif", "bmp", "webp",
 ];
+
+const LARGEST_MB: u64 = 500;
+const CURL_TOO_LARGE: i32 = 63;
 
 const DEFAULT_DIR: &str = "Pictures/heimr";
 
@@ -201,7 +207,7 @@ fn wanted_sum(w: &Wallpaper) -> Option<String> {
 }
 
 fn stored_name(text: &str) -> Result<String> {
-    let name = basename(url_name(text));
+    let name = basename(text);
     if !is_image_name(&name) {
         bail!("wallpaper: {name:?} is not an image file (heic, jpg, png, tiff, gif, bmp, webp)");
     }
@@ -234,10 +240,10 @@ fn tagged(name: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn space_stores(ctx: &Ctx) -> Option<Vec<u8>> {
-    let read: Vec<Vec<u8>> = SPACE_STORES
-        .iter()
-        .filter_map(|rel| ctx.sys.read(&ctx.home.join(rel)).ok().flatten())
-        .collect();
+    let mut read = Vec::new();
+    for rel in SPACE_STORES {
+        read.extend(ctx.sys.read(&ctx.home.join(rel)).ok()?);
+    }
     (!read.is_empty()).then(|| read.concat())
 }
 
@@ -272,9 +278,10 @@ fn tidy_old_copies(ctx: &Ctx, w: &Wallpaper, shown: &Path) {
     let Some(spaces) = space_stores(ctx) else {
         return;
     };
-    let Some(in_use) = current(ctx.sys) else {
+    let Some(mut in_use) = current(ctx.sys) else {
         return;
     };
+    in_use.extend(crate::journal::pictures(ctx));
     let Ok(entries) = ctx.sys.list_dir(&dir) else {
         return;
     };
@@ -282,7 +289,7 @@ fn tidy_old_copies(ctx: &Ctx, w: &Wallpaper, shown: &Path) {
         let Some(other) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if path == shown || in_use.iter().any(|p| Path::new(p) == path) {
+        if path == shown || in_use.iter().any(|p| same(p, &path.to_string_lossy())) {
             continue;
         }
         let Some((s, t, e)) = tagged(other) else {
@@ -326,11 +333,11 @@ pub fn target(ctx: &Ctx, w: &Wallpaper) -> Result<PathBuf> {
     Ok(match w.source.as_str() {
         "url" => free_name(
             ctx,
-            &stored_name(
+            &stored_name(url_name(
                 w.url
                     .as_deref()
                     .ok_or_else(|| anyhow!("wallpaper: url missing"))?,
-            )?,
+            ))?,
             wanted_sum(w).as_deref(),
         )?,
         "file" => {
@@ -408,7 +415,7 @@ fn set_picture(sys: &dyn System, path: &Path) -> Result<()> {
 fn wait_until_shown(sys: &dyn System, p: &str) {
     for _ in 0..8 {
         match current(sys) {
-            Some(shown) if shown.iter().all(|s| s == p || s == NO_PICTURE) => return,
+            Some(shown) if shown.iter().all(|s| same(s, p) || s == NO_PICTURE) => return,
             Some(_) => sys.pause(250),
             None => return,
         }
@@ -445,8 +452,12 @@ fn download(ctx: &Ctx, url: &str) -> Result<std::path::PathBuf> {
         "curl",
         &[
             "-fsSL",
+            "--proto",
+            "=https",
             "--max-time",
             "600",
+            "--max-filesize",
+            &(LARGEST_MB * 1_000_000).to_string(),
             "-o",
             &tmp.to_string_lossy(),
             url,
@@ -456,6 +467,9 @@ fn download(ctx: &Ctx, url: &str) -> Result<std::path::PathBuf> {
     let o = o?;
     if !o.ok() {
         let _ = ctx.sys.remove(&tmp);
+        if o.code == CURL_TOO_LARGE {
+            bail!("the picture at {url} is larger than {LARGEST_MB} MB, so heimr does not download it");
+        }
         bail!("download of {url} failed: {}", o.stderr.trim());
     }
     Ok(tmp)
@@ -513,32 +527,98 @@ fn has_wallpaper(t: &dyn TableLike) -> bool {
     t.contains_key("wallpaper")
 }
 
+fn picture_entry(repo: Option<Val>, mac: Option<Val>) -> Entry {
+    Entry {
+        id: EntryId::Wallpaper,
+        label: "desktop picture".into(),
+        display: None,
+        repo,
+        mac,
+        needs_root: false,
+        note: None,
+        unreadable: None,
+        versions: None,
+    }
+}
+
+fn unread(repo: Option<Val>) -> Entry {
+    Entry {
+        note: Some("the desktop picture could not be read".into()),
+        unreadable: Some(Unreadable::Setting),
+        ..picture_entry(repo, None)
+    }
+}
+
+fn only_here(mac: Option<Vec<String>>) -> Vec<Entry> {
+    mac.filter(|m| !m.is_empty())
+        .map(|mac| picture_entry(None, Some(Val::List(mac))))
+        .into_iter()
+        .collect()
+}
+
+fn visible_spaces() -> FollowUp {
+    FollowUp::Note(
+        "The picture is set on the visible Spaces; other Spaces keep theirs unless \"Show on all Spaces\" is on.".into(),
+    )
+}
+
+pub fn earlier_picture(ctx: &Ctx, old: Option<&plist::Value>) -> Result<PathBuf, String> {
+    let shown: Vec<&str> = old
+        .and_then(plist::Value::as_array)
+        .map(|a| a.iter().filter_map(plist::Value::as_string).collect())
+        .unwrap_or_default();
+    let [one] = shown[..] else {
+        return Err("the screens showed different pictures, and heimr sets one for all".into());
+    };
+    let path = PathBuf::from(one);
+    if one == NO_PICTURE || !path.is_absolute() {
+        return Err("macOS showed a wallpaper of its own, which heimr cannot set".into());
+    }
+    if !ctx.sys.exists(&path) {
+        return Err(format!("the earlier picture {one} is no longer there"));
+    }
+    Ok(path)
+}
+
+pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
+    let mut done = Done::default();
+    for p in sel {
+        match earlier_picture(ctx, p.old.as_ref()) {
+            Ok(path) => {
+                set_picture(ctx.sys, &path)?;
+                done.keys.push(p.entry.key());
+                done.followups.push(visible_spaces());
+            }
+            Err(why) => done.notes.push(format!("{}: {why}", p.entry.label)),
+        }
+    }
+    Ok(done)
+}
+
 impl Area for WallpaperArea {
     fn kind(&self) -> AreaKind {
         AreaKind::Wallpaper
     }
 
+    fn undeclared(&self, ctx: &Ctx) -> Vec<Entry> {
+        if ctx.desired.wallpaper.is_some() {
+            return Vec::new();
+        }
+        match current(ctx.sys) {
+            Some(mac) => only_here(Some(mac)),
+            None => vec![unread(None)],
+        }
+    }
+
     fn entries(&self, ctx: &Ctx) -> Result<Vec<Entry>> {
         let Some(w) = &ctx.desired.wallpaper else {
-            let Some(mac) = current_cli(ctx.sys).filter(|m| !m.is_empty()) else {
-                return Ok(vec![]);
-            };
-            return Ok(vec![Entry {
-                id: EntryId::Wallpaper,
-                label: "desktop picture".into(),
-                display: None,
-                repo: None,
-                mac: Some(Val::List(mac)),
-                needs_root: false,
-                note: None,
-                unreadable: None,
-                versions: None,
-            }]);
+            return Ok(only_here(current_cli(ctx.sys)));
         };
         let t = target(ctx, w)?;
-        let read = current(ctx.sys);
-        let unreadable = read.is_none();
-        let mut mac = read.unwrap_or_default();
+        let wanted = Val::List(vec![composed(&t.to_string_lossy())]);
+        let Some(mut mac) = current(ctx.sys) else {
+            return Ok(vec![unread(Some(wanted))]);
+        };
         let reference = match w.source.as_str() {
             "file" => w
                 .path
@@ -556,23 +636,13 @@ impl Area for WallpaperArea {
                     *p = shown.clone();
                 }
             }
-            mac.sort();
-            mac.dedup();
         }
+        let mut mac: Vec<String> = mac.iter().map(|p| composed(p)).collect();
+        mac.sort();
+        mac.dedup();
         Ok(vec![Entry {
-            id: EntryId::Wallpaper,
-            label: "desktop picture".into(),
-            display: None,
-            repo: Some(Val::List(vec![t.to_string_lossy().into_owned()])),
-            mac: (!unreadable).then_some(Val::List(mac)),
-            needs_root: false,
-            note: if unreadable {
-                Some("the desktop picture could not be read".into())
-            } else {
-                w.title.clone()
-            },
-            unreadable: unreadable.then_some(Unreadable::Setting),
-            versions: None,
+            note: w.title.clone(),
+            ..picture_entry(Some(wanted), Some(Val::List(mac)))
         }])
     }
 
@@ -606,9 +676,7 @@ impl Area for WallpaperArea {
         set_picture(ctx.sys, &t)?;
         tidy_old_copies(ctx, w, &t);
         done.keys.push(e.key());
-        done.followups.push(FollowUp::Note(
-            "The picture is set on the visible Spaces; other Spaces keep theirs unless \"Show on all Spaces\" is on.".into(),
-        ));
+        done.followups.push(visible_spaces());
         Ok(done)
     }
 
@@ -652,7 +720,12 @@ impl Area for WallpaperArea {
             return Ok(done);
         }
         let layer = areas::place(ctx, doc, to, &has_wallpaper);
-        let t = wallpaper_fields(ctx, doc, &layer, path, &mut done)?;
+        let Some(t) = wallpaper_fields(ctx, doc, &layer, path, &mut done)? else {
+            done.notes.push(format!(
+                "wallpaper: macOS names {path}, but that file is no longer there, so there is nothing to record"
+            ));
+            return Ok(done);
+        };
         let lt = tomlutil::layer_table_mut(doc, &layer, true)
             .ok_or_else(|| anyhow!("cannot open layer {}", layer.label()))?;
         tomlutil::put_fields(lt, "wallpaper", t);
@@ -668,38 +741,206 @@ impl Area for WallpaperArea {
     }
 }
 
+pub struct Named {
+    pub fields: InlineTable,
+    pub file: Option<(String, Vec<u8>)>,
+}
+
+pub fn from_command(
+    ctx: &Ctx,
+    doc: &DocumentMut,
+    layer: &Layer,
+    (source, given, sha256): (&str, &str, Option<&str>),
+) -> Result<Named> {
+    if given.is_empty() || given.chars().any(char::is_control) {
+        return Err(crate::ui::wrong_use(format!(
+            "{given:?} is not the name or address of a picture"
+        )));
+    }
+    let mut w = Wallpaper {
+        source: source.to_string(),
+        ..Wallpaper::default()
+    };
+    let mut file = None;
+    match source {
+        "file" => {
+            let (rel, bytes) = picture_file(ctx, doc, layer, given)?;
+            file = bytes.map(|bytes| (rel.clone(), bytes));
+            w.path = Some(rel);
+        }
+        "url" => {
+            let Some(sum) = sha256 else {
+                return Err(crate::ui::wrong_use(
+                    "a picture from the web needs --sha256, so that heimr notices when another file is there; `shasum -a 256 picture.jpg` prints it",
+                ));
+            };
+            w.url = Some(given.to_string());
+            w.sha256 = Some(sum.trim().to_ascii_lowercase());
+        }
+        "system" => w.path = Some(system_path(given)?),
+        _ => w.path = Some(portable(ctx, &on_this_mac(ctx, given)?)),
+    }
+    if file.is_none() {
+        let problems = crate::commands::wallpaper_problems(ctx, &layer.label(), &w);
+        if let Some(why) = problems.first() {
+            return Err(crate::ui::wrong_use(why.clone()));
+        }
+    }
+    if matches!(source, "system" | "path") {
+        let shown = ctx.expand_home(w.path.as_deref().unwrap_or(given));
+        if !ctx.sys.exists(&shown) {
+            crate::ui::note(&format!("{} does not exist on this Mac", shown.display()));
+        }
+    }
+    let mut fields = InlineTable::new();
+    fields.insert("source", Value::from(source));
+    for (key, value) in [("path", w.path), ("url", w.url), ("sha256", w.sha256)] {
+        if let Some(value) = value {
+            fields.insert(key, Value::from(value));
+        }
+    }
+    Ok(Named { fields, file })
+}
+
+fn on_this_mac(ctx: &Ctx, given: &str) -> Result<PathBuf> {
+    let path = ctx.expand_home(given);
+    if path.is_absolute() {
+        return Ok(path);
+    }
+    let here = std::env::current_dir().map(|d| d.join(&path));
+    here.map_err(|_| {
+        anyhow!("{given:?} is not a full path, and heimr cannot tell which folder it starts from")
+    })
+}
+
+fn portable(ctx: &Ctx, path: &Path) -> String {
+    match path.strip_prefix(&ctx.home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
+fn system_path(given: &str) -> Result<String> {
+    let path = if given.starts_with('/') {
+        given.to_string()
+    } else {
+        format!("{SYSTEM_DIR}/{given}")
+    };
+    let inside = Path::new(&path)
+        .strip_prefix(SYSTEM_DIR)
+        .is_ok_and(|rest| crate::ctx::safe_rel(&rest.to_string_lossy()));
+    if !inside {
+        return Err(crate::ui::wrong_use(format!(
+            "{given:?} is not in {SYSTEM_DIR}, where macOS keeps its pictures; `heimr set wallpaper file` takes one of your own"
+        )));
+    }
+    Ok(path)
+}
+
+fn picture_file(
+    ctx: &Ctx,
+    doc: &DocumentMut,
+    layer: &Layer,
+    given: &str,
+) -> Result<(String, Option<Vec<u8>>)> {
+    let in_repo = |rel: &str| crate::ctx::safe_rel(rel) && ctx.sys.exists(&ctx.repo.join(rel));
+    if in_repo(given) {
+        return Ok((areas::norm_rel(given), None));
+    }
+    let path = on_this_mac(ctx, given)?;
+    if let Ok(rel) = path.strip_prefix(&ctx.repo) {
+        let rel = rel.to_string_lossy();
+        if in_repo(&rel) {
+            return Ok((areas::norm_rel(&rel), None));
+        }
+    }
+    if path.starts_with(SYSTEM_DIR) {
+        return Err(crate::ui::wrong_use(format!(
+            "{} comes with macOS, so the repository needs no copy; `heimr set wallpaper system {}` names it",
+            path.display(),
+            crate::output::shell_quote(&path.to_string_lossy())
+        )));
+    }
+    let shown = path.to_string_lossy();
+    let bytes = ctx
+        .sys
+        .read(&path)?
+        .ok_or_else(|| crate::ui::not_found(format!("{shown} does not exist")))?;
+    if !is_image_name(&basename(&shown)) || !picture(&bytes) {
+        return Err(crate::ui::wrong_use(format!(
+            "{shown} is not a kind of picture heimr stores in the repository (heic, jpg, png, tiff, gif, bmp, webp)"
+        )));
+    }
+    let max = largest_in_repo(ctx);
+    if bytes.len() as u64 > max {
+        return Err(crate::ui::wrong_use(format!(
+            "{shown} is larger than the {max} bytes a picture in the repository may have; `heimr set wallpaper path {0}` only notes where it is, `heimr set wallpaper url <address> --sha256 <sum>` has every Mac fetch it, and wallpaper_max_repo_size under [settings] changes the limit",
+            crate::output::shell_quote(given)
+        )));
+    }
+    let mut rel = picture_name(ctx, doc, layer, &shown, &bytes)?;
+    if other_picture(ctx, &rel, &bytes)? {
+        rel = format!("files/wallpaper/{}.{}", sha256(&bytes), extension(&shown));
+    }
+    let stored = Wallpaper {
+        source: "file".to_string(),
+        path: Some(rel.clone()),
+        ..Wallpaper::default()
+    };
+    target(ctx, &stored)?;
+    Ok((rel, Some(bytes)))
+}
+
+fn other_picture(ctx: &Ctx, rel: &str, bytes: &[u8]) -> Result<bool> {
+    let there = ctx.sys.read(&ctx.repo.join(rel))?;
+    Ok(there.is_some_and(|there| there != bytes))
+}
+
+fn extension(path: &str) -> &str {
+    path.rsplit_once('.').map_or("", |(_, extension)| extension)
+}
+
+pub fn keep_in_repo(ctx: &Ctx, rel: &str, bytes: &[u8]) -> Result<()> {
+    let at = ctx.repo.join(rel);
+    if ctx.sys.read(&at)?.as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    ctx.sys.write(&at, bytes, None)?;
+    crate::ui::note(&format!("the picture is now in the repository as {rel}"));
+    Ok(())
+}
+
+fn largest_in_repo(ctx: &Ctx) -> u64 {
+    let settings = &ctx.config.root.settings;
+    settings.wallpaper_max_repo_size.unwrap_or(5 * 1024 * 1024)
+}
+
 fn wallpaper_fields(
     ctx: &Ctx,
     doc: &DocumentMut,
     layer: &Layer,
     path: &str,
     done: &mut Done,
-) -> Result<InlineTable> {
+) -> Result<Option<InlineTable>> {
     let mut t = InlineTable::new();
     if path.starts_with(SYSTEM_DIR) {
         t.insert("source", Value::from("system"));
         t.insert("path", Value::from(path));
-        return Ok(t);
+        return Ok(Some(t));
     }
-    let max = ctx
-        .config
-        .root
-        .settings
-        .wallpaper_max_repo_size
-        .unwrap_or(5 * 1024 * 1024);
-    let bytes = ctx.sys.read(Path::new(path))?.unwrap_or_default();
+    let max = largest_in_repo(ctx);
+    let Some(bytes) = ctx.sys.read(Path::new(path))? else {
+        return Ok(None);
+    };
     let storable = is_image_name(&basename(path)) && picture(&bytes);
     if storable && (bytes.len() as u64) <= max {
         let rel = picture_name(ctx, doc, layer, path, &bytes)?;
         done.writes.push((rel.clone(), bytes));
         t.insert("source", Value::from("file"));
         t.insert("path", Value::from(rel.as_str()));
-        return Ok(t);
+        return Ok(Some(t));
     }
-    let portable = match Path::new(path).strip_prefix(&ctx.home) {
-        Ok(rest) => format!("~/{}", rest.display()),
-        Err(_) => path.to_string(),
-    };
+    let portable = portable(ctx, Path::new(path));
     t.insert("source", Value::from("path"));
     t.insert("path", Value::from(portable.as_str()));
     done.notes.push(if storable {
@@ -712,7 +953,7 @@ fn wallpaper_fields(
             "wallpaper: {path} is not a kind of picture heimr stores in the repository (heic, jpg, png, tiff, gif, bmp, webp), stored as a path"
         )
     });
-    Ok(t)
+    Ok(Some(t))
 }
 
 fn picture_name(

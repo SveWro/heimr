@@ -6,10 +6,12 @@ use crate::state::State;
 use crate::system::{Output, System};
 use crate::ui::{self, Mark};
 use anyhow::{bail, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const LABEL: &str = "dev.heimr.background";
 pub const TICK: u64 = 60;
+const UNLOAD_TRIES: usize = 5;
+const UNLOAD_PAUSE_MS: u64 = 1000;
 
 pub fn plist_path() -> PathBuf {
     PathBuf::from(format!("/Library/LaunchDaemons/{LABEL}.plist"))
@@ -36,7 +38,7 @@ pub fn session_here(sys: &dyn System) -> Option<bool> {
 }
 
 fn last_run(ctx: &Ctx) -> u64 {
-    let path = agent::log_dir(ctx).join("report.json");
+    let path = agent::earlier_log(ctx, agent::REPORT);
     ctx.sys
         .read(&path)
         .ok()
@@ -51,7 +53,18 @@ fn run_due(ctx: &Ctx) -> bool {
         .or(ctx.config.root.automation.interval)
         .unwrap_or(900)
         .max(TICK);
-    agent::now().saturating_sub(last_run(ctx)) >= every
+    !agent::within(last_run(ctx), agent::now(), every)
+}
+
+fn request_waits(ctx: &Ctx) -> Result<bool> {
+    let grant = remote::load_grant(ctx)?;
+    if grant.is_some() && remote::direct::waits(ctx) {
+        return Ok(true);
+    }
+    match grant {
+        Some(grant) if grant.poll > 0 => remote::request_due(ctx),
+        _ => Ok(false),
+    }
 }
 
 pub fn tick(ctx: &mut Ctx, state: &mut State) -> Result<i32> {
@@ -61,7 +74,11 @@ pub fn tick(ctx: &mut Ctx, state: &mut State) -> Result<i32> {
         return Ok(0);
     }
     ctx.no_session = true;
-    let waiting = match remote::request_due(ctx) {
+    let policy = agent::load_policy(ctx).ok();
+    if let Some(ssh) = policy.and_then(|p| agent::own_ssh_command(ctx, &p)) {
+        ctx.sys.set_env(agent::GIT_SSH, &ssh);
+    }
+    let waiting = match request_waits(ctx) {
         Ok(w) => w,
         Err(e) => {
             ui::warn(&format!("{e:#}"));
@@ -77,14 +94,7 @@ pub fn tick(ctx: &mut Ctx, state: &mut State) -> Result<i32> {
 pub fn daemon_plist(ctx: &Ctx, binary: &str, user: &str) -> Result<String> {
     let policy = agent::load_policy(ctx)?;
     let dir = agent::log_dir(ctx);
-    let machine = if ctx.machine_explicit {
-        format!(
-            "<string>--machine</string><string>{}</string>",
-            xml(&ctx.machine)
-        )
-    } else {
-        String::new()
-    };
+    let machine = agent::name_words(ctx);
     Ok(format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -99,14 +109,15 @@ pub fn daemon_plist(ctx: &Ctx, binary: &str, user: &str) -> Result<String> {
   <key>StandardOutPath</key><string>{out}</string>
   <key>StandardErrorPath</key><string>{err}</string>
   <key>EnvironmentVariables</key>
-  <dict><key>HOME</key><string>{home}</string><key>USER</key><string>{user}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>{git}</dict>
+  <dict><key>HOME</key><string>{home}</string><key>USER</key><string>{user}</string><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>{cargo}{git}</dict>
 </dict>
 </plist>
 "#,
         user = xml(user),
         bin = xml(binary),
-        repo = xml(&ctx.repo.to_string_lossy()),
-        state = xml(&ctx.state_path.to_string_lossy()),
+        repo = xml(&agent::absolute(&ctx.repo).to_string_lossy()),
+        state = xml(&agent::absolute(&ctx.state_path).to_string_lossy()),
+        cargo = agent::cargo_env_entry(ctx),
         out = xml(&dir.join("background.out").to_string_lossy()),
         err = xml(&dir.join("background.err").to_string_lossy()),
         home = xml(&ctx.home.to_string_lossy()),
@@ -157,6 +168,9 @@ pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     let Some(user) = account(ctx.sys) else {
         bail!("cannot read the name of this account (id -un)");
     };
+    if let Some(other) = other_account(ctx) {
+        bail!("the background agent of this Mac belongs to the account {other}, and a Mac has only one; heimr agent uninstall in that account removes it");
+    }
     let plist = daemon_plist(ctx, binary, &user)?;
     if !ctx.terminal {
         bail!("installing the background agent in /Library/LaunchDaemons needs administrator rights, which heimr asks for only in a terminal; run the command again there");
@@ -168,9 +182,16 @@ pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     if !rights.held() {
         bail!("the background agent needs administrator rights, and none were given");
     }
+    let before = agent::owner_elsewhere(ctx, &plist_path());
     if let Some(why) = written(ctx, &plist)? {
         ui::done(Mark::Fail, &why);
         return Ok(1);
+    }
+    if let Some(repo) = before {
+        ui::warn(&format!(
+            "the background agent worked for {} until now and works for this repository from now on",
+            ui::tilde(&ctx.home, Path::new(&repo))
+        ));
     }
     ui::done(
         Mark::Ok,
@@ -179,20 +200,108 @@ pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     Ok(0)
 }
 
-pub fn installed(ctx: &Ctx) -> bool {
-    ctx.sys.exists(&plist_path())
+pub fn renew(ctx: &Ctx) -> Result<Option<String>> {
+    let installed = agent::Installed::read(ctx, &plist_path());
+    let Some(binary) = installed.and_then(|i| i.words.into_iter().next()) else {
+        return Ok(None);
+    };
+    let Some(user) = account(ctx.sys) else {
+        return Ok(Some("cannot read the name of this account (id -un)".into()));
+    };
+    let plist = daemon_plist(ctx, &binary, &user)?;
+    let rights = crate::runner::Rights::ask(
+        ctx,
+        "the background agent in /Library/LaunchDaemons gets the new name and needs administrator rights",
+    );
+    if !rights.held() {
+        return Ok(Some("no administrator rights were given".into()));
+    }
+    written(ctx, &plist)
 }
 
-pub fn uninstall(ctx: &Ctx) -> Result<bool> {
-    if !installed(ctx) {
-        return Ok(true);
+pub fn other_account(ctx: &Ctx) -> Option<String> {
+    let user = agent::Installed::read(ctx, &plist_path())?.user?;
+    let known = |name: &str| ctx.sys.run("id", &["-u", name]).is_ok_and(|o| o.ok());
+    (account(ctx.sys)? != user && known(&user)).then_some(user)
+}
+
+fn owner_elsewhere(ctx: &Ctx) -> Option<String> {
+    match other_account(ctx) {
+        Some(user) => Some(format!("the account {user}")),
+        None => agent::owner_elsewhere(ctx, &plist_path()),
+    }
+}
+
+pub fn installed(ctx: &Ctx) -> bool {
+    ctx.sys.exists(&plist_path()) && owner_elsewhere(ctx).is_none()
+}
+
+pub fn loaded(ctx: &Ctx) -> bool {
+    let target = format!("system/{LABEL}");
+    let shown = crate::launchd::ask(ctx.sys, &["print", &target]);
+    shown.is_ok_and(|o| o.ok())
+}
+
+pub fn runs(ctx: &Ctx) -> bool {
+    installed(ctx) && loaded(ctx)
+}
+
+pub const NOT_LOADED: &str = "The background agent is installed, but launchd has not loaded it";
+
+pub const OUTDATED: &str = "The background agent was installed with other settings than the agent";
+pub const RENEW: &str = "heimr agent install --background";
+
+pub fn outdated(ctx: &Ctx) -> bool {
+    let agent = agent::Installed::read(ctx, &agent::plist_path(ctx));
+    let daemon = agent::Installed::read(ctx, &plist_path());
+    let (Some(agent), Some(daemon)) = (agent, daemon) else {
+        return false;
+    };
+    let differs = !agent.acts_like(ctx, &daemon)
+        || (daemon.is_named() && !agent.is_named())
+        || (agent.git_ssh.is_none() && daemon.git_ssh.is_some());
+    differs && other_account(ctx).is_none()
+}
+
+pub fn tell_outdated(ctx: &Ctx) {
+    if outdated(ctx) {
+        ui::warn(OUTDATED);
+        ui::hint(
+            RENEW,
+            "installs it again with the settings of the agent; needs administrator rights",
+        );
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    Gone,
+    Stays,
+    StillLoaded,
+}
+
+pub fn uninstall(ctx: &Ctx, going: &[&Ctx]) -> Result<Removal> {
+    if !ctx.sys.exists(&plist_path()) {
+        return Ok(if loaded(ctx) {
+            Removal::StillLoaded
+        } else {
+            Removal::Gone
+        });
+    }
+    if let Some(owner) = owner_elsewhere(ctx) {
+        if other_account(ctx).is_some() || !agent::goes_along(&plist_path(), going) {
+            ui::note(&format!(
+                "the background agent on this Mac belongs to {owner} and stays"
+            ));
+        }
+        return Ok(Removal::Gone);
     }
     if !ctx.terminal {
         ui::warn(&format!(
             "{} stays, because removing it needs administrator rights; heimr agent uninstall in a terminal removes it",
             plist_path().display()
         ));
-        return Ok(false);
+        return Ok(Removal::Stays);
     }
     let rights = crate::runner::Rights::ask(
         ctx,
@@ -200,7 +309,7 @@ pub fn uninstall(ctx: &Ctx) -> Result<bool> {
     );
     if !rights.held() {
         ui::warn("the background agent stays, because no administrator rights were given");
-        return Ok(false);
+        return Ok(Removal::Stays);
     }
     let _ = as_root(
         ctx,
@@ -210,8 +319,21 @@ pub fn uninstall(ctx: &Ctx) -> Result<bool> {
     let gone = as_root(ctx, &["/bin/rm", "-f", &path])?;
     if !gone.ok() {
         ui::warn(&format!("removing {path} failed: {}", gone.stderr.trim()));
-        return Ok(false);
+        return Ok(Removal::Stays);
+    }
+    if !unloaded(ctx) {
+        return Ok(Removal::StillLoaded);
     }
     ui::mark(Mark::Ok, "Background agent removed");
-    Ok(true)
+    Ok(Removal::Gone)
+}
+
+fn unloaded(ctx: &Ctx) -> bool {
+    for _ in 0..UNLOAD_TRIES {
+        if !loaded(ctx) {
+            return true;
+        }
+        ctx.sys.pause(UNLOAD_PAUSE_MS);
+    }
+    !loaded(ctx)
 }

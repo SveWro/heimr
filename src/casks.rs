@@ -1,5 +1,5 @@
 use crate::areas::files::sha256;
-use crate::areas::packages::add_package;
+use crate::areas::packages::{add_package, PackageKind};
 use crate::ctx::{Ctx, CONFIG_FILE};
 use crate::state::State;
 use crate::ui;
@@ -16,6 +16,7 @@ pub struct CaskFile {
     pub sha256: Option<String>,
     pub url: Option<String>,
     pub apps: Vec<String>,
+    pub file: String,
 }
 
 pub(crate) fn quoted_after(line: &str, key: &str) -> Option<String> {
@@ -58,6 +59,13 @@ pub fn major(version: &str) -> String {
         .to_string()
 }
 
+pub fn unnumbered(name: &str) -> &str {
+    match name.rsplit_once('@') {
+        Some((base, tail)) if tail.starts_with(|c: char| c.is_ascii_digit()) => base,
+        _ => name,
+    }
+}
+
 pub fn interpolate(url: &str, version: &str) -> Result<String> {
     let (before, after) = match version.split_once(',') {
         Some((b, a)) => (b.to_string(), a.to_string()),
@@ -90,9 +98,9 @@ pub fn interpolate(url: &str, version: &str) -> Result<String> {
         ("#{version.csv.first}", before.clone()),
         ("#{version.after_comma}", after.clone()),
         ("#{version.csv.second}", after.clone()),
-        ("#{version.no_dots}", before.replace('.', "")),
-        ("#{version.dots_to_underscores}", before.replace('.', "_")),
-        ("#{version.dots_to_hyphens}", before.replace('.', "-")),
+        ("#{version.no_dots}", version.replace('.', "")),
+        ("#{version.dots_to_underscores}", version.replace('.', "_")),
+        ("#{version.dots_to_hyphens}", version.replace('.', "-")),
         ("#{version}", version.to_string()),
     ] {
         out = out.replace(pat, &val);
@@ -101,6 +109,10 @@ pub fn interpolate(url: &str, version: &str) -> Result<String> {
         bail!("the cask's url uses an interpolation heimr does not know: {out}; pin it by hand");
     }
     Ok(out)
+}
+
+fn indent_of(line: &str) -> &str {
+    &line[..line.len() - line.trim_start().len()]
 }
 
 pub fn check_source(source: &str, token: &str) -> Result<()> {
@@ -112,17 +124,17 @@ pub fn check_source(source: &str, token: &str) -> Result<()> {
             "the cask {token} has architecture-specific stanzas (on_arm/on_intel); pin it by hand"
         );
     }
-    let mut depth = 0usize;
+    let mut block: Option<&str> = None;
     for line in source.lines() {
         let t = line.split(" #").next().unwrap_or(line).trim();
-        if depth == 0 {
+        let Some(outer) = block else {
             if t.starts_with("on_") && t.ends_with(" do") {
-                depth = 1;
+                block = Some(indent_of(line));
             }
-        } else if t == "end" {
-            depth -= 1;
-        } else if t.ends_with(" do") {
-            depth += 1;
+            continue;
+        };
+        if t == "end" && indent_of(line) == outer {
+            block = None;
         } else if ["version ", "sha256 ", "url "]
             .iter()
             .any(|k| t.starts_with(k))
@@ -153,7 +165,7 @@ pub fn pin_text(
         has_conflict: source.contains("conflicts_with"),
         has_livecheck: source.contains("livecheck do"),
         inserted: false,
-        skipping: 0,
+        skipping: None,
         token,
         new_token,
         version,
@@ -170,7 +182,7 @@ struct Pinning<'a> {
     has_conflict: bool,
     has_livecheck: bool,
     inserted: bool,
-    skipping: usize,
+    skipping: Option<String>,
     token: &'a str,
     new_token: &'a str,
     version: &'a str,
@@ -180,21 +192,17 @@ struct Pinning<'a> {
 impl Pinning<'_> {
     fn take(&mut self, line: &str) {
         let l = line.trim_start();
-        let indent = &line[..line.len() - l.len()];
-        if self.skipping > 0 {
-            let core = l.trim_end();
-            let code = core.split('#').next().unwrap_or("").trim_end();
-            if code.ends_with(" do") || code.contains(" do |") {
-                self.skipping += 1;
-            }
-            if code == "end" {
-                self.skipping -= 1;
+        let indent = indent_of(line);
+        if let Some(outer) = &self.skipping {
+            let code = l.split('#').next().unwrap_or("").trim_end();
+            if code == "end" && indent == outer {
+                self.skipping = None;
             }
             return;
         }
         if l.starts_with("livecheck do") {
             self.push_livecheck(indent);
-            self.skipping = 1;
+            self.skipping = Some(indent.to_string());
             return;
         }
         let rewritten = self.rewritten(line, l, indent);
@@ -252,7 +260,7 @@ impl Pinning<'_> {
     }
 
     fn finish(mut self) -> Result<String> {
-        if self.skipping > 0 {
+        if self.skipping.is_some() {
             bail!(
                 "the livecheck block of {} never ends; pin it by hand",
                 self.token
@@ -290,8 +298,7 @@ pub fn own_casks(ctx: &Ctx) -> Result<Vec<(String, CaskFile)>> {
     }
     let mut out = Vec::new();
     for f in ctx.sys.list_files(&dir)? {
-        let name = f.to_string_lossy().into_owned();
-        let Some(token) = name.strip_suffix(".rb") else {
+        let Some(token) = crate::taps::ruby_name(&f) else {
             continue;
         };
         let text = ctx
@@ -301,9 +308,10 @@ pub fn own_casks(ctx: &Ctx) -> Result<Vec<(String, CaskFile)>> {
             .unwrap_or_default();
         let mut parsed = parse_cask(&text);
         if parsed.token.is_empty() {
-            parsed.token = token.to_string();
+            parsed.token.clone_from(&token);
         }
-        out.push((token.to_string(), parsed));
+        parsed.file = f.to_string_lossy().into_owned();
+        out.push((token, parsed));
     }
     Ok(out)
 }
@@ -326,9 +334,7 @@ pub fn list(ctx: &Ctx) -> Result<i32> {
             .as_ref()
             .map(|(n, _)| format!("{n}/{token}"))
             .unwrap_or(token.clone());
-        let layers = ctx
-            .config
-            .layers_with_package(crate::areas::packages::PackageKind::Cask, &full);
+        let layers = ctx.config.layers_with_package(PackageKind::Cask, &full);
         rows.row(vec![
             full,
             c.version.clone().unwrap_or("?".into()),
@@ -390,25 +396,30 @@ pub fn pin(ctx: &Ctx, state: &mut State, cask: Pin, to: &str) -> Result<i32> {
     if !plain_version(version) {
         bail!("{version:?} is not a version heimr can pin; a cask version holds letters, digits and . , - _ + only");
     }
-    let (tap, _) = ctx
-        .tap
-        .clone()
-        .ok_or_else(|| anyhow!("no [tap] section in {CONFIG_FILE}; add [tap] name = \"you/mac\" (url defaults to the origin remote)"))?;
+    let (tap, _) = ctx.tap.clone().ok_or_else(|| {
+        anyhow!("no [tap] section in {CONFIG_FILE}; add [tap] name = \"you/mac\"")
+    })?;
     let layer = ctx.layer_from(to)?;
     let (source, cf) = official_cask(ctx, name)?;
-    let download = pinned_download(&cf, name, version)?;
     let sha = if no_verify {
+        warn_unverified(&cf, name, version);
         None
     } else {
+        let download = pinned_download(&cf, name, version)?;
         Some(download_sha(ctx, &download, version)?)
     };
-    let new_token = format!("{name}@{}", major(version));
+    let new_token = format!("{}@{}", unnumbered(name), major(version));
     let text = pin_text(&source, name, &new_token, version, sha.as_deref())?;
-    let path = ctx.repo.join(DIR).join(format!("{new_token}.rb"));
+    let known = own_casks(ctx)?;
+    let file = known
+        .into_iter()
+        .find(|(token, _)| *token == new_token)
+        .map_or_else(|| format!("{new_token}.rb"), |(_, c)| c.file);
+    let path = ctx.repo.join(DIR).join(&file);
     ctx.sys.write(&path, text.as_bytes(), None)?;
     let full = format!("{tap}/{new_token}");
     let added = list_pinned(ctx, state, &layer, &full)?;
-    pin_hints(ctx, name, &new_token);
+    pin_hints(ctx, name, &file, (&full, added));
     ui::done(
         ui::Mark::Ok,
         &format!(
@@ -474,29 +485,30 @@ fn list_pinned(
     full: &str,
 ) -> Result<bool> {
     let mut doc = ctx.load_doc()?;
-    let added = add_package(
-        &mut doc,
-        layer,
-        crate::areas::packages::PackageKind::Cask,
-        Value::from(full),
-    )?;
+    let added = add_package(&mut doc, layer, PackageKind::Cask, Value::from(full))?;
     ctx.save_doc(&doc)?;
     if ctx.rank(layer).is_some() {
         state.set(
-            &crate::model::EntryId::Package(
-                crate::areas::packages::PackageKind::Cask,
-                full.to_string(),
-            )
-            .key(),
-            crate::areas::packages::first_state(
-                ctx,
-                crate::areas::packages::PackageKind::Cask,
-                full,
-            ),
+            &crate::model::EntryId::Package(PackageKind::Cask, full.to_string()).key(),
+            crate::areas::packages::first_state(ctx, PackageKind::Cask, full),
         );
         state.save(ctx.sys)?;
     }
     Ok(added)
+}
+
+fn warn_unverified(cf: &CaskFile, name: &str, version: &str) {
+    let fixed = |address: &str| interpolate(address, version).is_ok_and(|d| d == address);
+    if cf.url.as_deref().is_some_and(fixed) {
+        ui::warn(&format!(
+            "{}; heimr cannot tell whether that is {version}",
+            always_current(name)
+        ));
+    }
+}
+
+fn always_current(name: &str) -> String {
+    format!("the download address of {name} does not contain the version, so it always serves the current file")
 }
 
 fn pinned_download(cf: &CaskFile, name: &str, version: &str) -> Result<String> {
@@ -507,26 +519,138 @@ fn pinned_download(cf: &CaskFile, name: &str, version: &str) -> Result<String> {
     let download = interpolate(address, version)?;
     if download == address {
         ui::warn(&format!(
-            "the download address of {name} does not contain the version, so it always serves the current file; heimr cannot tell whether that is {version}, and the checksum only matches the file served today"
+            "{}; heimr cannot tell whether that is {version}, and the checksum only matches the file served today",
+            always_current(name)
         ));
     }
     Ok(download)
 }
 
-fn pin_hints(ctx: &Ctx, name: &str, new_token: &str) {
+fn removals(ctx: &Ctx, name: &str, listed: &[String]) -> Vec<String> {
+    let plain = format!("heimr remove {name} --type cask");
+    let (own, others): (Vec<&String>, Vec<&String>) = listed
+        .iter()
+        .partition(|l| ctx.chain().iter().any(|c| c.label() == **l));
+    let mut out: Vec<String> = own.first().map(|_| plain.clone()).into_iter().collect();
+    out.extend(
+        others
+            .iter()
+            .map(|l| format!("{plain} --to {}", crate::output::shell_quote(l))),
+    );
+    out
+}
+
+fn managed(ctx: &Ctx) -> Vec<String> {
+    let mut macs = ctx.other_machines();
+    if !ctx.only_controls() {
+        macs.push(ctx.machine.clone());
+    }
+    macs
+}
+
+fn gets_cask(ctx: &Ctx, doc: &toml_edit::DocumentMut, mac: &str, name: &str) -> bool {
+    crate::search::machine_gets(ctx, doc, mac, PackageKind::Cask, name).unwrap_or(false)
+}
+
+fn still_listed(ctx: &Ctx, name: &str) -> Vec<String> {
+    let wanted = ctx
+        .load_doc()
+        .is_ok_and(|doc| managed(ctx).iter().any(|m| gets_cask(ctx, &doc, m, name)));
+    if wanted {
+        ctx.config.layers_with_package(PackageKind::Cask, name)
+    } else {
+        Vec::new()
+    }
+}
+
+fn same_app_pins(ctx: &Ctx, full: &str) -> Vec<(String, Vec<String>)> {
+    let (Ok(doc), Ok(own)) = (ctx.load_doc(), own_casks(ctx)) else {
+        return Vec::new();
+    };
+    let Some((tap, new)) = full.rsplit_once('/') else {
+        return Vec::new();
+    };
+    let keys = |c: &CaskFile| -> Vec<String> {
+        c.apps.iter().map(|a| crate::by_hand::app_key(a)).collect()
+    };
+    let brought: Vec<String> = own
+        .iter()
+        .filter(|(token, _)| token == new)
+        .flat_map(|(_, c)| keys(c))
+        .collect();
+    let macs = managed(ctx);
+    let gets = |mac: &str, name: &str| gets_cask(ctx, &doc, mac, name);
+    own.iter()
+        .filter(|(token, c)| token != new && keys(c).iter().any(|a| brought.contains(a)))
+        .map(|(token, _)| format!("{tap}/{token}"))
+        .filter(|old| macs.iter().any(|m| gets(m, old) && gets(m, full)))
+        .map(|old| {
+            let layers = ctx.config.layers_with_package(PackageKind::Cask, &old);
+            (old, layers)
+        })
+        .collect()
+}
+
+fn same_app_hints(ctx: &Ctx, full: &str) -> Vec<(String, String)> {
     let mut next = Vec::new();
-    let moving = ctx
-        .config
-        .layers_with_package(crate::areas::packages::PackageKind::Cask, name);
+    for (old, layers) in same_app_pins(ctx, full) {
+        ui::warn(&format!(
+            "{} also lists {old}, which brings the same app as {full}; heimr apply cannot install one while the other is there",
+            layers.join(", ")
+        ));
+        next.extend(
+            removals(ctx, &old, &layers)
+                .into_iter()
+                .map(|command| (command, format!("takes {old} out of the repo"))),
+        );
+        let token = old.rsplit('/').next().unwrap_or(&old);
+        let listing = ctx.sys.run("brew", &["list", "--cask", token]);
+        if listing.is_ok_and(|o| o.ok()) {
+            next.push((
+                format!("brew uninstall --cask {token}"),
+                format!("removes {old} from this Mac"),
+            ));
+        }
+    }
+    next
+}
+
+fn way_to_macs(ctx: &Ctx, full: &str, added: bool) -> String {
+    let tap = ctx.config.root.tap.as_ref();
+    let own = tap.is_some_and(|t| t.url.is_none());
+    let before = ctx.config.layers_with_package(PackageKind::Cask, full);
+    if before.is_empty() {
+        return if own {
+            "the other Macs get it with heimr sync and heimr apply".into()
+        } else {
+            "the other Macs get it from the tap on brew update".into()
+        };
+    }
+    let (upgrade, install) = if own {
+        ("heimr sync and heimr upgrade", "heimr sync and heimr apply")
+    } else {
+        ("heimr upgrade", "heimr sync, brew update and heimr apply")
+    };
+    let has_it = format!("Macs that have the cask get the new version with {upgrade}");
+    if added {
+        format!("{has_it}, Macs without it get it with {install}")
+    } else {
+        has_it
+    }
+}
+
+fn pin_hints(ctx: &Ctx, name: &str, file: &str, (full, added): (&str, bool)) {
+    let mut next = Vec::new();
+    let moving = still_listed(ctx, name);
     if !moving.is_empty() {
         ui::warn(&format!(
             "{} still lists the official {name} cask, which conflicts with the pinned one; the next heimr apply would install it again",
             moving.join(", ")
         ));
-        next.push((
-            format!("heimr remove {name} --type cask"),
-            "takes the official cask out of the repo".to_string(),
-        ));
+        next.extend(removals(ctx, name, &moving).into_iter().map(|command| {
+            let what = "takes the official cask out of the repo".to_string();
+            (command, what)
+        }));
     }
     if let Ok(o) = ctx.sys.run("brew", &["list", "--cask", name]) {
         if o.ok() {
@@ -539,10 +663,17 @@ fn pin_hints(ctx: &Ctx, name: &str, new_token: &str) {
             ));
         }
     }
+    next.extend(same_app_hints(ctx, full));
     next.push((
         "heimr commit --push".to_string(),
-        format!("shares {DIR}/{new_token}.rb; the other Macs get it from the tap on brew update"),
+        format!("shares {DIR}/{file}; {}", way_to_macs(ctx, full, added)),
     ));
+    if next.len() > ui::MOST_HINTS {
+        for (command, what) in &next {
+            ui::note(&format!("`{command}` {what}"));
+        }
+        return;
+    }
     ui::blank();
     ui::hints(&next);
 }

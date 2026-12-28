@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -102,10 +103,8 @@ impl Stream {
             (Mark::Fail, true) => "×",
             (Mark::Fail, false) => "[x]",
             (Mark::Warn, _) => "warning:",
-            (Mark::Bullet, true) => "•",
-            (Mark::Bullet, false) => "*",
             (Mark::Prompt, _) => "~",
-            (Mark::Step | Mark::Skip, _) => "",
+            (Mark::Step | Mark::Skip | Mark::Bullet, _) => "",
         }
     }
 
@@ -184,6 +183,17 @@ pub fn wrong_use(text: impl Into<String>) -> anyhow::Error {
     WrongUse(text.into()).into()
 }
 
+#[derive(Debug)]
+pub struct EitherWay(pub String);
+
+impl std::fmt::Display for EitherWay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for EitherWay {}
+
 pub const WIDTH: usize = 80;
 pub const LIMIT: usize = 100;
 
@@ -191,6 +201,7 @@ static UI: OnceLock<Ui> = OnceLock::new();
 static CLEARING: AtomicBool = AtomicBool::new(false);
 static FORCED: AtomicBool = AtomicBool::new(false);
 static PREFIX: OnceLock<String> = OnceLock::new();
+static PROJECT: OnceLock<String> = OnceLock::new();
 
 pub struct Forced {
     before: bool,
@@ -216,27 +227,71 @@ pub fn set_prefix(prefix: String) {
     let _ = PREFIX.set(prefix);
 }
 
+pub fn set_project(name: String) {
+    let _ = PROJECT.set(name);
+}
+
+pub fn in_project(text: &str) -> String {
+    match PROJECT.get() {
+        Some(name) => format!("{name}: {text}"),
+        None => text.to_string(),
+    }
+}
+
+pub fn as_typed(text: &str, command: &str) -> String {
+    text.replace(command, &with_prefix(command))
+}
+
 pub fn with_prefix(command: &str) -> String {
     let Some(prefix) = PREFIX.get().filter(|p| p.as_str() != "heimr") else {
         return command.to_string();
     };
-    let own = ["--repo", "--machine", "--state"].iter().any(|o| {
+    let names = |option: &str| {
         command
             .split_whitespace()
-            .any(|w| w == *o || w.starts_with(&format!("{o}=")))
-    });
-    if own {
+            .any(|w| w == option || w.starts_with(&format!("{option}=")))
+    };
+    let own = names("--repo") || names("--project");
+    let without_project = prefix.contains(" --project ")
+        && ["heimr projects", "heimr init", "heimr bootstrap"]
+            .iter()
+            .any(|c| command == *c || command.starts_with(&format!("{c} ")));
+    if own || without_project {
         return command.to_string();
     }
+    let each_its_own = names("--all-projects");
+    let one_only = |o: &str| {
+        ["repo ", "project ", "state "]
+            .iter()
+            .any(|n| o.starts_with(n))
+    };
+    let prefix: String = prefix
+        .split(" --")
+        .enumerate()
+        .filter(|(_, o)| !(each_its_own && one_only(o)))
+        .filter(|(_, o)| {
+            !["machine ", "state "]
+                .iter()
+                .any(|n| o.starts_with(n) && names(&format!("--{}", n.trim())))
+        })
+        .map(|(i, o)| {
+            if i == 0 {
+                o.to_string()
+            } else {
+                format!(" --{o}")
+            }
+        })
+        .collect();
     match command.strip_prefix("heimr") {
-        Some("") => prefix.clone(),
+        Some("") => prefix,
         Some(rest) if rest.starts_with(' ') => format!("{prefix}{rest}"),
         _ => command.to_string(),
     }
 }
 
-fn local(text: &str) -> String {
-    if PREFIX.get().is_none_or(|p| p.as_str() == "heimr") || !text.contains("`heimr") {
+pub fn local(text: &str) -> String {
+    let named = ["`heimr", " && heimr "].iter().any(|c| text.contains(c));
+    if PREFIX.get().is_none_or(|p| p.as_str() == "heimr") || !named {
         return text.to_string();
     }
     let mut out = String::new();
@@ -247,7 +302,8 @@ fn local(text: &str) -> String {
             break;
         };
         out.push_str(&rest[..=start]);
-        out.push_str(&with_prefix(&after[..end]));
+        let steps: Vec<String> = after[..end].split(" && ").map(with_prefix).collect();
+        out.push_str(&steps.join(" && "));
         out.push('`');
         rest = &after[end + 1..];
     }
@@ -258,7 +314,9 @@ fn local(text: &str) -> String {
 pub fn no_question() -> &'static str {
     if ui().quiet {
         "--quiet asks nothing"
-    } else if std::io::stdin().is_terminal() && err().tty && !out().tty {
+    } else if std::io::stdin().is_terminal() && !err().tty {
+        "stderr, where the question goes, is not a terminal"
+    } else if std::io::stdin().is_terminal() && !out().tty {
         "the plan goes to a pipe, where it cannot be read before answering"
     } else {
         "there is no terminal to ask"
@@ -346,7 +404,25 @@ pub fn err() -> Stream {
 
 static FRESH: AtomicBool = AtomicBool::new(true);
 
+static ONLY_JSON: AtomicBool = AtomicBool::new(false);
+
+pub struct Alone;
+
+pub fn json_alone() -> Alone {
+    ONLY_JSON.store(true, Ordering::Relaxed);
+    Alone
+}
+
+impl Drop for Alone {
+    fn drop(&mut self) {
+        ONLY_JSON.store(false, Ordering::Relaxed);
+    }
+}
+
 fn write_out(text: &str) {
+    if ONLY_JSON.load(Ordering::Relaxed) {
+        return;
+    }
     FRESH.store(text.is_empty(), Ordering::Relaxed);
     let _drawing = above_spinner();
     let mut o = std::io::stdout();
@@ -376,15 +452,39 @@ pub fn line(text: &str) {
     }
 }
 
+pub fn own_text(text: &str) {
+    if !silent() {
+        let shown = |c: char| if unprintable(c) { '?' } else { c };
+        write_out(
+            &text
+                .replace('\t', " ")
+                .chars()
+                .map(shown)
+                .collect::<String>(),
+        );
+    }
+}
+
 pub fn text(text: &str) {
     let text = &sanitize(text);
-    if !silent() {
+    if !silent() && !ONLY_JSON.load(Ordering::Relaxed) {
         if !text.is_empty() {
             FRESH.store(false, Ordering::Relaxed);
         }
         let mut o = std::io::stdout();
         let _ = write!(o, "{text}");
     }
+}
+
+pub fn reply(text: &str) -> bool {
+    let mut o = std::io::stdout();
+    o.write_all(text.as_bytes())
+        .and_then(|()| o.flush())
+        .is_ok()
+}
+
+pub fn json(text: &str) {
+    println!("{}", crate::agent::without_secrets(text));
 }
 
 pub fn blank() {
@@ -512,12 +612,28 @@ fn hang_with(
         .collect()
 }
 
+fn shown_when_quiet(mark: Mark) -> bool {
+    matches!(mark, Mark::Warn | Mark::Fail)
+}
+
 fn one_line(text: &str) -> String {
-    text.replace(['\n', '\r'], " ")
+    let ends = |c: char| c.is_alphanumeric() || matches!(c, '`' | '"' | ')' | ']');
+    let starts = |c: char| c.is_alphanumeric() || matches!(c, '`' | '"');
+    let mut out = String::new();
+    for l in text.split(['\n', '\r']).filter(|l| !l.is_empty()) {
+        if out.ends_with(ends) && l.starts_with(starts) {
+            out.push(';');
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(l);
+    }
+    out
 }
 
 pub fn mark(mark: Mark, text: &str) {
-    let _forced = (mark == Mark::Fail).then(force);
+    let _forced = shown_when_quiet(mark).then(force);
     let o = out();
     for l in hang(&o.mark(mark), &one_line(text), o.tty) {
         line(&l);
@@ -565,6 +681,11 @@ pub fn note(text: &str) {
     mark(Mark::Bullet, text);
 }
 
+pub fn left_out_note(text: &str) {
+    let quiet = ui().quiet;
+    mark(if quiet { Mark::Warn } else { Mark::Bullet }, text);
+}
+
 static ADVICE: AtomicBool = AtomicBool::new(true);
 static HINTS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 pub const MOST_HINTS: usize = 2;
@@ -577,7 +698,19 @@ pub fn hint(command: &str, what: &str) {
     hints(&[(command.to_string(), what.to_string())]);
 }
 
+pub fn hint_there(command: &str, what: &str) {
+    queue_hints(&[(command.to_string(), what.to_string())]);
+}
+
 pub fn hints(rows: &[(String, String)]) {
+    let rows: Vec<(String, String)> = rows
+        .iter()
+        .map(|(command, what)| (with_prefix(command), what.clone()))
+        .collect();
+    queue_hints(&rows);
+}
+
+fn queue_hints(rows: &[(String, String)]) {
     if ui().quiet || !ADVICE.load(Ordering::Relaxed) {
         return;
     }
@@ -585,7 +718,7 @@ pub fn hints(rows: &[(String, String)]) {
         return;
     };
     for (command, what) in rows {
-        let row = (sanitize(&with_prefix(command)), sanitize(what));
+        let row = (sanitize(command), sanitize(&local(what)));
         if queued.len() >= MOST_HINTS {
             break;
         }
@@ -643,7 +776,7 @@ fn command_rows(indent: usize, rows: &[(String, String)]) {
     let o = out();
     let rows: Vec<(String, String)> = rows
         .iter()
-        .map(|(c, w)| (sanitize(&with_prefix(c)), sanitize(w)))
+        .map(|(c, w)| (sanitize(&with_prefix(c)), sanitize(&local(w))))
         .collect();
     let width = rows
         .iter()
@@ -706,7 +839,7 @@ fn facts_at(indent: usize, rows: &[(String, String)]) {
         let value = if value.is_empty() {
             o.placeholder().to_string()
         } else {
-            sanitize(value)
+            sanitize(&local(value))
         };
         for (i, l) in pack(&value, space).into_iter().enumerate() {
             if i == 0 {
@@ -727,7 +860,7 @@ pub fn tilde(home: &std::path::Path, path: &std::path::Path) -> String {
 }
 
 pub fn done(mark_: Mark, text: &str) {
-    if ui().quiet && mark_ != Mark::Fail {
+    if ui().quiet && !shown_when_quiet(mark_) {
         return;
     }
     let o = out();
@@ -736,7 +869,7 @@ pub fn done(mark_: Mark, text: &str) {
     }
     let prefix = o.conclusion(mark_);
     let indent = " ".repeat(visible_width(&prefix));
-    for (i, l) in wrap(&sanitize(text), room(o.tty, indent.len()))
+    for (i, l) in wrap(&sanitize(&local(text)), room(o.tty, indent.len()))
         .into_iter()
         .enumerate()
     {
@@ -756,10 +889,11 @@ pub fn heading(title: &str) {
 }
 
 pub fn iso_now() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    iso(since.map(|d| d.as_secs()).unwrap_or(0))
+}
+
+pub fn iso(secs: u64) -> String {
     let days = (secs / 86_400) as i64;
     let rest = secs % 86_400;
     let z = days + 719_468;
@@ -803,13 +937,41 @@ pub fn progress(text: &str) {
     }
 }
 
+static UNSHOWN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+pub fn never_show(arg: &str) {
+    let mut unshown = UNSHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    unshown.insert(arg.to_string());
+}
+
+fn shown_args(args: &[&str]) -> Vec<String> {
+    let unshown = UNSHOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let shown = args.iter().map(|arg| match unshown.contains(*arg) {
+        true => crate::plistutil::NOT_SHOWN.to_string(),
+        false => arg.to_string(),
+    });
+    shown.collect()
+}
+
+pub fn command_line(command: &str, args: &[&str]) -> String {
+    let line = format!("{command} {}", shown_args(args).join(" "));
+    crate::agent::without_credentials(&line)
+}
+
+pub fn detail(text: &str) {
+    if ui().verbose {
+        progress(text);
+    }
+}
+
 pub fn trace(command: &str, args: &[&str]) {
     if !ui().verbose {
         return;
     }
     let mut shown = vec![crate::output::shell_quote(command)];
+    let args = shown_args(args);
     shown.extend(args.iter().map(|a| crate::output::shell_quote(a)));
-    progress(&shown.join(" "));
+    progress(&crate::agent::without_credentials(&shown.join(" ")));
 }
 
 pub fn warn(text: &str) {
@@ -830,7 +992,7 @@ pub struct Failure {
     pub commands: Vec<String>,
 }
 
-fn backticked(text: &str) -> Vec<String> {
+pub fn backticked(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find('`') {
@@ -843,6 +1005,7 @@ fn backticked(text: &str) -> Vec<String> {
             || inner.starts_with("git ")
             || inner.starts_with("brew ")
             || inner.starts_with("sudo ")
+            || inner.starts_with("tccutil ")
             || inner.starts_with("xcode-select ")
             || inner.starts_with("ln ")
             || inner.starts_with("defaults ");
@@ -877,6 +1040,14 @@ fn split_point(line: &str) -> Option<(usize, usize)> {
 }
 
 impl Failure {
+    pub fn from_error(e: &anyhow::Error) -> Failure {
+        let mut failure = Failure::from_message(&format!("{e:#}"));
+        if e.downcast_ref::<EitherWay>().is_some() {
+            failure.commands.clear();
+        }
+        failure
+    }
+
     pub fn from_message(message: &str) -> Failure {
         let mut lines = message.lines();
         let first = lines.next().unwrap_or("").trim();
@@ -906,16 +1077,17 @@ pub fn failure(f: &Failure) {
     let e = err();
     let commands: Vec<String> = f.commands.iter().map(|c| with_prefix(c)).collect();
     let _ = std::io::stdout().flush();
-    write_err(&e.paint(
-        Role::Error,
-        &format!("{} {}", e.glyph(Mark::Fail), sanitize(&f.what)),
-    ));
-    for w in &f.why {
+    let what = format!("{} {}", e.glyph(Mark::Fail), sanitize(&local(&f.what)));
+    for (i, l) in wrap(&what, room(e.tty, 2)).into_iter().enumerate() {
+        let indent = if i == 0 { "" } else { "  " };
+        write_err(&format!("{indent}{}", e.paint(Role::Error, &l)));
+    }
+    for w in f.why.iter().map(|w| sanitize(&local(w))) {
         if w.starts_with("  ") {
-            write_err(&sanitize(w));
+            write_err(&w);
             continue;
         }
-        for l in wrap(&sanitize(w), room(e.tty, 2)) {
+        for l in wrap(&w, room(e.tty, 2)) {
             write_err(&format!("  {l}"));
         }
     }
@@ -946,12 +1118,29 @@ fn bidi(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
 }
 
+pub fn unprintable(c: char) -> bool {
+    c.is_control() || bidi(c) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
+pub fn foreign(text: &str, max: usize) -> String {
+    let mut out: String = text
+        .chars()
+        .take(max)
+        .map(|c| if c.is_control() || bidi(c) { ' ' } else { c })
+        .collect();
+    if text.chars().nth(max).is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 pub fn sanitize(text: &str) -> String {
+    let text = &crate::agent::without_secrets(text);
     let clean = !text
         .chars()
         .any(|c| (c.is_control() && c != '\n') || bidi(c));
     if clean {
-        return text.to_string();
+        return text.clone();
     }
     let mut out = String::with_capacity(text.len());
     let mut skip_to = 0usize;
@@ -1184,7 +1373,7 @@ impl Table {
                 Some("") | None if i + 1 < columns && !marks_only(i) => {
                     stream.placeholder().to_string()
                 }
-                Some(c) => sanitize(c).replace('\n', " "),
+                Some(c) => sanitize(&local(c)).replace('\n', " "),
                 None => String::new(),
             }
         };
@@ -1254,7 +1443,9 @@ impl Table {
 }
 
 fn safe_url(url: &str) -> bool {
-    url.starts_with("https://") && url.bytes().all(|b| b.is_ascii_graphic())
+    url.starts_with("https://")
+        && url.bytes().all(|b| b.is_ascii_graphic())
+        && crate::agent::without_secrets(url) == url
 }
 
 fn hyperlink(url: &str, text: &str) -> String {
@@ -1273,8 +1464,22 @@ pub fn table(t: &Table) -> bool {
     t.shortens(&stream)
 }
 
+pub fn input(most: usize) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(wrong_use(
+            "nothing is piped into heimr; put a command such as `brew bundle dump --file=-` and a pipe in front of it",
+        ));
+    }
+    let mut bytes = Vec::new();
+    stdin.lock().take(most as u64).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn read_answer() -> std::io::Result<Option<String>> {
     let mut s = String::new();
+    crate::answers::forget();
     if std::io::stdin().read_line(&mut s)? == 0 {
         return Ok(None);
     }
@@ -1291,7 +1496,8 @@ pub fn ask(question: &str, default: &str) -> std::io::Result<Option<String>> {
     } else {
         format!(" {}", e.dim(&format!("({})", sanitize(default))))
     };
-    let _ = write!(w, "{}{}{shown} ", e.mark(Mark::Prompt), sanitize(question));
+    let question = sanitize(&in_project(&local(question)));
+    let _ = write!(w, "{}{question}{shown} ", e.mark(Mark::Prompt));
     let _ = w.flush();
     Ok(read_answer()?.map(|a| if a.is_empty() { default.to_string() } else { a }))
 }
@@ -1300,21 +1506,19 @@ pub fn secret(question: &str) -> std::io::Result<Option<String>> {
     let _ = std::io::stdout().flush();
     let e = err();
     let mut w = std::io::stderr();
-    let _ = write!(w, "{}{} ", e.mark(Mark::Prompt), sanitize(question));
-    let _ = w.flush();
-    let mut t: libc::termios = unsafe { std::mem::zeroed() };
-    let quiet = unsafe { libc::tcgetattr(0, &mut t) } == 0;
-    let saved = t;
-    if quiet {
-        t.c_lflag &= !libc::ECHO;
-        unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &t) };
+    if !ui().quiet {
+        let question = sanitize(&in_project(question));
+        let _ = write!(w, "{}{question} ", e.mark(Mark::Prompt));
+        let _ = w.flush();
     }
+    let hidden = Raw::with(|t| t.c_lflag &= !libc::ECHO);
     let mut line = String::new();
     let read = std::io::stdin().read_line(&mut line);
-    if quiet {
-        unsafe { libc::tcsetattr(0, libc::TCSANOW, &saved) };
+    drop(hidden);
+    crate::answers::forget();
+    if !ui().quiet {
+        let _ = writeln!(w);
     }
-    let _ = writeln!(w);
     if read? == 0 {
         return Ok(None);
     }
@@ -1326,6 +1530,10 @@ pub fn is_yes(answer: &str) -> bool {
         answer.to_ascii_lowercase().as_str(),
         "y" | "yes" | "j" | "ja"
     )
+}
+
+pub fn is_no(answer: &str) -> bool {
+    matches!(answer.to_ascii_lowercase().as_str(), "n" | "no" | "nein")
 }
 
 pub fn confirm(question: &str, default: &str) -> std::io::Result<bool> {
@@ -1693,10 +1901,97 @@ impl Drop for Asides {
     }
 }
 
+struct LastCall {
+    words: Vec<std::ffi::CString>,
+    args: Vec<*mut libc::c_char>,
+    socket: std::ffi::CString,
+    dir: std::ffi::CString,
+}
+
+static LAST_CALL: AtomicPtr<LastCall> = AtomicPtr::new(std::ptr::null_mut());
+
+const LAST_CALL_ROUNDS: u32 = 200;
+
+fn replace_last_call(new: *mut LastCall) {
+    let old = LAST_CALL.swap(new, Ordering::SeqCst);
+    if !old.is_null() {
+        drop(unsafe { Box::from_raw(old) });
+    }
+}
+
+pub struct Closing;
+
+pub fn close_on_interrupt(words: &[&str], socket: &std::path::Path) -> Option<Closing> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = |p: &std::path::Path| std::ffi::CString::new(p.as_os_str().as_bytes()).ok();
+    let words: Vec<std::ffi::CString> = words
+        .iter()
+        .map(|w| std::ffi::CString::new(*w).ok())
+        .collect::<Option<_>>()?;
+    let args = words
+        .iter()
+        .map(|w| w.as_ptr().cast_mut())
+        .chain([std::ptr::null_mut()])
+        .collect();
+    replace_last_call(Box::into_raw(Box::new(LastCall {
+        args,
+        words,
+        socket: path(socket)?,
+        dir: path(socket.parent()?)?,
+    })));
+    Some(Closing)
+}
+
+impl Drop for Closing {
+    fn drop(&mut self) {
+        replace_last_call(std::ptr::null_mut());
+    }
+}
+
+fn make_last_call() {
+    let call = LAST_CALL.swap(std::ptr::null_mut(), Ordering::SeqCst);
+    let Some(call) = (unsafe { call.as_ref() }) else {
+        return;
+    };
+    let Some(program) = call.words.first() else {
+        return;
+    };
+    unsafe {
+        let mut child: libc::pid_t = 0;
+        let started = libc::posix_spawnp(
+            &mut child,
+            program.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            call.args.as_ptr(),
+            *libc::_NSGetEnviron(),
+        );
+        if started == 0 {
+            for _ in 0..LAST_CALL_ROUNDS {
+                if libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) != 0 {
+                    break;
+                }
+                libc::poll(std::ptr::null_mut(), 0, 10);
+            }
+        }
+        libc::unlink(call.socket.as_ptr());
+        libc::rmdir(call.dir.as_ptr());
+    }
+}
+
 struct Raw;
 
 impl Raw {
     fn enter() -> std::io::Result<Raw> {
+        Raw::with(|t| {
+            t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
+            t.c_iflag &= !(libc::IXON | libc::ICRNL);
+            t.c_cc[libc::VMIN] = 1;
+            t.c_cc[libc::VTIME] = 0;
+        })
+    }
+
+    fn with(change: impl FnOnce(&mut libc::termios)) -> std::io::Result<Raw> {
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
         if unsafe { libc::tcgetattr(0, &mut t) } != 0 {
             return Err(std::io::Error::last_os_error());
@@ -1705,10 +2000,7 @@ impl Raw {
         if !old.is_null() {
             drop(unsafe { Box::from_raw(old) });
         }
-        t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ISIG | libc::IEXTEN);
-        t.c_iflag &= !(libc::IXON | libc::ICRNL);
-        t.c_cc[libc::VMIN] = 1;
-        t.c_cc[libc::VTIME] = 0;
+        change(&mut t);
         if unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &t) } != 0 {
             let err = std::io::Error::last_os_error();
             drop(Raw);
@@ -1803,9 +2095,10 @@ pub fn pick_from(
     items: &[PickItem],
     chosen: &[bool],
 ) -> std::io::Result<Option<Vec<bool>>> {
+    let question = sanitize(&in_project(question));
     let e = err();
     let mut picker = Picker::starting(items, chosen);
-    match drive_picker(question, items, &mut picker)? {
+    match drive_picker(&question, items, &mut picker)? {
         Step::Done => {
             write_err(&format!(
                 "{}{question} {}",
@@ -1819,9 +2112,10 @@ pub fn pick_from(
 }
 
 pub fn pick_one(question: &str, items: &[PickItem]) -> std::io::Result<Option<usize>> {
+    let question = sanitize(&in_project(question));
     let e = err();
     let mut picker = Picker::one_of(items);
-    match drive_picker(question, items, &mut picker)? {
+    match drive_picker(&question, items, &mut picker)? {
         Step::Done => {
             let at = picker.pointed();
             let label = at.map(|i| sanitize(&items[i].label)).unwrap_or_default();
@@ -1839,6 +2133,7 @@ pub fn pick_one(question: &str, items: &[PickItem]) -> std::io::Result<Option<us
 fn drive_picker(question: &str, items: &[PickItem], picker: &mut Picker) -> std::io::Result<Step> {
     let _ = std::io::stdout().flush();
     flush_hints();
+    crate::answers::forget();
     let e = err();
     let raw = Raw::enter()?;
     let mut w = std::io::stderr();
@@ -1905,6 +2200,10 @@ fn next_tick() {
     thread::sleep(TICK.saturating_sub(Duration::from_nanos(into as u64)));
 }
 
+fn draws(e: &Stream) -> bool {
+    e.tty && terminal_level() != Level::None
+}
+
 pub struct Spinner {
     texts: Option<Texts>,
     running: Option<Running>,
@@ -1919,7 +2218,7 @@ impl Spinner {
             before: None,
         };
         let e = err();
-        if !e.tty || ui().quiet {
+        if !draws(&e) || ui().quiet {
             return spinner;
         }
         let texts = (sanitize(label), String::new());
@@ -1996,7 +2295,7 @@ fn spin(e: Stream, stop: Arc<AtomicBool>, shared: Texts) -> JoinHandle<()> {
         while !stop.load(Ordering::Relaxed) {
             let elapsed = start.elapsed();
             if elapsed >= SHOW_AFTER {
-                let line = spinner_line(&e, &shared, elapsed);
+                let line = spinner_line(&e, &shared, elapsed, size().0);
                 let _guard = DRAW.lock();
                 let mut w = std::io::stderr();
                 let _ = w.write_all(line.as_bytes());
@@ -2007,19 +2306,27 @@ fn spin(e: Stream, stop: Arc<AtomicBool>, shared: Texts) -> JoinHandle<()> {
     })
 }
 
-fn spinner_line(e: &Stream, shared: &Texts, elapsed: Duration) -> String {
+fn spinner_line(e: &Stream, shared: &Texts, elapsed: Duration, width: usize) -> String {
     let (label, detail) = shared
         .lock()
         .map(|t| (t.0.clone(), t.1.clone()))
         .unwrap_or_default();
-    let mut line = format!("\r\x1b[2K{} {label}", frame(e));
-    if elapsed >= SHOW_ELAPSED_AFTER {
-        line.push_str(&format!(" {}", e.dim(&format!("{}s", elapsed.as_secs()))));
+    let time = if elapsed >= SHOW_ELAPSED_AFTER {
+        format!("{}s", elapsed.as_secs())
+    } else {
+        String::new()
+    };
+    let label = shorten(&label, width.saturating_sub(time.len() + 4).max(8), e.utf8);
+    let mut line = format!("{} {label}", frame(e));
+    if !time.is_empty() {
+        line.push_str(&format!(" {}", e.dim(&time)));
     }
-    if elapsed >= SHOW_DETAIL_AFTER && !detail.is_empty() {
-        line.push_str(&format!(" {}", e.dim(&format!("· {detail}"))));
+    let room = width.saturating_sub(visible_width(&line) + 4);
+    if elapsed >= SHOW_DETAIL_AFTER && !detail.is_empty() && room >= 8 {
+        let detail = shorten(&detail, room, e.utf8);
+        line.push_str(&format!(" {}", e.dim(&format!("{} {detail}", dot(e)))));
     }
-    line
+    format!("\r\x1b[2K{line}")
 }
 
 static DRAW: Mutex<()> = Mutex::new(());
@@ -2063,7 +2370,7 @@ fn busy_line(e: &Stream, b: &Board, elapsed: Duration, width: usize) -> String {
     let detail = if b.detail.is_empty() || room < 8 {
         String::new()
     } else {
-        format!(" · {}", shorten(&b.detail, room, e.utf8))
+        format!(" {} {}", dot(e), shorten(&b.detail, room, e.utf8))
     };
     format!(
         "{} {}{}",
@@ -2073,12 +2380,20 @@ fn busy_line(e: &Stream, b: &Board, elapsed: Duration, width: usize) -> String {
     )
 }
 
+fn dot(e: &Stream) -> &'static str {
+    if e.utf8 {
+        "·"
+    } else {
+        "-"
+    }
+}
+
 fn bar_line(e: &Stream, b: &Board, elapsed: Duration, width: usize) -> String {
     let (full, empty) = if e.utf8 { ("█", "░") } else { ("#", ".") };
     let filled = b.done.min(b.total) * 20 / b.total;
     let count = format!("{}/{}", b.done.min(b.total), b.total);
     let time = if elapsed >= SHOW_ELAPSED_AFTER {
-        format!(" · {}", elapsed_text(elapsed))
+        format!(" {} {}", dot(e), elapsed_text(elapsed))
     } else {
         String::new()
     };
@@ -2095,7 +2410,7 @@ fn bar_line(e: &Stream, b: &Board, elapsed: Duration, width: usize) -> String {
     let detail = if b.detail.is_empty() || room < 8 {
         String::new()
     } else {
-        format!(" · {}", shorten(&b.detail, room, e.utf8))
+        format!(" {} {}", dot(e), shorten(&b.detail, room, e.utf8))
     };
     format!(
         "{} {}  {}{}  {}{}",
@@ -2133,7 +2448,7 @@ pub struct Progress {
 impl Progress {
     pub fn start(title: &str, total: usize) -> Progress {
         let e = err();
-        if !e.tty || ui().quiet {
+        if !draws(&e) || ui().quiet {
             return Progress { running: None };
         }
         let board = Arc::new(Mutex::new(Board {
@@ -2186,7 +2501,7 @@ impl Progress {
     }
 
     pub fn result(&self, mark: Mark, text: &str) {
-        if silent() && mark != Mark::Fail {
+        if silent() && !shown_when_quiet(mark) {
             return;
         }
         let _guard = DRAW.lock();
@@ -2199,7 +2514,7 @@ impl Progress {
     }
 
     pub fn trace(&self, text: &str) {
-        if !ui().verbose {
+        if !ui().verbose || ui().quiet {
             return;
         }
         let _guard = DRAW.lock();
@@ -2264,24 +2579,28 @@ pub fn flat(text: &str) -> String {
 }
 
 pub fn title_sequence(text: &str) -> String {
-    let shown: String = flat(text).chars().take(120).collect();
+    let shown: String = flat(&crate::agent::without_secrets(text))
+        .chars()
+        .take(120)
+        .collect();
     format!("\x1b]0;{shown}\x07")
 }
 
 pub fn title_start(text: &str) {
-    if silent() || !err().tty {
+    if silent() || !draws(&err()) {
         return;
     }
+    let text = in_project(text);
     if let Ok(mut title) = TITLE.lock() {
-        *title = text.to_string();
+        title.clone_from(&text);
     }
     TITLED.store(true, Ordering::SeqCst);
-    write_title(&format!("\x1b[22;0t{}", title_sequence(text)));
+    write_title(&format!("\x1b[22;0t{}", title_sequence(&text)));
 }
 
 pub fn title_show(text: &str) {
     if TITLED.load(Ordering::SeqCst) {
-        write_title(&title_sequence(text));
+        write_title(&title_sequence(&in_project(text)));
     }
 }
 
@@ -2335,6 +2654,7 @@ extern "C" fn on_interrupt(signal: libc::c_int) {
             libc::write(2, TITLE_RESET.as_ptr().cast(), TITLE_RESET.len());
         }
     }
+    make_last_call();
     unsafe {
         libc::signal(signal, libc::SIG_DFL);
         libc::raise(signal);

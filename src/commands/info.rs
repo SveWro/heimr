@@ -20,7 +20,7 @@ pub fn config_info(ctx: &Ctx, state: &State) -> Result<i32> {
     ));
     rows.push((
         "hook".to_string(),
-        crate::hook::describe(ctx.sys, &ctx.repo),
+        crate::hook::describe(ctx.sys, &ctx.repo, Some(ctx.state_path.clone())),
     ));
     let targets: Vec<String> = ctx
         .config
@@ -77,6 +77,15 @@ fn content_facts(ctx: &Ctx) -> Vec<(String, String)> {
     let d = &ctx.desired;
     named(vec![
         ("packages", package_counts(d)),
+        (
+            "services",
+            format!(
+                "{} of Homebrew, {}",
+                d.services_brew.len(),
+                n(d.services_agents.len(), "launch agent", "launch agents")
+            ),
+        ),
+        ("default apps", n(d.default_apps.len(), "kind", "kinds")),
         ("defaults", defaults_counts(d)),
         (
             "apps",
@@ -84,6 +93,7 @@ fn content_facts(ctx: &Ctx) -> Vec<(String, String)> {
         ),
         ("appearance", n(d.appearance.len(), "setting", "settings")),
         ("headless", n(d.headless.len(), "setting", "settings")),
+        ("system", n(d.system.len(), "setting", "settings")),
         (
             "menubar",
             format!(
@@ -143,7 +153,11 @@ fn package_counts(d: &crate::config::Desired) -> String {
 
 fn defaults_counts(d: &crate::config::Desired) -> String {
     let keys: usize = d.defaults.values().map(|k| k.len()).sum();
-    let resets: usize = d.defaults_reset.values().map(|k| k.len()).sum();
+    let resets: usize = [false, true]
+        .into_iter()
+        .flat_map(|host| d.resets(host).values())
+        .map(Vec::len)
+        .sum();
     format!(
         "{}, {}, {}, {}",
         n(keys, "key", "keys"),
@@ -166,9 +180,12 @@ fn dock_counts(d: &crate::config::Desired) -> String {
     }
 }
 
+pub const STOPPED_WHEN_TOO_OLD: &str = "apply, undo, capture, prune, record, headless, sudo, files refresh, services start, services stop, services restart and services remove --stop";
+
 pub fn too_old(ctx: &Ctx) -> Option<String> {
     let need = ctx.config.requires()?;
     let have = env!("CARGO_PKG_VERSION");
-    (packages::older(have, need) == Some(true))
+    let has = |version: &str| packages::older(version, need) != Some(true);
+    (!has(have) && !has(crate::projects::SINCE))
         .then(|| format!("this repository needs heimr {need} or newer; this one is {have}"))
 }

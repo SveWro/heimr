@@ -33,7 +33,7 @@ side. heimr leaves a side alone when the file doesn't list it.
 ## Change it with the mouse
 
 Drag an icon where you want it, or out of the Dock. macOS saves the new order
-only after a few seconds, so wait a moment before you run `status`:
+only after a few seconds. Wait a moment before you run `status`:
 
 ```console
 $ heimr status dock
@@ -60,11 +60,14 @@ heimr dock spacer --small --after Terminal
 heimr apply dock
 ```
 
+`heimr dock move Mail --before Notes` changes the order. `--after`, `--first` and
+`--last` work as well, and an entry always stays on its side.
+
 The name of an app is enough once it is in the list. Without `--after` or
 `--before`, a new entry goes to the end. This is the Dock afterwards, with the
 gap behind Terminal:
 
-![A Dock with Terminal behind Safari, a small gap after it and two folders on the right](images/dock-spacer.png)
+![A Dock with Terminal behind Safari, a small gap after it and the Downloads folder on the right](images/dock-spacer.png)
 
 `heimr dock list` shows both sides position by position, the repository next to
 this Mac.
@@ -79,7 +82,7 @@ heimr dock add ~/Documents --right
 heimr apply dock
 ```
 
-Paths in your home folder are written with `~`, so they fit every Mac. heimr
+Paths in your home folder are written with `~` and fit every Mac. heimr
 doesn't record whether a folder opens as a fan, a grid or a list. A folder that
 is in the Dock already keeps that setting when heimr rebuilds it.
 
@@ -150,17 +153,21 @@ show-recents = false
 | `minimize-to-application` | minimize windows into the icon of their app |
 | `mineffect` | `genie` or `scale` |
 
-You don't have to type them in. `heimr record` finds the key when you change
-the setting, as [Getting started](getting-started.md#record-a-setting) shows.
-`heimr reset com.apple.dock tilesize` goes back to the factory setting on every
-Mac. heimr restarts the Dock after such a change, and it disappears for a
-moment.
+You don't have to type them in.
+[`heimr record`](getting-started.md#record-a-setting) finds the key when you
+change the setting. If you do type one in, name it once, as in
+`heimr apply defaults com.apple.dock/autohide`, because a new line
+[waits for you](everyday.md#edit-heimrtoml-by-hand).
+`heimr reset com.apple.dock tilesize` goes back to the factory setting where the
+key is set now, which is every Mac for a shared size and only this one if it has
+a size of its own. heimr restarts the Dock after such a change, and it
+disappears for a moment.
 
 ## What heimr leaves out
 
 The Finder, the Trash and the section for recent apps aren't part of the lists.
 A web link on the right side shows up as `other:url-tile`. heimr keeps it where
-it is but can't create it on another Mac, so add it there by hand.
+it is but can't create it on another Mac. Add it there by hand.
 
 `heimr dock --help` lists all commands, and [Commands](commands.md#heimr-dock)
 has their options.

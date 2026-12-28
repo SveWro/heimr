@@ -1,15 +1,29 @@
 use crate::areas::defaults::{read_domain, section};
 use crate::areas::dock::parse_tiles;
 use crate::areas::files::sha256;
+use crate::areas::AreaKind;
+use crate::base::BASE_FILE;
+use crate::by_area;
+use crate::copies::Copy;
 use crate::ctx::{Ctx, CONFIG_FILE};
-use crate::model::{DockSide, EntryId, Val};
+use crate::file_delete::{self, Delete, Deleted};
+use crate::folder_remove;
+use crate::model::{DockSide, EntryId, Status, Val};
+use crate::nested::{self, Shape};
+use crate::new_app::{self, AppSection};
+use crate::only_copy;
 use crate::plistutil;
+use crate::reset_look;
+use crate::secrets::question::{while_text_is, Text};
+use crate::secrets::{self, seen::Seen};
 use crate::state::State;
 use crate::tomlutil::{self, Layer};
 use crate::ui::{self, Mark};
+use crate::unicode::{composed, same};
 use anyhow::{anyhow, bail, Result};
 use plist::Value;
-use toml_edit::{Array, Item};
+use std::collections::BTreeSet;
+use toml_edit::{Array, Item, TableLike};
 
 pub fn parse_value(text: &str, ty: Option<&str>, like: Option<&Value>) -> Result<Value> {
     let given = ty.is_some();
@@ -20,32 +34,82 @@ pub fn parse_value(text: &str, ty: Option<&str>, like: Option<&Value>) -> Result
         Some("bool") => match text.to_lowercase().as_str() {
             "true" | "yes" | "1" | "on" => Value::Boolean(true),
             "false" | "no" | "0" | "off" => Value::Boolean(false),
-            _ => bail!("{text:?} is not a boolean"),
+            _ => return Err(ui::wrong_use(format!("{text:?} is not a boolean"))),
         },
         Some("int") => Value::Integer(
             text.parse::<i64>()
-                .map_err(|_| anyhow!("{text:?} is not an integer"))?
+                .map_err(|_| ui::wrong_use(format!("{text:?} is not an integer")))?
                 .into(),
         ),
         Some("float") => Value::Real(
             text.parse::<f64>()
-                .map_err(|_| anyhow!("{text:?} is not a number"))?,
+                .map_err(|_| ui::wrong_use(format!("{text:?} is not a number")))?,
         ),
         Some("string") => Value::String(text.into()),
+        Some("data") => Value::Data(data_argument(text)?),
+        Some("date") => crate::values::date_from_text(text)
+            .map(Value::Date)
+            .map_err(|why| {
+                ui::wrong_use(format!(
+                    "{} is not a date for a preference; {why}",
+                    cut(text)
+                ))
+            })?,
+        Some(other) if Shape::named(other).is_some() => json_argument(text, other, given)?,
         Some(other) if given => {
             return Err(crate::ui::wrong_use(format!(
-                "--type takes bool, int, float or string, and {other:?} is none of them"
+                "--type takes bool, int, float, string, date, data, list or dict, and {other:?} is none of them"
             )))
         }
         Some(other) => bail!(
-            "the key holds {} on this Mac, and heimr set writes only single values",
-            match other.chars().next() {
-                Some('a' | 'e' | 'i' | 'o' | 'u') => format!("an {other}"),
-                _ => format!("a {other}"),
-            }
+            "the key holds a value of the type {other} on this Mac, which heimr set cannot write"
         ),
         None => guessed(text)?,
     })
+}
+
+fn json_argument(text: &str, ty: &str, given: bool) -> Result<Value> {
+    let shape = Shape::named(ty).unwrap_or(Shape::List);
+    let value = nested::from_json(text, shape).map_err(|why| {
+        let shown = cut(text);
+        crate::ui::wrong_use(if given {
+            format!("--type {ty} takes {}; {shown} is not one: {why}", shape.example())
+        } else {
+            let holds = if ty == "array" { "an array" } else { "a dictionary" };
+            format!(
+                "the key holds {holds} on this Mac, so heimr set needs {}; {shown} is not one: {why}",
+                shape.example()
+            )
+        })
+    })?;
+    if let Some(text) = nested::date_kept_as_text(&value) {
+        ui::note(&format!(
+            "{text} is kept as text; {{\"{}\": \"{text}\"}} in its place stores it as a date",
+            nested::DATE_KEY
+        ));
+    }
+    Ok(value)
+}
+
+fn data_argument(text: &str) -> Result<Vec<u8>> {
+    let shown = cut(text);
+    if nested::looks_like_hex(text) {
+        return Err(ui::wrong_use(format!(
+            "{shown} looks like hexadecimal digits; binary data is written as Base64"
+        )));
+    }
+    crate::values::data_from_text(text).map_err(|why| {
+        ui::wrong_use(format!(
+            "{shown} is {why}; binary data is written as Base64"
+        ))
+    })
+}
+
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(40) {
+        Some((at, _)) => format!("{:?}", format!("{}…", &text[..at])),
+        None => format!("{text:?}"),
+    }
 }
 
 fn all_digits(text: &str) -> bool {
@@ -84,7 +148,9 @@ fn guessed(text: &str) -> Result<Value> {
     } else if let Ok(i) = text.parse::<i64>() {
         Value::Integer(i.into())
     } else if all_digits(digits) {
-        bail!("{text} is out of range for an integer; pass --type string to store it as text")
+        return Err(ui::wrong_use(format!(
+            "{text} is out of range for an integer; pass --type string to store it as text"
+        )));
     } else if let Some(why) = comma_number(text, digits) {
         return Err(crate::ui::wrong_use(why));
     } else if let Some(r) = text.parse::<f64>().ok().filter(|_| text.contains('.')) {
@@ -98,6 +164,12 @@ fn guessed(text: &str) -> Result<Value> {
 fn keep_number_text(value: Value, text: &str) -> Value {
     let digits = text.strip_prefix('-').unwrap_or(text);
     match &value {
+        Value::String(_) if crate::values::date_from_text(text).is_ok() => {
+            ui::note(&format!(
+                "{text} is kept as text; --type date stores it as a date"
+            ));
+            value
+        }
         Value::Integer(_) if digits.len() > 1 && digits.starts_with('0') => {
             ui::note(&format!(
                 "{text} would lose its leading zeros as a number, so heimr keeps it as the text {text:?}; --type int stores the number"
@@ -136,9 +208,36 @@ pub struct Setting<'a> {
     pub ty: Option<&'a str>,
     pub host: bool,
     pub app: Option<&'a str>,
+    pub app_domain: Option<&'a str>,
+    pub sha256: Option<&'a str>,
 }
 
 impl<'a> Setting<'a> {
+    fn id(&self) -> EntryId {
+        let Setting {
+            domain,
+            key,
+            host,
+            app,
+            ..
+        } = *self;
+        let what = Unsetting {
+            domain,
+            key,
+            host,
+            app,
+        };
+        what.id()
+    }
+
+    fn area(&self) -> AreaKind {
+        if self.app.is_some() {
+            AreaKind::Apps
+        } else {
+            AreaKind::Defaults
+        }
+    }
+
     pub fn new(domain: &'a str, key: &'a str, value: &'a str) -> Self {
         Setting {
             domain,
@@ -147,6 +246,8 @@ impl<'a> Setting<'a> {
             ty: None,
             host: false,
             app: None,
+            app_domain: None,
+            sha256: None,
         }
     }
 
@@ -161,43 +262,132 @@ impl<'a> Setting<'a> {
     pub fn app(self, app: Option<&'a str>) -> Self {
         Setting { app, ..self }
     }
+
+    pub fn app_domain(self, app_domain: Option<&'a str>) -> Self {
+        Setting { app_domain, ..self }
+    }
+
+    pub fn sha256(self, sha256: Option<&'a str>) -> Self {
+        Setting { sha256, ..self }
+    }
+}
+
+fn managed_in(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    setting: &Setting,
+) -> Result<Option<&'static str>> {
+    if in_config(ctx, doc, setting)?.is_none() {
+        return Ok(None);
+    }
+    let from_base = ctx.config.from_base(&ctx.machine, &setting.id());
+    Ok(Some(if from_base { BASE_FILE } else { CONFIG_FILE }))
 }
 
 pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> Result<i32> {
-    let read_dom = setting_domain(ctx, &setting)?;
+    if setting.app.is_none() && setting.app_domain.is_some() {
+        return Err(ui::wrong_use(
+            "--domain says where the app after --app keeps its settings; without --app the domain is the first argument",
+        ));
+    }
+    if setting.app.is_none() && by_area::named(setting.domain).is_some() {
+        return by_area::set(ctx, state, &setting, to);
+    }
+    if setting.sha256.is_some() {
+        return Err(ui::wrong_use(by_area::SUM_FOR));
+    }
+    let Some(typed) = setting.app else {
+        return set_key(ctx, state, setting, None, to);
+    };
+    let section = app_section(ctx, typed, setting.app_domain)?;
+    let same = setting.domain == typed || setting.domain.is_empty();
+    let named = Setting {
+        domain: if same { "-" } else { setting.domain },
+        app: Some(&section.name),
+        ..setting
+    };
+    set_key(ctx, state, named, Some(&section), to)
+}
+
+fn app_section(ctx: &Ctx, app: &str, domain: Option<&str>) -> Result<AppSection> {
+    let Some(known) = app_domain(ctx, app) else {
+        return new_app::look_up(ctx, app, domain);
+    };
+    if domain.is_some_and(|d| d != known) {
+        return Err(ui::wrong_use(format!(
+            "[apps.{app}] in the repository names the domain {known}; change it there, or leave out --domain"
+        )));
+    }
+    let layers = ctx.config.all_layers();
+    let mut held = layers.iter().filter_map(|(_, layer)| layer.apps.get(app));
+    Ok(AppSection {
+        name: app.to_string(),
+        domain: known,
+        process: held.find_map(|a| a.process.clone()),
+        from: None,
+    })
+}
+
+fn to_store(ctx: &Ctx, key: &str, value: &Value) -> Result<toml_edit::Value> {
+    let stored = plistutil::plist_to_toml_edit(&ctx.contract_value(key, value.clone()))
+        .ok_or_else(|| anyhow!("the value {}", plistutil::unstorable(value)))?;
+    secrets::warn_before_writing(ctx, value);
+    Ok(stored)
+}
+
+fn set_key(
+    ctx: &Ctx,
+    state: &mut State,
+    setting: Setting,
+    app: Option<&AppSection>,
+    to: Option<&str>,
+) -> Result<i32> {
+    let read_dom = setting_domain(&setting, app)?;
+    let explicit: Option<Layer> = to.map(|l| ctx.layer_from(l)).transpose()?;
+    if !setting.host {
+        refuse_a_whole_domain(ctx, &read_dom, explicit.as_ref())?;
+    }
     let readable = crate::areas::defaults::try_read_domain(ctx.sys, &read_dom, setting.host);
+    let there = readable.is_some();
     let dict = readable.clone().unwrap_or_default();
     let like = dict.get(setting.key);
     let mut doc = ctx.load_doc()?;
-    let before = doc.clone();
-    let explicit: Option<Layer> = to.map(|l| ctx.layer_from(l)).transpose()?;
     let for_here = explicit.as_ref().is_none_or(|l| ctx.rank(l).is_some());
     let in_repo = repo_scalar(ctx, &doc, &setting)?.filter(|_| for_here);
+    let managed = managed_in(ctx, &doc, &setting)?;
     let held = like.filter(|_| for_here).or(in_repo.as_ref());
+    if held.is_none() && setting.ty.is_none() {
+        refuse_a_list(ctx, &doc, &setting, explicit.as_ref())?;
+    }
     let value = parse_value(setting.value, setting.ty, held)
-        .map_err(|e| with_a_way_out(e, &setting, &read_dom, held))?;
-    let tv = plistutil::plist_to_toml_edit(&ctx.contract_value(value.clone()))
-        .ok_or_else(|| anyhow!("value has no TOML form"))?;
-    let placed = match setting.app {
+        .map_err(|e| with_a_way_out(e, &setting, &read_dom, held, managed))?;
+    let tv = to_store(ctx, setting.key, &value)?;
+    let placed = match app {
         Some(a) => place_app_value(ctx, &mut doc, explicit.as_ref(), (a, setting.key), tv)?,
         None => place_default(ctx, &mut doc, explicit.as_ref(), &setting, tv)?,
     };
-    loads_for_every_mac(ctx, &before, &doc)?;
+    let raised = secrets::commands::raise_for_values(&mut doc, std::iter::once(&value))?;
     ctx.save_doc(&doc)?;
-    if for_here && setting.app.is_none() {
-        set_notes(ctx, &read_dom, setting.key, readable.as_ref());
+    raised.iter().for_each(|note| ui::note(note));
+    if let Some(app) = app.filter(|_| placed.section) {
+        new_app::tell(ctx, &placed.layer, app);
     }
-    if ctx.rank(&placed.layer).is_some() && readable.is_some() && placed.hidden.is_empty() {
-        let mac = like
-            .map(|v| Val::Plist(ctx.expand_value(v.clone())).canon())
-            .unwrap_or_else(|| Val::Absent.canon());
-        state.set(&placed.key, mac);
+    if for_here && (app.is_none() || placed.section) {
+        set_notes(
+            ctx,
+            (&read_dom, setting.host),
+            setting.key,
+            readable.as_ref(),
+        );
+    }
+    if ctx.rank(&placed.layer).is_some() && there && placed.hidden.is_empty() {
+        state.set(&placed.key, canon_here(ctx, setting.key, like));
         state.save(ctx.sys)?;
     }
-    let (after, apply) = what_the_mac_has(ctx, &placed, readable.is_some(), like, &value);
+    let (after, apply) = what_the_mac_has(ctx, &placed, there, like, (setting.key, &value));
     ui::note(&after);
     if apply {
-        ui::hint("heimr apply", "writes it to this Mac");
+        apply_hint(ctx, setting.area(), "heimr apply", "writes it to this Mac");
     }
     ui::done(
         Mark::Ok,
@@ -205,7 +395,7 @@ pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> 
             "Set {} {} = {} ({}) in {}.",
             read_dom,
             setting.key,
-            plistutil::short(&value),
+            secrets::veil::short(ctx, &value),
             plistutil::type_name(&value),
             placed.layer.label(),
         ),
@@ -213,31 +403,123 @@ pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> 
     Ok(0)
 }
 
+fn canon_here(ctx: &Ctx, key: &str, value: Option<&Value>) -> String {
+    let here = value.map(|v| Val::Plist(ctx.expand_value(key, v.clone())));
+    here.unwrap_or(Val::Absent).canon()
+}
+
+pub(crate) fn whole_file<'c>(
+    ctx: &'c Ctx,
+    domain: &str,
+    to: Option<&Layer>,
+) -> Option<(&'c str, &'c str)> {
+    let layers = match to.filter(|l| ctx.rank(l).is_none()) {
+        Some(Layer::Machine(m)) => ctx.config.chain_for(m),
+        Some(l) => vec![Layer::Shared, l.clone()],
+        None => ctx.chain(),
+    };
+    layers
+        .iter()
+        .rev()
+        .filter_map(|l| ctx.config.raw_layer(l))
+        .flat_map(|l| &l.defaults_whole)
+        .find(|(d, _)| crate::commands::same_domain(d, domain))
+        .map(|(d, file)| (d.as_str(), file.as_str()))
+}
+
+fn refuse_a_whole_domain(ctx: &Ctx, domain: &str, to: Option<&Layer>) -> Result<()> {
+    let Some((name, file)) = whole_file(ctx, domain, to) else {
+        return Ok(());
+    };
+    Err(crate::ui::wrong_use(format!(
+        "{name} is kept as a whole in {file}, and a single key beside it would be undone with every apply; change the setting on a Mac and run `heimr capture defaults {}`",
+        crate::output::shell_quote(name)
+    )))
+}
+
+fn named_kind(item: &Item, key: &str) -> Option<anyhow::Error> {
+    let kind = if crate::values::holds_data(item) {
+        "data"
+    } else if item.is_datetime() {
+        "date"
+    } else {
+        return None;
+    };
+    Some(anyhow!(
+        "{CONFIG_FILE} holds a {kind} value for {key}; pass --type {kind} for a new one, or another type to replace it"
+    ))
+}
+
+fn refuse_a_list(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    setting: &Setting,
+    explicit: Option<&Layer>,
+) -> Result<()> {
+    let Setting {
+        domain, key, host, ..
+    } = *setting;
+    let path = match setting.app {
+        Some(a) => vec!["apps", a, "values"],
+        None => vec![section(host), domain],
+    };
+    let single = match explicit {
+        Some(l) => tomlutil::layer_table_ref(doc, l)
+            .and_then(|t| tomlutil::nested_ref(t, &path))
+            .and_then(|t| t.get(key))
+            .map(|i| named_kind(i, key).map_or(Ok(i), Err))
+            .transpose()?
+            .is_none_or(|i| !(i.is_array() || i.is_table_like() || i.is_array_of_tables())),
+        None => {
+            let found = in_config(ctx, doc, setting)?;
+            !matches!(found, Some(Value::Array(_) | Value::Dictionary(_)))
+        }
+    };
+    if single {
+        return Ok(());
+    }
+    if explicit.is_none() && ctx.config.from_base(&ctx.machine, &setting.id()) {
+        let path: Vec<String> = path
+            .iter()
+            .map(|p| toml_edit::Key::new(*p).to_string())
+            .collect();
+        return Err(ui::wrong_use(format!(
+            "{BASE_FILE} holds a list or a table for {key}, and heimr set replaces it only as a whole; pass --type list or --type dict and the new value as JSON, which goes under [{}] in {CONFIG_FILE}, or another --type for a single value there",
+            path.join(".")
+        )));
+    }
+    Err(ui::wrong_use(format!("{CONFIG_FILE} holds a list or a table for {key}, and heimr set replaces it only as a whole; pass --type list or --type dict and the new value as JSON, or another --type for a single value")))
+}
+
 fn with_a_way_out(
     e: anyhow::Error,
     setting: &Setting,
     domain: &str,
     held: Option<&Value>,
+    managed: Option<&str>,
 ) -> anyhow::Error {
     let empty = match held.filter(|_| setting.ty.is_none()) {
         Some(Value::Array(_)) => "[]",
         Some(Value::Dictionary(_)) => "{}",
-        Some(Value::Date(_) | Value::Data(_)) => {
-            return anyhow!("{e}; heimr stores no dates or binary data in {CONFIG_FILE}, but a file under [defaults_whole] can hold the whole domain");
-        }
         _ => return e,
     };
-    if setting.app.is_some() {
-        return anyhow!("{e}; the values of an app can't hold lists or tables");
-    }
-    let section = if setting.host {
-        "defaults_host"
-    } else {
-        "defaults"
+    let area = setting.area().name();
+    let section = match setting.app {
+        Some(app) => format!("apps.{}.values", toml_edit::Key::new(app)),
+        None if setting.host => format!("defaults_host.\"{domain}\""),
+        None => format!("defaults.\"{domain}\""),
     };
     let key = toml_edit::Key::new(setting.key);
-    let entry = crate::output::shell_quote(&format!("{domain}/{}", setting.key));
-    anyhow!("{e}; add the line `{key} = {empty}` under [{section}.\"{domain}\"] in {CONFIG_FILE}, then `heimr capture defaults {entry}` fills in the Mac's value")
+    let holder = setting.app.unwrap_or(domain);
+    let entry = crate::output::quoted_names(&[format!("{holder}/{}", setting.key)]);
+    let capture = format!("heimr capture {area} {entry}");
+    if managed == Some(BASE_FILE) {
+        return ui::wrong_use(format!("{e}; {BASE_FILE} has `{key}`, so write one under [{section}] in {CONFIG_FILE}, or take the Mac's value with `{capture}`"));
+    }
+    if managed.is_some() {
+        return ui::wrong_use(format!("{e}; {CONFIG_FILE} already has `{key}`, so change it there, or take the Mac's value with `{capture}`"));
+    }
+    ui::wrong_use(format!("{e}; add the line `{key} = {empty}` under [{section}] in {CONFIG_FILE}, then `{capture}` fills in the Mac's value"))
 }
 
 pub fn unknown_domain_note(ctx: &Ctx, domain: &str) -> String {
@@ -264,9 +546,18 @@ pub fn unknown_domain_note(ctx: &Ctx, domain: &str) -> String {
     )
 }
 
-fn set_notes(ctx: &Ctx, domain: &str, key: &str, readable: Option<&plist::Dictionary>) {
+fn set_notes(
+    ctx: &Ctx,
+    (domain, host): (&str, bool),
+    key: &str,
+    readable: Option<&plist::Dictionary>,
+) {
     if readable.is_some_and(|d| d.is_empty()) {
-        ui::note(&unknown_domain_note(ctx, domain));
+        ui::note(&if host {
+            format!("this Mac has no settings of its own for {domain} under --host yet")
+        } else {
+            unknown_domain_note(ctx, domain)
+        });
     }
     let global = matches!(domain, "NSGlobalDomain" | ".GlobalPreferences" | "-g");
     let friendly = crate::areas::appearance::KEYS
@@ -290,25 +581,31 @@ fn app_domain(ctx: &Ctx, app: &str) -> Option<String> {
     })
 }
 
-fn setting_domain(ctx: &Ctx, setting: &Setting) -> Result<String> {
-    let Setting { domain, app, .. } = *setting;
+fn refuse_no_domain(domain: &str) -> Result<()> {
+    if crate::areas::defaults::valid_domain(domain) {
+        return Ok(());
+    }
+    Err(ui::wrong_use(format!(
+        "{domain:?} is not a preference domain (no paths, no leading -, ~ or .)"
+    )))
+}
+
+fn setting_domain(setting: &Setting, app: Option<&AppSection>) -> Result<String> {
+    let domain = setting.domain;
     let read_dom = match app {
-        Some(a) => {
-            let d = app_domain(ctx, a).ok_or_else(|| {
-                anyhow!("no [apps.{a}] section in {CONFIG_FILE}; add one with domain = \"…\" first")
-            })?;
-            if !(domain.is_empty() || domain == "-" || domain == a || domain == d) {
+        Some(AppSection {
+            name, domain: d, ..
+        }) => {
+            if !(domain == "-" || domain == name || domain == d) {
                 return Err(crate::ui::wrong_use(format!(
-                    "with --app {a}, the first argument is the app's name or its domain {d}, and {domain:?} is neither"
+                    "with --app {name}, the first argument is the app's name or its domain {d}, and {domain:?} is neither"
                 )));
             }
-            d
+            d.clone()
         }
         None => domain.to_string(),
     };
-    if !crate::areas::defaults::valid_domain(&read_dom) {
-        bail!("{read_dom:?} is not a preference domain (no paths, no leading -, ~ or .)");
-    }
+    refuse_no_domain(&read_dom)?;
     Ok(read_dom)
 }
 
@@ -317,44 +614,45 @@ fn repo_scalar(
     doc: &toml_edit::DocumentMut,
     setting: &Setting,
 ) -> Result<Option<Value>> {
+    let found = in_config(ctx, doc, setting)?;
+    Ok(found.filter(|v| !matches!(v, Value::Array(_) | Value::Dictionary(_))))
+}
+
+fn in_config(ctx: &Ctx, doc: &toml_edit::DocumentMut, setting: &Setting) -> Result<Option<Value>> {
     let Setting {
-        domain,
-        key,
-        host,
-        app,
-        ..
+        domain, key, host, ..
     } = *setting;
-    let found = match app {
-        Some(a) => resolved_app(ctx, doc, a, key)?,
-        None => resolved(ctx, doc, domain, key, host)?,
-    };
-    Ok(found.filter(|v| {
-        matches!(
-            v,
-            Value::Boolean(_) | Value::Integer(_) | Value::Real(_) | Value::String(_)
-        )
-    }))
+    match setting.app {
+        Some(a) => resolved_app(ctx, doc, a, key),
+        None => resolved(ctx, doc, domain, key, host),
+    }
 }
 
 struct Placed {
     layer: Layer,
     key: String,
     hidden: Vec<String>,
+    section: bool,
 }
 
 fn place_app_value(
     ctx: &Ctx,
     doc: &mut toml_edit::DocumentMut,
     explicit: Option<&Layer>,
-    (a, key): (&str, &str),
+    (app, key): (&AppSection, &str),
     tv: toml_edit::Value,
 ) -> Result<Placed> {
+    let a = app.name.as_str();
     let layer = crate::areas::apps::target(ctx, doc, explicit, a, key);
+    let section = new_app::put_section(ctx, doc, &layer, app)?;
     let lt =
         tomlutil::layer_table_mut(doc, &layer, true).ok_or_else(|| anyhow!("cannot open layer"))?;
     let vt = tomlutil::nested_mut(lt, &["apps", a, "values"], true)
         .ok_or_else(|| anyhow!("[apps.{a}.values] is not a table"))?;
-    tomlutil::put(vt, key, Item::Value(tv));
+    let set = tv.to_string();
+    nested::settle(vt, key, tv);
+    tomlutil::remove_reset(doc, &layer, &app.domain, key);
+    refuse_value_and_reset(ctx, doc, (&app.domain, key), false)?;
     let entry_key = EntryId::AppValue {
         app: a.to_string(),
         key: key.to_string(),
@@ -374,13 +672,14 @@ fn place_app_value(
                 .collect(),
         );
         if !hidden.is_empty() {
-            hidden_note(&hidden, "value", resolved_app(ctx, doc, a, key)?);
+            hidden_note(ctx, &hidden, "value", resolved_app(ctx, doc, a, key)?, &set);
         }
     }
     Ok(Placed {
         layer,
         key: entry_key,
         hidden,
+        section,
     })
 }
 
@@ -403,10 +702,9 @@ fn place_default(
         domain,
         key,
     };
-    tomlutil::set_default(doc, &layer, at, tv)?;
-    if !host {
-        tomlutil::remove_reset(doc, &layer, domain, key);
-    }
+    let set = tv.to_string();
+    nested::settle_default(doc, &layer, at, tv)?;
+    tomlutil::remove_reset_of(doc, &layer, at);
     let entry_key = EntryId::Default {
         host,
         domain: domain.to_string(),
@@ -419,17 +717,24 @@ fn place_default(
             hidden = or_above(defined_above(ctx, doc, &layer, at, false));
         }
         if !hidden.is_empty() {
-            hidden_note(&hidden, "key", resolved(ctx, doc, domain, key, host)?);
+            hidden_note(
+                ctx,
+                &hidden,
+                "key",
+                resolved(ctx, doc, domain, key, host)?,
+                &set,
+            );
         }
     }
     Ok(Placed {
         layer,
         key: entry_key,
         hidden,
+        section: false,
     })
 }
 
-fn hidden_note(hidden: &[String], what: &str, now: Option<Value>) {
+fn hidden_note(ctx: &Ctx, hidden: &[String], what: &str, now: Option<Value>, set: &str) {
     ui::note(&format!(
         "{} {} this {what} for this Mac, so it {}",
         hidden.join(", "),
@@ -439,7 +744,10 @@ fn hidden_note(hidden: &[String], what: &str, now: Option<Value>) {
             "decide"
         },
         now.as_ref()
-            .map(|v| format!("keeps {}", plistutil::short(v)))
+            .map(|v| {
+                let login = crate::agent::login_suffix(&plistutil::canon(v), set);
+                format!("keeps {}{login}", secrets::veil::short(ctx, v))
+            })
             .unwrap_or_else(|| "stays absent".to_string())
     ));
 }
@@ -449,7 +757,7 @@ fn what_the_mac_has(
     placed: &Placed,
     readable: bool,
     like: Option<&Value>,
-    value: &Value,
+    (key, value): (&str, &Value),
 ) -> (String, bool) {
     if ctx.rank(&placed.layer).is_none() {
         return (
@@ -474,13 +782,18 @@ fn what_the_mac_has(
         );
     }
     match like {
-        Some(v)
-            if plistutil::canon(&ctx.expand_value(v.clone()))
-                == plistutil::canon(&ctx.expand_value(value.clone())) =>
-        {
-            ("the Mac already has it".to_string(), false)
+        Some(v) => {
+            let full = |v: &Value| plistutil::canon(&ctx.expand_value(key, v.clone()));
+            let (mac, new) = (full(v), full(value));
+            if mac == new {
+                return ("the Mac already has it".to_string(), false);
+            }
+            let login = crate::agent::login_suffix(&mac, &new);
+            (
+                format!("the Mac has {}{login}", secrets::veil::short(ctx, v)),
+                true,
+            )
         }
-        Some(v) => (format!("the Mac has {}", plistutil::short(v)), true),
         None => ("the Mac does not have the key yet".to_string(), true),
     }
 }
@@ -494,6 +807,20 @@ pub struct Unsetting<'a> {
 }
 
 impl Unsetting<'_> {
+    fn id(&self) -> EntryId {
+        match self.app {
+            Some(a) => EntryId::AppValue {
+                app: a.to_string(),
+                key: self.key.to_string(),
+            },
+            None => EntryId::Default {
+                host: self.host,
+                domain: self.domain.to_string(),
+                key: self.key.to_string(),
+            },
+        }
+    }
+
     fn remove_in(&self, doc: &mut toml_edit::DocumentMut, layer: &Layer) -> bool {
         match self.app {
             Some(a) => tomlutil::layer_table_mut(doc, layer, false)
@@ -501,18 +828,22 @@ impl Unsetting<'_> {
                 .map(|vt| vt.remove(self.key).is_some())
                 .unwrap_or(false),
             None => {
-                let section = section(self.host);
-                let value = tomlutil::remove_default(doc, layer, section, self.domain, self.key);
-                let reset = !self.host && tomlutil::remove_reset(doc, layer, self.domain, self.key);
-                value || reset
+                let at = tomlutil::DefaultsKey {
+                    section: section(self.host),
+                    domain: self.domain,
+                    key: self.key,
+                };
+                let value = tomlutil::remove_default(doc, layer, at.section, at.domain, at.key);
+                tomlutil::remove_reset_of(doc, layer, at) || value
             }
         }
     }
 
-    fn held_in(&self, doc: &toml_edit::DocumentMut, layer: &Layer) -> bool {
-        let Some(t) = tomlutil::layer_table_ref(doc, layer) else {
-            return false;
-        };
+    fn held_in(&self, ctx: &Ctx, doc: &toml_edit::DocumentMut, layer: &Layer) -> bool {
+        ctx.table(doc, layer).is_some_and(|t| self.held_by(t))
+    }
+
+    fn held_by(&self, t: &dyn TableLike) -> bool {
         match self.app {
             Some(a) => tomlutil::nested_ref(t, &["apps", a, "values"])
                 .is_some_and(|vt| vt.contains_key(self.key)),
@@ -520,28 +851,179 @@ impl Unsetting<'_> {
         }
     }
 
+    fn left_note(&self, ctx: &Ctx, doc: &toml_edit::DocumentMut) -> Result<Option<String>> {
+        let now = match self.app {
+            Some(a) => resolved_app(ctx, doc, a, self.key)?,
+            None => resolved(ctx, doc, self.domain, self.key, self.host)?,
+        };
+        let reset = self.app.is_none()
+            && desired_here(ctx, doc)?
+                .resets(self.host)
+                .get(self.domain)
+                .is_some_and(|keys| keys.iter().any(|k| k == self.key));
+        if now.is_none() && !reset {
+            return Ok(None);
+        }
+        let holds = |l: &&Layer| {
+            ctx.table(doc, l).is_some_and(|t| match self.app {
+                Some(a) => tomlutil::nested_ref(t, &["apps", a, "values"])
+                    .is_some_and(|v| v.contains_key(self.key)),
+                None if now.is_none() => tomlutil::reset_section(section(self.host))
+                    .is_some_and(|resets| tomlutil::array_has(t, &[resets], self.domain, self.key)),
+                None => tomlutil::nested_ref(t, &[section(self.host), self.domain])
+                    .is_some_and(|v| v.contains_key(self.key)),
+            })
+        };
+        let chain = ctx.chain();
+        let layers: Vec<String> = chain.iter().filter(holds).map(Layer::label).collect();
+        let one = layers.len() == 1;
+        let (verb, result) = match &now {
+            Some(v) => (
+                if one { "sets" } else { "set" },
+                gets(ctx, &secrets::veil::short(ctx, v)),
+            ),
+            None => (if one { "resets" } else { "reset" }, gets_nothing(ctx)),
+        };
+        Ok(Some(format!(
+            "{} still {verb} it, so {result}",
+            layers.join(", ")
+        )))
+    }
+
+    fn checked(&self, ctx: &Ctx) -> Result<()> {
+        let Unsetting { domain, app, .. } = *self;
+        let Some(a) = app else {
+            return Ok(());
+        };
+        let d = app_domain(ctx, a).unwrap_or_default();
+        if domain.is_empty() || domain == "-" || domain == a || (!d.is_empty() && domain == d) {
+            return Ok(());
+        }
+        Err(crate::ui::wrong_use(format!(
+            "with --app {a}, the first argument is the app's name or its domain, and {domain:?} is neither"
+        )))
+    }
+
+    fn domain_here(&self, ctx: &Ctx) -> String {
+        match self.app {
+            Some(a) => app_domain(ctx, a).unwrap_or_default(),
+            None => self.domain.to_string(),
+        }
+    }
+
+    fn taken_over(
+        &self,
+        ctx: &Ctx,
+        doc: &toml_edit::DocumentMut,
+    ) -> Result<Option<(EntryId, String)>> {
+        let config = parsed(ctx, doc)?;
+        let d = config.desired_for(&ctx.machine)?;
+        let domain = self.domain_here(ctx);
+        let Some(id) = crate::precedence::writers(&d, &domain, self.key).pop() else {
+            return Ok(None);
+        };
+        let place = section_of(&d, &id);
+        let from = if config.from_base(&ctx.machine, &id) {
+            format!("{place} in {}", Layer::Base.label())
+        } else {
+            place
+        };
+        let absent = Some(crate::areas::ABSENT.to_string());
+        let result = if crate::areas::entry_value(&d, &id) == absent {
+            gets_nothing(ctx)
+        } else {
+            let value = single_value(&d, &id).map(|v| secrets::veil::short(ctx, &v));
+            gets(ctx, value.as_deref().unwrap_or("what it says there"))
+        };
+        Ok(Some((id, format!("{from} still decides it, so {result}"))))
+    }
+
     fn named(&self) -> String {
         match self.app {
             Some(a) => format!("{a} {}", self.key),
+            None if self.host => format!("{} {} (host)", self.domain, self.key),
             None => format!("{} {}", self.domain, self.key),
         }
     }
 
-    fn command(&self, layer: &Layer) -> String {
-        let mut words = vec!["heimr unset".to_string()];
-        words.push(crate::output::shell_quote(self.domain));
-        words.push(crate::output::shell_quote(self.key));
-        if self.host {
-            words.push("--host".into());
+    pub(crate) fn command(&self, layer: &Layer) -> String {
+        let quoted = crate::output::shell_quote;
+        let host = if self.host { " --host" } else { "" };
+        let app = self.app.map(|a| format!(" --app {}", quoted(a)));
+        let app = app.unwrap_or_default();
+        let options = format!("{host}{app} --to {}", quoted(&layer.label()));
+        crate::output::named_command("heimr unset", &[self.domain, self.key], &options)
+    }
+}
+
+fn gets(ctx: &Ctx, value: &str) -> String {
+    if ctx.only_controls() {
+        format!("the Macs that use it get {value}")
+    } else {
+        format!("this Mac gets {value}")
+    }
+}
+
+fn gets_nothing(ctx: &Ctx) -> String {
+    let place = if ctx.only_controls() {
+        "the Macs that use it"
+    } else {
+        "this Mac"
+    };
+    format!("the key must be absent on {place}")
+}
+
+fn why_base_keeps(ctx: &Ctx, what: &Unsetting) -> String {
+    let base = Layer::Base.label();
+    let id = what.id();
+    let here = &ctx.desired;
+    if crate::areas::entry_value(here, &id).is_none() {
+        let domain = what.domain_here(ctx);
+        let deciding = crate::precedence::writers(here, &domain, what.key);
+        let by = deciding.first().map(|id| section_of(here, id));
+        return format!(
+            "{base} sets it, but {} not get that value, because {} decides over it; nothing was changed",
+            if ctx.only_controls() {
+                "the Macs that use it do"
+            } else {
+                "this Mac does"
+            },
+            by.unwrap_or_else(|| "another part of heimr.toml".to_string())
+        );
+    }
+    let domain = what.domain_here(ctx);
+    let words = [domain.as_str(), what.key];
+    let host = if what.host { " --host" } else { "" };
+    let reset = format!(
+        ", `{}` lets this repository delete the key",
+        crate::output::named_command("heimr reset", &words, host)
+    );
+    format!(
+        "it comes from {base}; {BASE_FILE} is a copy of another repository, so nothing was changed, and the next copy brings it again. `heimr set` gives it another value here{reset}, and to drop it for every project, take it out of the base"
+    )
+}
+
+fn single_value(d: &crate::config::Desired, id: &EntryId) -> Option<Value> {
+    let found = match id {
+        EntryId::Default { host, domain, key } => {
+            d.defaults.get(&(domain.clone(), *host))?.get(key)?
         }
-        if let Some(a) = self.app {
-            words.push(format!("--app {}", crate::output::shell_quote(a)));
+        EntryId::AppValue { app, key } => d.apps.get(app)?.values.get(key)?,
+        _ => return None,
+    };
+    plistutil::toml_to_plist(found)
+}
+
+fn section_of(d: &crate::config::Desired, id: &EntryId) -> String {
+    match id {
+        EntryId::AppValue { app, .. } => format!("[apps.{}.values]", toml_edit::Key::new(app)),
+        EntryId::Default { host, .. } => {
+            let absent = crate::areas::entry_value(d, id);
+            let reset = absent.as_deref() == Some(crate::areas::ABSENT);
+            let resets = tomlutil::reset_section(section(*host)).filter(|_| reset);
+            format!("[{}]", resets.unwrap_or(section(*host)))
         }
-        words.push(format!(
-            "--to {}",
-            crate::output::shell_quote(&layer.label())
-        ));
-        words.join(" ")
+        _ => format!("[{}]", id.area()),
     }
 }
 
@@ -549,13 +1031,16 @@ fn not_set(ctx: &Ctx, doc: &toml_edit::DocumentMut, what: &Unsetting, tried: &[L
     let elsewhere: Vec<Layer> = ctx
         .every_layer()
         .into_iter()
-        .filter(|l| !tried.contains(l) && what.held_in(doc, l))
+        .filter(|l| !tried.contains(l) && what.held_in(ctx, doc, l))
         .collect();
     let place = match tried {
         [one] => one.label(),
         _ => "the layers of this Mac".to_string(),
     };
-    let why = if elsewhere.is_empty() {
+    let set_here = elsewhere.iter().any(|l| ctx.rank(l).is_some());
+    let why = if what.held_in(ctx, doc, &Layer::Base) && !set_here {
+        why_base_keeps(ctx, what)
+    } else if elsewhere.is_empty() {
         "nothing was changed".to_string()
     } else {
         format!(
@@ -575,34 +1060,30 @@ fn not_set(ctx: &Ctx, doc: &toml_edit::DocumentMut, what: &Unsetting, tried: &[L
     4
 }
 
-pub fn unset(ctx: &Ctx, domain: &str, key: &str, host: bool, app: Option<&str>) -> Result<i32> {
-    unset_in(
-        ctx,
-        Unsetting {
-            domain,
-            key,
-            host,
-            app,
-        },
-        None,
-    )
+pub fn unset(ctx: &Ctx, state: &mut State, what: Unsetting) -> Result<i32> {
+    unset_in(ctx, state, what, None)
 }
 
-pub fn unset_in(ctx: &Ctx, what: Unsetting, to: Option<&str>) -> Result<i32> {
-    let Unsetting { domain, app, .. } = what;
-    if let Some(a) = app {
-        let d = app_domain(ctx, a).unwrap_or_default();
-        if !(domain.is_empty() || domain == "-" || domain == a || (!d.is_empty() && domain == d)) {
-            return Err(crate::ui::wrong_use(format!(
-                "with --app {a}, the first argument is the app's name or its domain, and {domain:?} is neither"
-            )));
-        }
+pub fn unset_in(ctx: &Ctx, state: &mut State, what: Unsetting, to: Option<&str>) -> Result<i32> {
+    if what.app.is_none() && by_area::named(what.domain).is_some() {
+        return by_area::unset(ctx, state, &what, to);
     }
+    if what.key.is_empty() {
+        return Err(ui::wrong_use(
+            "name the key as well, as in `heimr unset com.apple.dock tilesize`",
+        ));
+    }
+    unset_key(ctx, state, what, to)
+}
+
+fn unset_key(ctx: &Ctx, state: &mut State, what: Unsetting, to: Option<&str>) -> Result<i32> {
+    what.checked(ctx)?;
     let mut doc = ctx.load_doc()?;
     let tried: Vec<Layer> = match to {
         Some(l) => vec![ctx.existing_layer(l)?],
-        None => ctx.chain().into_iter().rev().collect(),
+        None => ctx.own_chain().into_iter().rev().collect(),
     };
+    let decider = crate::layers::deciding(&ctx.chain(), &|l| what.held_in(ctx, &doc, l));
     let removed: Vec<String> = tried
         .iter()
         .filter(|layer| what.remove_in(&mut doc, layer))
@@ -611,16 +1092,87 @@ pub fn unset_in(ctx: &Ctx, what: Unsetting, to: Option<&str>) -> Result<i32> {
     if removed.is_empty() {
         return Ok(not_set(ctx, &doc, &what, &tried));
     }
+    let left = what.left_note(ctx, &doc)?;
+    let over = match &left {
+        None if !what.host => what.taken_over(ctx, &doc)?,
+        _ => None,
+    };
+    let decided = decider.is_some_and(|l| removed.contains(&l.label()));
+    if decided && left.is_some() {
+        crate::commands::settle_capture(ctx, state, &what.id());
+    }
     ctx.save_doc(&doc)?;
+    if decided && left.is_none() {
+        hand_over(ctx, state, &what.id(), over.as_ref().map(|(id, _)| id));
+    }
+    let used = ctx.chain().iter().any(|l| removed.contains(&l.label()));
+    let (now, left) = match over {
+        Some((id, note)) => (id, Some(note)),
+        None => (what.id(), left),
+    };
+    let next = match &left {
+        Some(_) if used => crate::commands::settle_entry(ctx, state, &now)?,
+        _ => None,
+    };
+    state.save(ctx.sys)?;
     if to.is_none() && removed.len() > 1 {
         ui::note("it was set in several layers and is gone from all of them; --to <layer> removes it from one");
     }
-    ui::note("the key is no longer managed; the Mac keeps its value");
+    match left {
+        _ if !used => ui::note("this Mac did not use that layer, so nothing changes here"),
+        Some(note) => {
+            ui::note(&note);
+            hint_after_unset(ctx, &now, next);
+        }
+        None if ctx.only_controls() => {
+            ui::note("the key is no longer managed; the Macs keep their values");
+        }
+        None => ui::note("the key is no longer managed; the Mac keeps its value"),
+    }
     ui::done(
         Mark::Ok,
         &format!("Removed {} from {}.", what.named(), removed.join(", ")),
     );
     Ok(0)
+}
+
+fn hand_over(ctx: &Ctx, state: &mut State, from: &EntryId, to: Option<&EntryId>) {
+    let before = state.get(&from.key()).map(String::from);
+    let wrote = state.taken_back(&from.key()).map(String::from);
+    state.forget(&from.key());
+    let new = to.filter(|id| crate::areas::entry_value(&ctx.desired, id).is_none());
+    match (new, before) {
+        (Some(id), Some(value)) => {
+            state.set(&id.key(), value);
+            if let Some(wrote) = wrote {
+                state.take_back(&id.key(), wrote);
+            }
+        }
+        (Some(id), None) => state.forget(&id.key()),
+        (None, _) => {}
+    }
+}
+
+pub(crate) fn hint_after_unset(ctx: &Ctx, id: &EntryId, next: Option<Status>) {
+    match next {
+        Some(Status::InSync) => {}
+        Some(Status::New | Status::Conflict | Status::Capture) => apply_hint(
+            ctx,
+            id.area(),
+            &format!(
+                "heimr apply {} {}",
+                id.area(),
+                crate::output::quoted_names(&[id.to_string()])
+            ),
+            "writes it to this Mac",
+        ),
+        _ => apply_hint(
+            ctx,
+            id.area(),
+            "heimr plan",
+            "shows what apply would change on this Mac",
+        ),
+    }
 }
 
 pub fn reset(
@@ -630,55 +1182,212 @@ pub fn reset(
     key: &str,
     to: Option<&str>,
 ) -> Result<i32> {
-    if !crate::areas::defaults::valid_domain(domain) {
-        bail!("{domain:?} is not a preference domain (no paths, no leading -, ~ or .)");
-    }
+    let what = Unsetting {
+        domain,
+        key,
+        host: false,
+        app: None,
+    };
+    reset_key(ctx, state, &what, to)
+}
+
+pub fn reset_key(ctx: &Ctx, state: &mut State, what: &Unsetting, to: Option<&str>) -> Result<i32> {
+    let Unsetting {
+        domain, key, host, ..
+    } = *what;
+    by_area::refuse_reset(domain, key)?;
+    refuse_no_domain(domain)?;
     let mut doc = ctx.load_doc()?;
-    let layer = match to {
-        Some(l) => ctx.layer_from(l)?,
-        None => crate::areas::place(ctx, &doc, None, &|t| {
-            tomlutil::sets_default(t, "defaults", domain, key)
-        }),
-    };
-    tomlutil::remove_default(&mut doc, &layer, "defaults", domain, key);
-    tomlutil::push_reset(&mut doc, &layer, domain, key)?;
-    let applies_here = ctx.rank(&layer).is_some();
-    let kept = if applies_here {
-        resolved(ctx, &doc, domain, key, false)?
+    let names = if host {
+        BTreeSet::new()
     } else {
-        None
+        apps_of(ctx, domain)
     };
+    let mut in_apps = values_of_apps(&names, domain, key);
     let at = tomlutil::DefaultsKey {
-        section: "defaults",
+        section: section(host),
         domain,
         key,
     };
+    let layer = match to {
+        Some(l) => ctx.layer_from(l)?,
+        None => crate::areas::place(ctx, &doc, None, &|t| {
+            let look = reset_look::held_by(t, what);
+            look || what.held_by(t) || in_apps.iter().any(|v| v.held_by(t))
+        }),
+    };
+    if !host {
+        refuse_a_whole_domain(ctx, domain, Some(&layer))?;
+    }
+    tomlutil::remove_default(&mut doc, &layer, at.section, domain, key);
+    in_apps.retain(|v| v.remove_in(&mut doc, &layer));
+    tomlutil::push_reset_of(&mut doc, &layer, at)?;
+    if !host {
+        refuse_value_and_reset(ctx, &doc, (domain, key), true)?;
+    }
+    let look = reset_look::before_reset(ctx, &mut doc, &layer, what)?;
+    let raised = host && crate::secrets::commands::raise_requires(&mut doc)?;
+    let applies_here = ctx.rank(&layer).is_some();
+    let kept = if applies_here {
+        resolved(ctx, &doc, domain, key, host)?
+    } else {
+        None
+    };
     let above = reset_decided_above(ctx, &doc, &layer, at, kept.as_ref())?;
     ctx.save_doc(&doc)?;
-    let readable = crate::areas::defaults::try_read_domain(ctx.sys, domain, false);
+    if raised {
+        ui::note(&requires_note());
+    }
+    left_the_apps(ctx, state, &doc, &layer, &in_apps)?;
+    reset_look::tell_gone(ctx, state, &doc, (&layer, look))?;
+    tell_reset(ctx, state, at, applies_here, (kept.is_some(), &above))?;
+    ui::done(
+        Mark::Ok,
+        &format!(
+            "{} must be absent (factory setting), recorded in {}.",
+            what.named(),
+            layer.label()
+        ),
+    );
+    Ok(0)
+}
+
+pub(crate) fn requires_note() -> String {
+    format!(
+        "{CONFIG_FILE} now says requires = \"{}\", because an older heimr does not know [defaults_host_reset]",
+        crate::secrets::commands::NEEDS
+    )
+}
+
+fn tell_reset(
+    ctx: &Ctx,
+    state: &mut State,
+    at: tomlutil::DefaultsKey,
+    applies_here: bool,
+    (kept, above): (bool, &[String]),
+) -> Result<()> {
+    let host = at.section == section(true);
+    let readable = crate::areas::defaults::try_read_domain(ctx.sys, at.domain, host);
     let mac = readable
         .as_ref()
-        .and_then(|d| d.get(key))
-        .map(|v| Val::Plist(ctx.expand_value(v.clone())).canon());
+        .and_then(|d| d.get(at.key))
+        .map(|v| Val::Plist(ctx.expand_value(at.key, v.clone())).canon());
     if applies_here && readable.is_some() && above.is_empty() {
         record_reset(ctx, state, at, mac.clone())?;
     }
     if !applies_here {
         ui::note("this Mac does not use that layer; the Macs that use it delete the key");
-    } else if kept.is_some() {
+    } else if kept {
         ui::note("this Mac keeps the value from the layer above");
+    } else if let Some(off) = crate::commands::switched_off(ctx, AreaKind::Defaults) {
+        ui::note(&off);
     } else if mac.is_some() {
         ui::note("the Mac has a value");
         ui::hint("heimr apply", "deletes it on this Mac");
     }
-    ui::done(
-        Mark::Ok,
-        &format!(
-            "{domain} {key} must be absent (factory setting), recorded in {}.",
+    Ok(())
+}
+
+fn apps_of(ctx: &Ctx, domain: &str) -> BTreeSet<String> {
+    ctx.config
+        .all_layers()
+        .into_iter()
+        .flat_map(|(_, l)| l.apps.keys())
+        .filter(|name| app_domain(ctx, name).as_deref() == Some(domain))
+        .cloned()
+        .collect()
+}
+
+fn values_of_apps<'a>(
+    names: &'a BTreeSet<String>,
+    domain: &'a str,
+    key: &'a str,
+) -> Vec<Unsetting<'a>> {
+    names
+        .iter()
+        .map(|name| Unsetting {
+            domain,
+            key,
+            host: false,
+            app: Some(name),
+        })
+        .collect()
+}
+
+fn left_the_apps(
+    ctx: &Ctx,
+    state: &mut State,
+    doc: &toml_edit::DocumentMut,
+    layer: &Layer,
+    gone: &[Unsetting],
+) -> Result<()> {
+    for value in gone {
+        let Some(app) = value.app else {
+            continue;
+        };
+        ui::note(&format!(
+            "the value under [apps.{app}.values] in {} is gone, because it would undo the reset",
             layer.label()
-        ),
-    );
-    Ok(0)
+        ));
+        if resolved_app(ctx, doc, app, value.key)?.is_none() {
+            state.forget(&value.id().key());
+            state.save(ctx.sys)?;
+        }
+    }
+    Ok(())
+}
+
+fn refuse_value_and_reset(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    (domain, key): (&str, &str),
+    resetting: bool,
+) -> Result<()> {
+    let config = parsed(ctx, doc)?;
+    let mut machines = config.managed_machines();
+    if !machines.contains(&ctx.machine) {
+        machines.push(ctx.machine.clone());
+    }
+    for m in machines {
+        let Ok(d) = config.desired_for(&m) else {
+            continue;
+        };
+        let Some(app) = d.app_undoing_reset(domain, key) else {
+            continue;
+        };
+        let other = Unsetting {
+            domain,
+            key,
+            host: false,
+            app: resetting.then_some(app.name.as_str()),
+        };
+        let holds = |t: &dyn TableLike| {
+            if resetting {
+                other.held_by(t)
+            } else {
+                tomlutil::array_has(t, &["defaults_reset"], domain, key)
+            }
+        };
+        let commands: Vec<String> = config
+            .chain_for(&m)
+            .iter()
+            .filter(|l| tomlutil::layer_table_ref(doc, l).is_some_and(holds))
+            .map(|l| format!("`{}`", other.command(l)))
+            .collect();
+        if commands.is_empty() {
+            continue;
+        }
+        let has = if resetting {
+            format!("a value under [apps.{}.values]", app.name)
+        } else {
+            "a reset under [defaults_reset]".to_string()
+        };
+        return Err(crate::ui::wrong_use(format!(
+            "nothing was changed: {domain} {key} has {has} for {m} as well, so heimr apply would delete the key and write it again in turn; take that out first with {}",
+            commands.join(" and ")
+        )));
+    }
+    Ok(())
 }
 
 fn record_reset(
@@ -688,7 +1397,7 @@ fn record_reset(
     mac: Option<String>,
 ) -> Result<()> {
     let id = EntryId::Default {
-        host: false,
+        host: at.section == section(true),
         domain: at.domain.to_string(),
         key: at.key.to_string(),
     };
@@ -705,7 +1414,7 @@ fn reset_decided_above(
 ) -> Result<Vec<String>> {
     let tomlutil::DefaultsKey { domain, key, .. } = at;
     let reset_here = desired_here(ctx, doc)?
-        .defaults_reset
+        .resets(at.section == section(true))
         .get(domain)
         .is_some_and(|keys| keys.iter().any(|k| k == key));
     let applies_here = ctx.rank(layer).is_some();
@@ -724,27 +1433,23 @@ fn reset_decided_above(
             } else {
                 "decide"
             },
-            kept.map(|v| format!(" and it keeps {}", plistutil::short(v)))
+            kept.map(|v| format!(" and it keeps {}", secrets::veil::short(ctx, v)))
                 .unwrap_or_default()
         ));
     }
     Ok(above)
 }
 
-fn loads_for_every_mac(
+pub(crate) fn loads_for_every_mac(
     ctx: &Ctx,
     before: &toml_edit::DocumentMut,
     after: &toml_edit::DocumentMut,
 ) -> Result<()> {
-    let parse = |doc: &toml_edit::DocumentMut| -> Result<crate::config::Config> {
-        let mut shown = doc.clone();
-        tomlutil::keep_layer_headers(&mut shown);
-        crate::config::Config::parse(&shown.to_string())
-    };
-    let old = parse(before).ok();
-    let new = parse(after)?;
+    let old = parsed(ctx, before).ok();
+    let new = parsed(ctx, after)?;
     let mut names = new.machine_names();
-    if !names.contains(&ctx.machine) {
+    let had_section = |c: &crate::config::Config| c.root.machine.contains_key(&ctx.machine);
+    if !names.contains(&ctx.machine) && !old.as_ref().is_some_and(had_section) {
         names.push(ctx.machine.clone());
     }
     for m in names {
@@ -768,9 +1473,7 @@ fn reaches(
     let tomlutil::DefaultsKey { domain, key, .. } = at;
     let mut trial = doc.clone();
     tomlutil::set_default(&mut trial, layer, at, toml_edit::Value::from(PROBE))?;
-    if !host {
-        tomlutil::remove_reset(&mut trial, layer, domain, key);
-    }
+    tomlutil::remove_reset_of(&mut trial, layer, at);
     Ok(resolved(ctx, &trial, domain, key, host)? == Some(Value::String(PROBE.into())))
 }
 
@@ -810,17 +1513,15 @@ fn defined_above(
         domain,
         key,
     } = at;
-    let host = sec == "defaults_host";
+    let resets = tomlutil::reset_section(sec).unwrap_or_default();
     let unreset = format!("-{key}");
     ctx.above(layer)
         .into_iter()
         .filter(|l| {
             tomlutil::layer_table_ref(doc, l).is_some_and(|t| {
                 tomlutil::nested_ref(t, &[sec, domain]).is_some_and(|d| d.contains_key(key))
-                    || (!host && tomlutil::array_has(t, &["defaults_reset"], domain, key))
-                    || (!host
-                        && cancels_count
-                        && tomlutil::array_has(t, &["defaults_reset"], domain, &unreset))
+                    || tomlutil::array_has(t, &[resets], domain, key)
+                    || (cancels_count && tomlutil::array_has(t, &[resets], domain, &unreset))
             })
         })
         .map(|l| l.label())
@@ -839,11 +1540,14 @@ pub fn defining_layer(
     })
 }
 
-pub fn desired_here(ctx: &Ctx, doc: &toml_edit::DocumentMut) -> Result<crate::config::Desired> {
+pub(crate) fn parsed(ctx: &Ctx, doc: &toml_edit::DocumentMut) -> Result<crate::config::Config> {
     let mut shown = doc.clone();
     tomlutil::keep_layer_headers(&mut shown);
-    let config = crate::config::Config::parse(&shown.to_string())?;
-    config.desired_for(&ctx.machine)
+    ctx.config.beside(&shown.to_string())
+}
+
+pub fn desired_here(ctx: &Ctx, doc: &toml_edit::DocumentMut) -> Result<crate::config::Desired> {
+    parsed(ctx, doc)?.desired_for(&ctx.machine)
 }
 
 fn resolved(
@@ -873,8 +1577,8 @@ fn resolved_app(
         .and_then(plistutil::toml_to_plist))
 }
 
-fn declares_side(doc: &toml_edit::DocumentMut, layer: &Layer, side: &str) -> bool {
-    tomlutil::layer_table_ref(doc, layer)
+fn declares_side(ctx: &Ctx, doc: &toml_edit::DocumentMut, layer: &Layer, side: &str) -> bool {
+    ctx.table(doc, layer)
         .and_then(|t| tomlutil::nested_ref(t, &["dock"]))
         .map(|d| d.contains_key(side))
         .unwrap_or(false)
@@ -884,8 +1588,8 @@ fn dock_target(ctx: &Ctx, to: Option<&str>, side: &str) -> Result<Layer> {
     let doc = ctx.load_doc()?;
     let layer = match to {
         Some(l) => ctx.layer_from(l)?,
-        None => crate::layers::deciding(&ctx.chain(), &|l| declares_side(&doc, l, side))
-            .unwrap_or(Layer::Shared),
+        None => crate::layers::deciding(&ctx.chain(), &|l| declares_side(ctx, &doc, l, side))
+            .map_or(Layer::Shared, crate::areas::writable),
     };
     Ok(layer)
 }
@@ -905,11 +1609,9 @@ fn is_match(entry: &str, needle: &str) -> bool {
         return true;
     }
     let base = |s: &str| {
-        s.rsplit('/')
-            .next()
-            .unwrap_or(s)
-            .trim_end_matches(".app")
-            .to_lowercase()
+        let s = s.trim_end_matches('/');
+        let last = s.rsplit('/').next().unwrap_or(s);
+        composed(last.trim_end_matches(".app")).to_lowercase()
     };
     !needle.starts_with("spacer") && base(entry) == base(needle)
 }
@@ -961,7 +1663,7 @@ fn write_dock(
     let deciders: Vec<String> = ctx
         .above(layer)
         .into_iter()
-        .filter(|l| declares_side(&doc, l, side.name()))
+        .filter(|l| declares_side(ctx, &doc, l, side.name()))
         .map(|l| l.label())
         .collect();
     if !deciders.is_empty() {
@@ -977,7 +1679,9 @@ fn write_dock(
         ));
         return Ok(());
     }
-    remember_dock(ctx, state, side)
+    remember_dock(ctx, state, side)?;
+    crate::commands::settle_entry(ctx, state, &EntryId::Dock(side))?;
+    state.save(ctx.sys)
 }
 
 fn store_side(
@@ -1025,10 +1729,11 @@ fn remember_dock(ctx: &Ctx, state: &mut State, side: DockSide) -> Result<()> {
         .ok()
         .and_then(|es| es.into_iter().find(|e| e.id == id))
         .is_some_and(|e| e.repo_canon() == e.mac_canon());
-    if in_sync || state.get(&key).is_none_or(|last| last == mac) {
+    let waits = state.taken_back(&key).is_some();
+    if in_sync || (!waits && state.get(&key).is_none_or(|last| same(last, &mac))) {
         state.set(&key, mac);
     }
-    state.save(ctx.sys)
+    Ok(())
 }
 
 fn compared_side(ctx: &Ctx, side: DockSide) -> Result<(Vec<String>, Option<String>)> {
@@ -1098,9 +1803,16 @@ pub fn dock_list(ctx: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
+fn apply_hint(ctx: &Ctx, area: AreaKind, command: &str, what: &str) {
+    match crate::commands::switched_off(ctx, area) {
+        Some(off) => ui::note(&off),
+        None => ui::hint(command, what),
+    }
+}
+
 fn next_dock(ctx: &Ctx, layer: &Layer) {
     if ctx.rank(layer).is_some() {
-        ui::hint("heimr apply dock", "rebuilds the Dock");
+        apply_hint(ctx, AreaKind::Dock, "heimr apply dock", "rebuilds the Dock");
     } else {
         ui::note(&format!(
             "this Mac does not use {}; the Macs that use it rebuild their Docks",
@@ -1171,8 +1883,8 @@ pub fn dock_add(
     } = place;
     let layer = dock_target(ctx, to, side.name())?;
     let mut sides = layer_lists(ctx, &layer)?;
+    let expanded = dock_path(ctx, path)?;
     let stored = {
-        let expanded = dock_path(ctx, path)?;
         if !ctx.sys.exists(&expanded) {
             ui::note(&format!(
                 "{} does not exist on this Mac; the entry is skipped here until it does",
@@ -1188,13 +1900,15 @@ pub fn dock_add(
     let adopted = start_from_this_dock(ctx, &layer, side, list)?;
     let spelled =
         |e: &str| crate::areas::dock::tidy_spec(&crate::areas::dock::contract(e, &ctx.home));
-    if list.iter().any(|e| spelled(e) == stored) {
+    let target = ctx.sys.resolve(&expanded);
+    let same = |e: &str| spelled(e) == stored || ctx.sys.resolve(&ctx.expand_home(e)) == target;
+    if let Some(there) = list.iter().find(|e| same(e)).cloned() {
         if adopted {
             write_dock(ctx, state, &layer, list, side)?;
         }
         ui::done(
             Mark::Skip,
-            &format!("{stored} is already in the Dock list."),
+            &format!("{} is already in the Dock list.", spelled(&there)),
         );
         return Ok(0);
     }
@@ -1239,12 +1953,12 @@ fn start_from_this_dock(
     }
     let doc = ctx.load_doc()?;
     let name = side.name();
-    let declared = declares_side(&doc, layer, name)
-        || crate::layers::deciding(&ctx.chain(), &|l| declares_side(&doc, l, name)).is_some();
+    let declared = declares_side(ctx, &doc, layer, name)
+        || crate::layers::deciding(&ctx.chain(), &|l| declares_side(ctx, &doc, l, name)).is_some();
     if declared {
         return Ok(false);
     }
-    if ctx.rank(layer).is_none() {
+    if ctx.rank(layer).is_none() || ctx.controller().is_some() {
         ui::note(&format!(
             "{} had no {name} side yet, so the list holds only what you add; heimr apply on a Mac that uses the layer replaces the {name} side of its Dock with that list",
             layer.label()
@@ -1296,6 +2010,43 @@ impl DockNeedle<'_> {
     }
 }
 
+fn needle_for<'a>(ctx: &Ctx, needle: &'a str) -> DockNeedle<'a> {
+    let path = ctx.expand_home(needle);
+    let stored = crate::areas::dock::contract(&path.to_string_lossy(), &ctx.home);
+    DockNeedle {
+        needle,
+        stored: crate::areas::dock::tidy_spec(&stored),
+    }
+}
+
+fn no_dock_list(ctx: &Ctx, finder: &DockNeedle) -> Option<String> {
+    let dock = ctx.desired.dock.as_ref();
+    let has_left = dock.is_some_and(|d| d.left.is_some());
+    let has_right = dock.is_some_and(|d| d.right.is_some());
+    let side = match (has_left, has_right) {
+        (true, true) => return None,
+        (false, false) => None,
+        (true, false) => Some(DockSide::Right),
+        (false, true) => Some(DockSide::Left),
+    };
+    let missing = match side {
+        None => "Dock list".to_string(),
+        Some(side) => {
+            let dict = read_domain(ctx.sys, crate::areas::dock::DOMAIN, false);
+            finder.find(&parse_tiles(dict.get(side.plist_key()), &ctx.home))?;
+            format!("list for the {} side of the Dock", side.name())
+        }
+    };
+    let way = match ctx.controller() {
+        None => "; `heimr capture dock` takes over the Dock as it is",
+        Some(_) => "",
+    };
+    Some(format!(
+        "{CONFIG_FILE} has no {missing} on {} yet{way}",
+        ctx.machine
+    ))
+}
+
 fn removal_side(ctx: &Ctx, to: Option<&str>, finder: &DockNeedle) -> Result<(Layer, DockSide)> {
     let needle = finder.needle;
     let side = match to {
@@ -1312,9 +2063,9 @@ fn removal_side(ctx: &Ctx, to: Option<&str>, finder: &DockNeedle) -> Result<(Lay
         None => {
             let (now_left, now_right) = lists(ctx);
             finder.side(&now_left, &now_right).ok_or_else(|| {
-                crate::ui::not_found(format!(
+                crate::ui::not_found(no_dock_list(ctx, finder).unwrap_or_else(|| format!(
                     "{needle:?} is not in this Mac's Dock list; name the layer with --to to edit another one"
-                ))
+                )))
             })?
         }
     };
@@ -1322,15 +2073,8 @@ fn removal_side(ctx: &Ctx, to: Option<&str>, finder: &DockNeedle) -> Result<(Lay
 }
 
 pub fn dock_remove(ctx: &Ctx, state: &mut State, needle: &str, to: Option<&str>) -> Result<i32> {
-    let tidy = crate::areas::dock::tidy_spec;
-    let needle = &tidy(needle);
-    let finder = DockNeedle {
-        needle,
-        stored: tidy(&crate::areas::dock::contract(
-            &ctx.expand_home(needle).to_string_lossy(),
-            &ctx.home,
-        )),
-    };
+    let needle = &crate::areas::dock::tidy_spec(needle);
+    let finder = needle_for(ctx, needle);
     let (layer, side) = removal_side(ctx, to, &finder)?;
     let mut sides = layer_lists(ctx, &layer)?;
     let list = side_mut(&mut sides, side);
@@ -1358,6 +2102,80 @@ pub fn dock_remove(ctx: &Ctx, state: &mut State, needle: &str, to: Option<&str>)
     ui::done(
         Mark::Ok,
         &format!("Removed {needle} from the Dock list in {}.", layer.label()),
+    );
+    Ok(0)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DockSpot<'a> {
+    Before(&'a str),
+    After(&'a str),
+    First,
+    Last,
+}
+
+fn spot_in(
+    ctx: &Ctx,
+    list: &[String],
+    entry: &str,
+    (spot, side): (DockSpot, DockSide),
+) -> Result<usize> {
+    let (given, past) = match spot {
+        DockSpot::First => return Ok(0),
+        DockSpot::Last => return Ok(list.len()),
+        DockSpot::Before(given) => (given, 0),
+        DockSpot::After(given) => (given, 1),
+    };
+    anchor(ctx, list, given).map(|at| at + past).map_err(|_| {
+        let given = crate::areas::dock::tidy_spec(given);
+        if needle_for(ctx, &given).exact(entry) || is_match(entry, &given) {
+            return ui::wrong_use(format!(
+                "{given} is the entry to move; name another one after --before or --after"
+            ));
+        }
+        ui::not_found(format!(
+            "{given:?} is not on the {} side, where {entry} is; an entry moves only within its side",
+            side.name()
+        ))
+    })
+}
+
+pub fn dock_move(
+    ctx: &Ctx,
+    state: &mut State,
+    needle: &str,
+    spot: DockSpot,
+    to: Option<&str>,
+) -> Result<i32> {
+    let needle = &crate::areas::dock::tidy_spec(needle);
+    let finder = needle_for(ctx, needle);
+    let (layer, side) = removal_side(ctx, to, &finder)?;
+    let mut sides = layer_lists(ctx, &layer)?;
+    let list = side_mut(&mut sides, side);
+    let Some(from) = finder.find(list) else {
+        return Err(ui::not_found(format!(
+            "{needle:?} is not on the {} side of {}",
+            side.name(),
+            layer.label()
+        )));
+    };
+    let entry = list.remove(from);
+    let at = spot_in(ctx, list, &entry, (spot, side))?;
+    let place = format!("position {} of the {} side", at + 1, side.name());
+    if at == from {
+        ui::done(Mark::Skip, &format!("{entry} is already at {place}."));
+        return Ok(0);
+    }
+    list.insert(at, entry.clone());
+    write_dock(ctx, state, &layer, list, side)?;
+    next_dock(ctx, &layer);
+    ui::done(
+        Mark::Ok,
+        &format!(
+            "Moved {entry} from position {} to {place} in {}.",
+            from + 1,
+            layer.label()
+        ),
     );
     Ok(0)
 }
@@ -1393,7 +2211,7 @@ pub fn dock_spacer(
     Ok(0)
 }
 
-fn home_rel(ctx: &Ctx, path: &str) -> Result<(std::path::PathBuf, String)> {
+pub(crate) fn home_rel(ctx: &Ctx, path: &str) -> Result<(std::path::PathBuf, String)> {
     let raw = if path.starts_with('/') || path.starts_with('~') {
         ctx.expand_home(path)
     } else {
@@ -1414,6 +2232,12 @@ fn home_rel(ctx: &Ctx, path: &str) -> Result<(std::path::PathBuf, String)> {
         .map_err(|_| anyhow!("{} is not under {}", abs.display(), ctx.home.display()))?
         .to_string_lossy()
         .into_owned();
+    if rel.is_empty() {
+        bail!("{path} is the home folder itself; name a file or a folder in it");
+    }
+    if crate::ctx::in_git(&rel) {
+        bail!("{path} belongs to a Git repository of its own, and Git takes nothing named .git into another one");
+    }
     if !crate::ctx::safe_rel(&rel) {
         bail!("{path} is not a file inside {}", ctx.home.display());
     }
@@ -1424,8 +2248,15 @@ fn file_row(ctx: &Ctx, rel: &str, listed: &Layer) -> Result<Vec<String>> {
     let copy = crate::copies::deciding(ctx, rel)
         .unwrap_or_else(|| crate::copies::copy_in(ctx, listed, rel));
     let held = ctx.sys.read(&copy.path)?;
+    let same = |data: &[u8]| {
+        let copy = held.as_deref().unwrap_or_default();
+        match secrets::mac_side(ctx, &mut Seen::open(ctx), rel, (copy, data)) {
+            secrets::Side::Compared(value) => value == sha256(copy),
+            _ => Some(data) == held.as_deref(),
+        }
+    };
     let here = match ctx.sys.read(&ctx.home.join(rel)) {
-        Ok(Some(data)) if Some(&data) == held.as_ref() => "same",
+        Ok(Some(data)) if same(&data) => "same",
         Ok(Some(_)) => "differs",
         Ok(None) => "not on this Mac",
         Err(_) => "cannot be read",
@@ -1436,6 +2267,12 @@ fn file_row(ctx: &Ctx, rel: &str, listed: &Layer) -> Result<Vec<String>> {
     }
     if ctx.desired.files_early.iter().any(|e| e == rel) {
         how.push("early".to_string());
+    }
+    if secrets::listed(ctx, rel) {
+        how.push(match secrets::count(ctx, &copy.path) {
+            Some(count) => crate::output::n(count, "reference", "references"),
+            None => "references".to_string(),
+        });
     }
     Ok(vec![
         format!("~/{rel}"),
@@ -1468,38 +2305,54 @@ pub fn files_list(ctx: &Ctx) -> Result<i32> {
     Ok(0)
 }
 
-pub fn files_remove(ctx: &Ctx, path: &str, to: Option<&str>) -> Result<i32> {
-    crate::copies::refuse_bad_dir(ctx)?;
-    let (_, rel) = home_rel(ctx, path)?;
-    let copy = match to {
-        Some(l) => crate::copies::copy_in(ctx, &ctx.layer_from(l)?, &rel),
-        None => crate::copies::deciding(ctx, &rel)
-            .ok_or_else(|| crate::ui::not_found(format!("~/{rel} is not managed by heimr")))?,
+pub fn files_remove(ctx: &Ctx, state: &mut State, path: &str, to: Option<&str>) -> Result<i32> {
+    let wish = FileRemoval {
+        to,
+        ..Default::default()
     };
-    if let Some(link) = &copy.link {
-        bail!(
-            "{} is a symbolic link inside the repository, and heimr removes nothing through it",
-            link.display()
-        );
+    files_remove_and(ctx, state, path, wish)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FileRemoval<'a> {
+    pub to: Option<&'a str>,
+    pub delete: Option<Delete>,
+    pub yes: bool,
+}
+
+fn delete_refused(
+    ctx: &Ctx,
+    rel: &str,
+    copy: &Copy,
+    delete: Option<Delete>,
+) -> Result<Option<ui::Failure>> {
+    match delete.filter(|_| ctx.sys.exists(&copy.path)) {
+        Some(wish) => file_delete::refusal(ctx, rel, copy, wish),
+        None => Ok(None),
     }
-    let dir = crate::copies::layer_rel(ctx, &copy.layer);
-    if !ctx.sys.remove(&copy.path)? {
-        return Err(crate::ui::not_found(format!(
-            "{dir}/{rel} does not exist in the repository"
-        )));
+}
+
+fn delete_here(
+    ctx: &Ctx,
+    rel: &str,
+    copy: &Copy,
+    delete: Option<Delete>,
+) -> Result<Option<Deleted>> {
+    let Some(wish) = delete.filter(|_| ctx.sys.exists(&copy.path)) else {
+        return Ok(None);
+    };
+    file_delete::delete(ctx, rel, copy, wish).map(Some)
+}
+
+fn removed_notes(ctx: &Ctx, rel: &str, layer: &Layer, deleted: Option<&Deleted>) {
+    match deleted {
+        Some(Deleted::Gone) => ui::note(&format!("~/{rel} is in the Trash")),
+        Some(_) => ui::note(&format!(
+            "this Mac has no ~/{rel}, so there was nothing to delete"
+        )),
+        None => ui::note("the file on this Mac stays as it is"),
     }
-    let mut doc = ctx.load_doc()?;
-    if let Some(lt) = tomlutil::layer_table_mut(&mut doc, &copy.layer, false) {
-        tomlutil::remove_key(lt, &["files", "mode"], &rel);
-        tomlutil::remove_from_array(lt, &["files"], "early", &rel);
-        let bare = tomlutil::nested_ref(lt, &["files"]).is_some_and(|t| t.is_empty());
-        if bare && !tomlutil::key_commented(lt, "files") {
-            tomlutil::remove_key(lt, &[], "files");
-        }
-    }
-    ctx.save_doc(&doc)?;
-    ui::note("the file on this Mac stays as it is");
-    match crate::copies::deciding(ctx, &rel) {
+    match crate::copies::deciding(ctx, rel) {
         Some(c) => match c.link {
             Some(link) => ui::note(&format!(
                 "{} still provides ~/{rel}, behind the symbolic link {}",
@@ -1510,6 +2363,113 @@ pub fn files_remove(ctx: &Ctx, path: &str, to: Option<&str>) -> Result<i32> {
         },
         None => ui::note(&format!("~/{rel} is no longer managed")),
     }
+    file_delete::tell_elsewhere(&file_delete::left_unmanaged(ctx, rel, layer), "file");
+}
+
+pub fn files_remove_and(
+    ctx: &Ctx,
+    state: &mut State,
+    path: &str,
+    wish: FileRemoval,
+) -> Result<i32> {
+    crate::copies::refuse_bad_dir(ctx)?;
+    let (_, rel) = home_rel(ctx, path)?;
+    let to = wish.to.map(|l| ctx.layer_from(l)).transpose()?;
+    let rel = crate::copies::spelled(ctx, &rel, to.as_ref());
+    let copy = match to {
+        Some(layer) => Some(crate::copies::copy_in(ctx, &layer, &rel)),
+        None => crate::copies::deciding(ctx, &rel),
+    };
+    if copy.as_ref().is_none_or(|c| ctx.sys.is_dir(&c.path)) {
+        if let Some(code) = folder_remove::remove(ctx, state, &rel, wish)? {
+            return Ok(code);
+        }
+    }
+    let Some(copy) = copy else {
+        return Err(crate::ui::not_found(format!(
+            "~/{rel} is not managed by heimr"
+        )));
+    };
+    file_remove(ctx, state, &rel, (copy, wish))
+}
+
+pub(crate) fn undeclare_file(
+    ctx: &Ctx,
+    doc: &mut toml_edit::DocumentMut,
+    rel: &str,
+    layer: &Layer,
+) {
+    crate::file_settings::keep_above(ctx, doc, rel, layer);
+    if let Some(lt) = tomlutil::layer_table_mut(doc, layer, false) {
+        tomlutil::remove_key(lt, &["files", "mode"], rel);
+        tomlutil::remove_from_array(lt, &["files"], "early", rel);
+    }
+    secrets::commands::forget_listing(ctx, doc, rel, layer);
+    if let Some(lt) = tomlutil::layer_table_mut(doc, layer, false) {
+        let bare = tomlutil::nested_ref(lt, &["files"]).is_some_and(|t| t.is_empty());
+        if bare && !tomlutil::key_commented(lt, "files") {
+            tomlutil::remove_key(lt, &[], "files");
+        }
+    }
+}
+
+fn file_remove(
+    ctx: &Ctx,
+    state: &mut State,
+    rel: &str,
+    (copy, wish): (Copy, FileRemoval),
+) -> Result<i32> {
+    if let Some(link) = &copy.link {
+        bail!(
+            "{} is a symbolic link inside the repository, and heimr removes nothing through it",
+            link.display()
+        );
+    }
+    let dir = crate::copies::layer_rel(ctx, &copy.layer);
+    let decided = crate::copies::deciding(ctx, rel).is_some_and(|c| c.layer == copy.layer);
+    let linked = only_copy::linked(ctx, rel, std::iter::once((rel, &copy)));
+    if let Some(why) = linked.map_or_else(
+        || delete_refused(ctx, rel, &copy, wish.delete),
+        |why| Ok(Some(why)),
+    )? {
+        ui::failure(&why);
+        return Ok(2);
+    }
+    only_copy::tell_other_links(ctx, std::iter::once(&copy));
+    let only = only_copy::look(ctx, std::iter::once((rel, &copy)));
+    if !only.none() {
+        only.tell();
+        let command = folder_remove::command(rel, wish.to, wish.delete);
+        let question = format!("Remove {dir}/{rel}?");
+        if !wish.yes && !crate::machines::agreed(ctx, &question, &command)? {
+            return Ok(2);
+        }
+    }
+    let deleted = delete_here(ctx, rel, &copy, wish.delete)?;
+    if let Some(Deleted::Refused(why)) = &deleted {
+        ui::failure(why);
+        return Ok(2);
+    }
+    only.to_trash(ctx)?;
+    if only.none() && !ctx.sys.remove(&copy.path)? {
+        return Err(crate::ui::not_found(format!(
+            "{dir}/{rel} does not exist in the repository"
+        )));
+    }
+    if !only.none() {
+        ui::note("the copy from the repository is in the Trash");
+    }
+    crate::copies::clear_folders(ctx, std::iter::once(&copy));
+    let mut doc = ctx.load_doc()?;
+    undeclare_file(ctx, &mut doc, rel, &copy.layer);
+    ctx.save_doc(&doc)?;
+    if decided {
+        let id = EntryId::File(rel.to_string());
+        state.forget(&id.key());
+        crate::commands::settle_entry(ctx, state, &id)?;
+        state.save(ctx.sys)?;
+    }
+    removed_notes(ctx, rel, &copy.layer, deleted.as_ref());
     ui::done(Mark::Ok, &format!("Removed {dir}/{rel}."));
     Ok(0)
 }
@@ -1518,15 +2478,45 @@ pub fn files_remove(ctx: &Ctx, path: &str, to: Option<&str>) -> Result<i32> {
 pub struct FileOptions<'a> {
     pub mode: Option<&'a str>,
     pub early: bool,
+    pub secrets: &'a [String],
+    pub plain: bool,
+    pub follow: bool,
+    pub exclude: &'a [String],
+    pub yes: bool,
+    pub allow_text: bool,
 }
 
 impl<'a> FileOptions<'a> {
+    pub fn allow_text(self, allow_text: bool) -> Self {
+        FileOptions { allow_text, ..self }
+    }
+
+    pub fn follow(self, follow: bool) -> Self {
+        FileOptions { follow, ..self }
+    }
+
+    pub fn exclude(self, exclude: &'a [String]) -> Self {
+        FileOptions { exclude, ..self }
+    }
+
+    pub fn yes(self, yes: bool) -> Self {
+        FileOptions { yes, ..self }
+    }
+
     pub fn mode(self, mode: Option<&'a str>) -> Self {
         FileOptions { mode, ..self }
     }
 
     pub fn early(self, early: bool) -> Self {
         FileOptions { early, ..self }
+    }
+
+    pub fn secrets(self, secrets: &'a [String]) -> Self {
+        FileOptions { secrets, ..self }
+    }
+
+    pub fn plain(self, plain: bool) -> Self {
+        FileOptions { plain, ..self }
     }
 }
 
@@ -1548,54 +2538,169 @@ pub fn files_add(
 ) -> Result<i32> {
     settable_mode(options.mode)?;
     crate::copies::refuse_bad_dir(ctx)?;
-    let (abs, rel) = home_rel(ctx, path)?;
-    let kept = private_mode(ctx, &abs, &rel, options.mode);
-    let options = options.mode(options.mode.or(kept.as_deref()));
-    let FileOptions { mode, early } = options;
-    let target = match to {
-        Some(l) => crate::copies::copy_in(ctx, &ctx.layer_from(l)?, &rel),
-        None => crate::copies::deciding(ctx, &rel)
-            .unwrap_or_else(|| crate::copies::copy_in(ctx, &Layer::Shared, &rel)),
+    let (_, rel) = home_rel(ctx, path)?;
+    let layer = to.map(|l| ctx.layer_from(l)).transpose()?;
+    let rel = crate::copies::spelled(ctx, &rel, layer.as_ref());
+    let abs = ctx.home.join(&rel);
+    crate::folder_add::refuse_notes(ctx, &rel)?;
+    if ctx.sys.is_dir(&abs) {
+        place_to_add(ctx, &abs, &rel, options.follow)?;
+        return crate::folder_add::add(ctx, state, &rel, options, to);
+    }
+    file_add(ctx, state, (&abs, &rel), options, to)
+}
+
+fn value_added(
+    ctx: &Ctx,
+    abs: &std::path::Path,
+    copy: &std::path::Path,
+    (sha, mode, undeclared): (String, Option<&str>, bool),
+) -> Val {
+    let want = mode.and_then(crate::areas::files::parse_mode);
+    let actual = want.map(|w| ctx.sys.mode_of(abs).unwrap_or(w));
+    let runs = ctx.sys.mode_of(copy).is_some_and(|m| m & 0o111 != 0);
+    if undeclared && runs {
+        Val::Hash(format!("{sha} +x"))
+    } else {
+        crate::areas::files::with_mode(sha, actual)
+    }
+}
+
+fn no_folder(rel: &str) -> anyhow::Error {
+    crate::ui::wrong_use(format!(
+        "--exclude leaves out files of a folder, and ~/{rel} is no folder"
+    ))
+}
+
+fn refuse_clash(ctx: &Ctx, target: &crate::copies::Copy, rel: &str) -> Result<()> {
+    let clash = || crate::copies::Beside::of(ctx, &target.layer).file(rel);
+    let there = ctx.sys.exists(&target.path) && !ctx.sys.is_dir(&target.path);
+    match (!there).then(clash).flatten() {
+        Some(why) => bail!("~/{rel} was not added: {why}"),
+        None => Ok(()),
+    }
+}
+
+fn file_add(
+    ctx: &Ctx,
+    state: &mut State,
+    (abs, rel): (&std::path::Path, &str),
+    options: FileOptions,
+    to: Option<&str>,
+) -> Result<i32> {
+    if !options.exclude.is_empty() {
+        return Err(no_folder(rel));
+    }
+    let added = secrets::commands::references(ctx, rel, options.secrets, options.mode)?;
+    let target = copy_to_write(ctx, rel, to)?;
+    let moved = moved_mode(ctx, &target.layer, rel).filter(|_| to.is_some());
+    let kept = private_mode(ctx, abs, rel, options.mode);
+    let options = options.mode(options.mode.or(moved.as_deref()).or(kept.as_deref()));
+    let mode = options.mode;
+    place_to_add(ctx, abs, rel, options.follow)?;
+    refuse_clash(ctx, &target, rel)?;
+    let on_mac = file_to_add(ctx, abs, &target)?;
+    let own = to.map(|_| &target.layer);
+    let wish = secrets::Wish {
+        added: &added,
+        to: own,
     };
-    let data = file_to_add(ctx, &abs, &target)?;
-    note_kept_mode(&rel, kept.as_deref());
-    replaces_copy(ctx, state, &target, &rel, &data)?;
+    let text = Text::wanted((options.allow_text, options.yes));
+    let filled = while_text_is(ctx, text, || {
+        secrets::commands::copy_for(ctx, rel, &on_mac, (wish, options.plain))
+    })?;
+    let data = filled.as_ref().map_or(&on_mac, |f| &f.bytes);
+    let mut doc = ctx.load_doc()?;
+    let raised = match &filled {
+        Some(_) => secrets::commands::declare(ctx, &mut doc, &target.layer, rel)?,
+        None => refuse_secret(abs, rel, data)
+            .and_then(|()| refuse_secret_behind(ctx, abs, data))
+            .and_then(|()| secrets::commands::raise_for_login(&mut doc, rel, data))?,
+    };
+    replaces_copy(ctx, state, &target, rel, (data, &on_mac))?;
+    note_kept_mode(rel, kept.as_deref());
     let layer = target.layer;
     let target_dir = crate::copies::layer_rel(ctx, &layer);
     let copy = target.path;
-    let undeclared = mode.is_none() && !ctx.desired.files_mode.contains_key(&rel);
-    let exec = if undeclared {
-        crate::areas::files::exec_mode(ctx, &abs, &copy)
-    } else {
-        None
-    };
-    ctx.sys.write(&copy, &data, exec)?;
-    let mut doc = ctx.load_doc()?;
-    declare_file(&mut doc, &layer, &rel, options)?;
+    let undeclared = mode.is_none() && !ctx.desired.files_mode.contains_key(rel);
+    let exec = || crate::areas::files::exec_mode(ctx, abs, &copy);
+    let exec = undeclared.then(exec).flatten();
+    ctx.sys.write(&copy, data, exec)?;
+    declare_file(&mut doc, &layer, rel, options)?;
     ctx.save_doc(&doc)?;
-    let decides = decides_here(ctx, &rel, &layer);
+    raised.iter().for_each(|note| ui::note(note));
+    secret_noted(ctx, rel, filled.as_ref(), options.plain);
+    note_other_mode(ctx, &doc, &layer, rel, mode)?;
+    let decides = decides_here(ctx, rel, &layer);
     if ctx.rank(&layer).is_some() && decides {
-        let want = mode.and_then(crate::areas::files::parse_mode);
-        let actual = want.map(|w| ctx.sys.mode_of(&abs).unwrap_or(w));
-        let runs = |p: &std::path::Path| ctx.sys.mode_of(p).is_some_and(|m| m & 0o111 != 0);
-        let value = if undeclared && runs(&copy) {
-            Val::Hash(format!("{} +x", sha256(&data)))
-        } else {
-            crate::areas::files::with_mode(sha256(&data), actual)
-        };
-        state.set(&EntryId::File(rel.to_string()).key(), value.canon());
+        if let Some(filled) = &filled {
+            filled.remember(ctx, rel, &on_mac);
+        }
+        let value = value_added(ctx, abs, &copy, (sha256(data), mode, undeclared));
+        let key = EntryId::File(rel.to_string()).key();
+        state.set(&key, value.canon());
+        state.mark_copied(&key, value.canon());
         state.save(ctx.sys)?;
     }
+    now_managed(&format!("{target_dir}/{rel}"), rel, options);
+    if ctx.rank(&layer).is_some() {
+        note_link(ctx, rel);
+    }
+    Ok(0)
+}
+
+fn now_managed(copy: &str, rel: &str, options: FileOptions) {
+    let mode = options.mode.map(|m| format!(", mode {m}"));
+    let early = if options.early { ", early" } else { "" };
     ui::done(
         Mark::Ok,
         &format!(
-            "~/{rel} is now managed ({}/{rel}{}{}).",
-            target_dir,
-            mode.map(|m| format!(", mode {m}")).unwrap_or_default(),
-            if early { ", early" } else { "" }
+            "~/{rel} is now managed ({copy}{}{early}).",
+            mode.unwrap_or_default()
         ),
     );
-    Ok(0)
+}
+
+fn secret_noted(ctx: &Ctx, rel: &str, filled: Option<&secrets::Stored>, plain: bool) {
+    if plain {
+        secrets::forget(ctx, rel);
+    }
+    if let Some(note) = filled.and_then(|f| f.note.as_ref()) {
+        ui::note(&format!("~/{rel}: {note}"));
+    }
+}
+
+fn copy_to_write(ctx: &Ctx, rel: &str, to: Option<&str>) -> Result<crate::copies::Copy> {
+    Ok(match to {
+        Some(l) => crate::copies::copy_in(ctx, &ctx.layer_from(l)?, rel),
+        None => crate::copies::deciding(ctx, rel)
+            .unwrap_or_else(|| crate::copies::copy_in(ctx, &Layer::Shared, rel)),
+    })
+}
+
+fn note_other_mode(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    layer: &Layer,
+    rel: &str,
+    given: Option<&str>,
+) -> Result<()> {
+    let parse = crate::areas::files::parse_mode;
+    let Some(wanted) = given.and_then(parse).filter(|_| ctx.rank(layer).is_some()) else {
+        return Ok(());
+    };
+    let decider = ctx.above(layer).into_iter().rev().find_map(|l| {
+        let table = tomlutil::layer_table_ref(doc, &l)?;
+        let mode = tomlutil::nested_ref(table, &["files", "mode"])?.get(rel)?;
+        Some((l, mode.as_str()?.to_string()))
+    });
+    if let Some((l, mode)) = decider.filter(|(_, m)| parse(m) != Some(wanted)) {
+        ui::note(&format!(
+            "{} sets mode {mode} for ~/{rel}, so this Mac uses that one",
+            l.label()
+        ));
+    }
+    Ok(())
 }
 
 fn replaces_copy(
@@ -1603,28 +2708,49 @@ fn replaces_copy(
     state: &State,
     target: &crate::copies::Copy,
     rel: &str,
-    data: &[u8],
+    (data, on_mac): (&[u8], &[u8]),
 ) -> Result<()> {
-    if ctx.sys.read(&target.path)?.is_none_or(|held| held == data) {
+    let Some(held) = ctx.sys.read(&target.path)?.filter(|held| held != data) else {
+        return Ok(());
+    };
+    if held == on_mac {
+        ui::note(&format!(
+            "the copy in {} held the file as it is on this Mac, and now holds the references in place of the values",
+            target.layer.label()
+        ));
         return Ok(());
     }
-    if crate::only_copy::only_there(ctx, state, rel, target) {
-        let copy = format!("{}/{rel}", crate::copies::layer_rel(ctx, &target.layer));
+    let copy = format!("{}/{rel}", crate::copies::layer_rel(ctx, &target.layer));
+    let only = only_copy::look(ctx, std::iter::once((rel, target)));
+    let open = !only.none();
+    let sum = crate::areas::files::sha256(&held);
+    let seen = secrets::seen::Seen::open(ctx);
+    let on_this_mac = seen
+        .filled_from(rel, on_mac)
+        .is_some_and(|from| from == sum);
+    if open && !on_this_mac && !only_copy::came_from_here(state, rel, &held) {
         let decides = crate::copies::deciding(ctx, rel).is_some_and(|c| c.layer == target.layer);
-        let way = if decides {
+        let key = EntryId::File(rel.to_string()).key();
+        let undone = state.taken_back(&key).is_some();
+        let unmerged = crate::repo::unmerged_among(ctx, std::slice::from_ref(&target.path));
+        let way = if unmerged.contains(&ctx.sys.resolve(&target.path)) {
+            "Git could not merge it, and `heimr commit` names the way to settle that, or `git status` in the submodule that holds it".to_string()
+        } else if decides && !undone && data == on_mac && !secrets::listed(ctx, rel) {
             let file = crate::areas::files::quoted_home(&format!("~/{rel}"));
             format!("`heimr capture files {file}` takes the file from this Mac, `heimr apply files {file}` takes the copy")
         } else {
-            format!(
-                "{}, then add the file again",
-                crate::only_copy::way_out(ctx)
-            )
+            format!("{}, then add the file again", only.way_out())
         };
         bail!("{copy} in the repository differs from the file on this Mac and is not in the last commit, so nothing was changed; {way}");
     }
     ui::note(&format!(
-        "~/{rel} was already managed; the copy in {} differed and now holds this Mac's version",
-        target.layer.label()
+        "~/{rel} was already managed; the copy in {} differed and now holds this Mac's version{}",
+        target.layer.label(),
+        if open {
+            ""
+        } else {
+            ". `git diff` in the repo shows what changed"
+        }
     ));
     Ok(())
 }
@@ -1637,7 +2763,12 @@ fn note_kept_mode(rel: &str, kept: Option<&str>) {
     }
 }
 
-fn private_mode(
+pub(crate) fn moved_mode(ctx: &Ctx, layer: &Layer, rel: &str) -> Option<String> {
+    let mode = ctx.desired.files_mode.get(rel)?;
+    (!crate::areas::files::mode_reaches(ctx, layer, rel)).then(|| mode.clone())
+}
+
+pub(crate) fn private_mode(
     ctx: &Ctx,
     abs: &std::path::Path,
     rel: &str,
@@ -1653,15 +2784,30 @@ fn private_mode(
     Some(format!("{:o}", mode & 0o700))
 }
 
-fn file_to_add(ctx: &Ctx, abs: &std::path::Path, target: &crate::copies::Copy) -> Result<Vec<u8>> {
-    if ctx.sys.is_symlink(abs) {
-        bail!(
-            "{} is a symbolic link; heimr manages regular files. Replace the link with a copy of its target first, or add the target instead",
-            abs.display()
-        );
+fn link_to_add(ctx: &Ctx, abs: &std::path::Path, rel: &str) -> anyhow::Error {
+    let raw = ctx.sys.read_link(abs);
+    let leads = raw.map(|raw| format!(" to {}", crate::links::shown(ctx, abs, &raw)));
+    let leads = leads.unwrap_or_default();
+    let file = crate::areas::files::quoted_home(&format!("~/{rel}"));
+    anyhow!(
+        "{} is a symbolic link{leads}; `heimr files add {file} --follow` stores what it points at",
+        abs.display()
+    )
+}
+
+fn place_to_add(ctx: &Ctx, abs: &std::path::Path, rel: &str, follow: bool) -> Result<()> {
+    if ctx.sys.is_symlink(abs) && !follow {
+        return Err(link_to_add(ctx, abs, rel));
     }
     if !ctx.sys.exists(abs) {
-        bail!("{} does not exist", abs.display());
+        match ctx.sys.read_link(abs) {
+            Some(raw) => bail!(
+                "{} is a symbolic link to {}, and there is nothing",
+                abs.display(),
+                crate::links::shown(ctx, abs, &raw)
+            ),
+            None => bail!("{} does not exist", abs.display()),
+        }
     }
     let resolved = ctx.sys.resolve(abs);
     if !resolved.starts_with(ctx.sys.resolve(&ctx.home)) {
@@ -1677,23 +2823,14 @@ fn file_to_add(ctx: &Ctx, abs: &std::path::Path, target: &crate::copies::Copy) -
             abs.display()
         );
     }
-    if ctx.sys.is_dir(abs) {
-        bail!(
-            "{} is a folder; heimr manages single files, so add the files inside it one by one",
-            abs.display()
-        );
-    }
+    Ok(())
+}
+
+fn file_to_add(ctx: &Ctx, abs: &std::path::Path, target: &crate::copies::Copy) -> Result<Vec<u8>> {
     let data = ctx
         .sys
         .read(abs)?
         .ok_or_else(|| anyhow!("{} does not exist", abs.display()))?;
-    let rel = abs.strip_prefix(&ctx.home).unwrap_or(abs).to_string_lossy();
-    if let Some(why) = crate::areas::files::secret(&rel, &data) {
-        bail!(
-            "{} {why}; secrets do not belong in the repository",
-            abs.display()
-        );
-    }
     if let Some(link) = &target.link {
         bail!(
             "{} is a symbolic link inside the repository, and heimr writes nothing through it",
@@ -1703,7 +2840,59 @@ fn file_to_add(ctx: &Ctx, abs: &std::path::Path, target: &crate::copies::Copy) -
     Ok(data)
 }
 
-fn declare_file(
+fn refuse_secret_behind(ctx: &Ctx, abs: &std::path::Path, data: &[u8]) -> Result<()> {
+    let end = ctx.sys.resolve(abs);
+    let Ok(rel) = end.strip_prefix(ctx.sys.resolve(&ctx.home)) else {
+        return Ok(());
+    };
+    refuse_secret(&end, &rel.to_string_lossy(), data)
+}
+
+fn note_link(ctx: &Ctx, rel: &str) {
+    let file = crate::areas::files::quoted_home(&format!("~/{rel}"));
+    if crate::links::over(ctx, rel).is_some() {
+        crate::ui::hint(
+            &format!("heimr apply files {file}"),
+            "puts a file where the link is",
+        );
+    } else if let Some(link) = crate::copies::mac_link(ctx, rel) {
+        folder_link_note(ctx, &link, rel);
+    }
+}
+
+pub(crate) fn folder_link_note(ctx: &Ctx, link: &std::path::Path, rel: &str) {
+    let shown = crate::ui::tilde(&ctx.home, link);
+    let way = match *link == ctx.home.join(rel) {
+        true => format!(
+            "`rm {}` takes only the link away, then `heimr apply files {} --all` writes the files heimr has",
+            crate::areas::files::quoted_home(&shown),
+            crate::areas::files::quoted_home(&format!("~/{rel}"))
+        ),
+        false => "`heimr apply` leaves what is below it alone until a folder is there".to_string(),
+    };
+    ui::note(&format!(
+        "{shown} is a link to a folder, and heimr does not write through it; {way}"
+    ));
+}
+
+fn refuse_secret(abs: &std::path::Path, rel: &str, data: &[u8]) -> Result<()> {
+    let Some(why) = crate::areas::files::secret(rel, data) else {
+        return Ok(());
+    };
+    let way = match crate::areas::files::private_key(data) {
+        Some(_) => String::new(),
+        None => format!(
+            "; `heimr files add {} --secret <reference>` puts a reference in their place",
+            crate::areas::files::quoted_home(&format!("~/{rel}"))
+        ),
+    };
+    bail!(
+        "{} {why}; secrets do not belong in the repository{way}",
+        abs.display()
+    );
+}
+
+pub(crate) fn declare_file(
     doc: &mut toml_edit::DocumentMut,
     layer: &Layer,
     rel: &str,

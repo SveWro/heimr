@@ -58,6 +58,40 @@ pub fn from_artifacts(artifacts: &[Value]) -> Vec<String> {
     out
 }
 
+fn zap_paths<'v>(stanzas: impl Iterator<Item = &'v Value>, keys: [&str; 2]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for stanza in stanzas {
+        for key in keys {
+            match &stanza[key] {
+                Value::String(s) => out.push(s.clone()),
+                Value::Array(list) => {
+                    out.extend(list.iter().filter_map(Value::as_str).map(String::from))
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+pub fn zap_from_artifacts(artifacts: &[Value]) -> Vec<String> {
+    zap_paths(
+        artifacts
+            .iter()
+            .flat_map(|a| a["zap"].as_array().into_iter().flatten()),
+        ["trash", "delete"],
+    )
+}
+
+pub fn zap_from_raw_artifacts(raw: &[Value]) -> Vec<String> {
+    zap_paths(
+        raw.iter()
+            .filter(|x| x.get(0).and_then(Value::as_str) == Some(":zap"))
+            .filter_map(|x| x.get(1)),
+        [":trash", ":delete"],
+    )
+}
+
 fn quoted(text: &str) -> Option<String> {
     let rest = text.trim_start().strip_prefix('"')?;
     Some(rest.split('"').next().unwrap_or("").to_string())

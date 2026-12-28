@@ -1,11 +1,15 @@
 use crate::areas::{self, Area, AreaKind, Done};
-use crate::config::Desired;
+use crate::by_hand::App;
+use crate::config::{default_tap, plain_name, Config, Desired};
 use crate::ctx::Ctx;
-use crate::model::{Entry, EntryId, Unreadable, Val, Versions};
+use crate::exclusions::{Added, Listing};
+use crate::model::{Alias, Entry, EntryId, Unreadable, Val, Versions};
 use crate::search;
+use crate::state::State;
 use crate::system::System;
-use crate::taps::tap_key;
+use crate::taps::{tap_key, TrustSteps};
 use crate::tomlutil::{self, Layer};
+use crate::unicode::same;
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -80,16 +84,24 @@ impl std::fmt::Display for PackageKind {
 
 pub const UNREADABLE: &str = "list not readable";
 
-pub const FOLDER_FIRST: &str = "records its folder first";
+pub const MOVE_APPS: &str = "move all its apps into";
+
+pub const OTHER_FOLDER: &str = "the entry installs into";
+
+pub const NOT_LOADED: &str = "installed, but Homebrew does not read it";
 
 #[derive(Debug, Default)]
 pub struct Installed {
     pub formulae: HashSet<String>,
     pub formulae_requested: Vec<String>,
     pub outdated_deps: Vec<String>,
+    pub came_along: Vec<String>,
+    pub needs: Vec<(String, Vec<String>)>,
+    pub cask_needs: Vec<(String, Vec<String>)>,
     pub casks: HashSet<String>,
     pub cask_tokens: Vec<String>,
     pub cask_apps: HashSet<String>,
+    pub cask_zap: HashMap<String, Vec<String>>,
     pub taps: HashSet<String>,
     pub taps_read: bool,
     pub mas: Option<HashMap<u64, String>>,
@@ -103,19 +115,283 @@ pub struct Installed {
     pub versions: HashMap<EntryId, Versions>,
     pub formula_aliases: HashMap<String, String>,
     pub cask_aliases: HashMap<String, String>,
+    pub renamed: HashMap<EntryId, String>,
+    pub gone_aliases: HashSet<EntryId>,
+    pub moved: HashSet<EntryId>,
+    pub not_loaded: Vec<String>,
 }
 
 impl Installed {
     pub fn has_formula(&self, wanted: &str) -> bool {
-        self.formulae.contains(wanted) || self.formulae.contains(&wanted.to_lowercase())
+        self.formulae.contains(wanted)
+            || self.formulae.contains(&wanted.to_lowercase())
+            || self.not_loaded_as(wanted).is_some()
+    }
+
+    fn not_loaded_as(&self, wanted: &str) -> Option<&str> {
+        let real = package_behind(self, PackageKind::Formula, wanted)
+            .unwrap_or_else(|| short_name(wanted).to_lowercase());
+        let name = self.not_loaded.iter().find(|n| **n == real)?;
+        Some(name)
+    }
+
+    pub fn real_formula(&self, name: &str) -> Option<String> {
+        package_behind(self, PackageKind::Formula, name)
+    }
+
+    pub fn is_not_loaded(&self, wanted: &str) -> bool {
+        self.not_loaded_as(wanted).is_some()
     }
 
     pub fn has_cask(&self, wanted: &str) -> bool {
         self.casks.contains(wanted) || self.casks.contains(&wanted.to_lowercase())
     }
 
+    pub fn is_cask_name(&self, wanted: &str) -> bool {
+        let id = EntryId::Package(PackageKind::Cask, wanted.to_lowercase());
+        self.versions.contains_key(&id)
+    }
+
     pub fn has_tap(&self, wanted: &str) -> bool {
         self.taps.contains(wanted) || self.taps.contains(&wanted.to_lowercase())
+    }
+
+    fn has(&self, kind: PackageKind, wanted: &str) -> bool {
+        let list = match kind {
+            PackageKind::Formula => return self.has_formula(wanted),
+            PackageKind::Cask => return self.has_cask(wanted),
+            PackageKind::Tap => return self.has_tap(wanted),
+            PackageKind::Mas => {
+                let id = wanted.parse().ok();
+                return id.is_some_and(|id| self.mas.as_ref().is_some_and(|m| m.contains_key(&id)));
+            }
+            PackageKind::Vscode => &self.vscode,
+            PackageKind::Cargo => &self.cargo_present,
+            PackageKind::Go => &self.go,
+            PackageKind::Npm => &self.npm,
+            PackageKind::Uv => &self.uv,
+        };
+        list.as_ref()
+            .is_some_and(|l| l.iter().any(|x| same_package(kind, x, wanted)))
+    }
+
+    pub fn listed_with_version(&self, kind: PackageKind, listed: &str) -> Option<&String> {
+        let list = match kind {
+            PackageKind::Vscode => &self.vscode,
+            PackageKind::Go => &self.go,
+            PackageKind::Npm => &self.npm,
+            PackageKind::Uv => &self.uv,
+            _ => return None,
+        };
+        let (bare, _) = listed_version(kind, listed)?;
+        list.iter().flatten().find(|x| same_package(kind, x, bare))
+    }
+
+    pub fn needed_by(&self, formula: &str) -> Vec<&str> {
+        let same = |needed: &String| {
+            needed == formula
+                || self
+                    .formula_aliases
+                    .get(needed)
+                    .is_some_and(|r| r == formula)
+        };
+        self.needs
+            .iter()
+            .filter(|(_, needs)| needs.iter().any(same))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    pub fn casks_needing(&self, cask: &str) -> Vec<&str> {
+        let same = |needed: &String| {
+            let bare = needed.strip_prefix("homebrew/cask/").unwrap_or(needed);
+            package_behind(self, PackageKind::Cask, bare).as_deref() == Some(cask)
+        };
+        let users = self.cask_needs.iter();
+        users
+            .filter(|(_, needs)| needs.iter().any(same))
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
+    pub fn kept_for_not_loaded(&self) -> Vec<(String, Vec<&str>)> {
+        let mut kept: std::collections::BTreeMap<String, Vec<&str>> = Default::default();
+        for (name, needs) in &self.needs {
+            if !self.not_loaded.contains(name) {
+                continue;
+            }
+            for real in needs
+                .iter()
+                .filter_map(|n| self.real_formula(n))
+                .filter(|real| !self.not_loaded.contains(real))
+            {
+                kept.entry(real).or_default().push(name);
+            }
+        }
+        kept.into_iter().collect()
+    }
+
+    pub fn unread(&self) -> Vec<(PackageKind, &'static str)> {
+        [
+            (PackageKind::Mas, "the App Store", self.mas.is_none()),
+            (PackageKind::Vscode, "VS Code", self.vscode.is_none()),
+            (PackageKind::Npm, "npm", self.npm.is_none()),
+            (PackageKind::Go, "Go", self.go.is_none()),
+            (PackageKind::Uv, "uv", self.uv.is_none()),
+        ]
+        .into_iter()
+        .filter(|(.., unread)| *unread)
+        .map(|(kind, source, _)| (kind, source))
+        .collect()
+    }
+
+    fn other_name(&mut self, kind: PackageKind, name: String, known_as: &str) {
+        let (names, aliases) = if kind == PackageKind::Cask {
+            (&mut self.casks, &mut self.cask_aliases)
+        } else {
+            (&mut self.formulae, &mut self.formula_aliases)
+        };
+        names.insert(name.clone());
+        aliases.insert(name, known_as.to_string());
+    }
+
+    fn old_name(&mut self, kind: PackageKind, name: String, known_as: &str) {
+        self.other_name(kind, name.clone(), known_as);
+        self.renamed
+            .insert(EntryId::Package(kind, name), known_as.to_string());
+    }
+
+    fn new_name(&self, kind: PackageKind, listed: &str) -> Option<&String> {
+        let id = EntryId::Package(kind, listed.to_lowercase());
+        self.renamed
+            .get(&id)
+            .filter(|_| !self.versions.contains_key(&id))
+    }
+
+    fn namesake(&self, kind: PackageKind, listed: &str) -> Option<String> {
+        let wanted = listed.to_lowercase();
+        let homebrew = matches!(kind, PackageKind::Formula | PackageKind::Cask);
+        if !homebrew || !wanted.contains('/') {
+            return None;
+        }
+        let names: Vec<&str> = self
+            .versions
+            .keys()
+            .filter_map(|id| id.package_of(kind))
+            .filter(|name| short_name(name) == short_name(&wanted))
+            .collect();
+        if names.contains(&wanted.as_str()) {
+            return None;
+        }
+        names.into_iter().max_by_key(|n| n.len()).map(String::from)
+    }
+
+    pub fn installed_as(&self, kind: PackageKind, listed: &str) -> Option<String> {
+        self.new_name(kind, listed)
+            .cloned()
+            .or_else(|| self.namesake(kind, listed))
+    }
+}
+
+fn spellings(other: &str, known_as: &str) -> Vec<String> {
+    let in_tap = known_as
+        .rsplit_once('/')
+        .map(|(tap, _)| format!("{tap}/{other}"));
+    std::iter::once(other.to_string()).chain(in_tap).collect()
+}
+
+fn name_now(sys: &dyn System, kind: PackageKind, listed: &str) -> Option<String> {
+    let (flag, list, key) = match kind {
+        PackageKind::Cask => ("--cask", "casks", "full_token"),
+        _ => ("--formula", "formulae", "full_name"),
+    };
+    let out = sys
+        .run("brew", &["info", "--json=v2", flag, listed])
+        .ok()
+        .filter(|o| o.ok())?;
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    v[list].get(0)?[key].as_str().map(plain_name)
+}
+
+fn listed_names(d: &Desired) -> impl Iterator<Item = (PackageKind, &String)> {
+    let formulae = d.formulae.iter().map(|f| (PackageKind::Formula, f));
+    let casks = d.casks.iter().map(|c| (PackageKind::Cask, &c.name));
+    formulae.chain(casks)
+}
+
+pub fn listed_keys(config: &Config, machine: &str) -> Result<HashSet<String>> {
+    let d = config.desired_for(machine)?;
+    if d.manage.get(AreaKind::Packages.name()) == Some(&false) {
+        return Ok(HashSet::new());
+    }
+    let own_tap = config.root.tap.iter().map(|t| &t.name);
+    let taps = d.taps.iter().map(|t| &t.name).chain(own_tap);
+    let tools = [
+        (PackageKind::Vscode, &d.vscode),
+        (PackageKind::Cargo, &d.cargo),
+        (PackageKind::Go, &d.go),
+        (PackageKind::Npm, &d.npm),
+        (PackageKind::Uv, &d.uv),
+    ];
+    let mut out: HashSet<(PackageKind, String)> = taps
+        .map(|t| (PackageKind::Tap, t))
+        .chain(listed_names(&d))
+        .chain(tools.iter().flat_map(|(k, l)| l.iter().map(|n| (*k, n))))
+        .map(|(kind, name)| (kind, name.clone()))
+        .collect();
+    out.extend(
+        d.appstore
+            .iter()
+            .map(|m| (PackageKind::Mas, m.id.to_string())),
+    );
+    Ok(out
+        .into_iter()
+        .map(|(kind, name)| EntryId::Package(kind, name).key())
+        .collect())
+}
+
+pub fn follow_aliases(ctx: &Ctx, inst: &mut Installed) {
+    let Ok(state) = State::load(ctx.sys, &ctx.state_path) else {
+        return;
+    };
+    for (kind, listed) in listed_names(&ctx.desired) {
+        let known = match kind {
+            PackageKind::Cask => inst.has_cask(listed),
+            _ => inst.has_formula(listed),
+        };
+        let id = EntryId::Package(kind, listed.clone());
+        let Some(real) = state.known_as(&id.key()).filter(|_| !known) else {
+            continue;
+        };
+        if inst
+            .versions
+            .contains_key(&EntryId::Package(kind, real.to_string()))
+        {
+            let name = listed.to_lowercase();
+            inst.gone_aliases
+                .insert(EntryId::Package(kind, name.clone()));
+            inst.old_name(kind, name, real);
+        }
+    }
+}
+
+pub fn follow_moves(ctx: &Ctx, inst: &mut Installed) {
+    follow_aliases(ctx, inst);
+    for (kind, listed) in listed_names(&ctx.desired) {
+        let tapped = listed
+            .rsplit_once('/')
+            .is_some_and(|(tap, _)| inst.has_tap(tap));
+        if !tapped || inst.new_name(kind, listed).is_some() {
+            continue;
+        }
+        let Some(real) = inst.namesake(kind, listed) else {
+            continue;
+        };
+        if name_now(ctx.sys, kind, listed).as_deref() == Some(plain_name(&real).as_str()) {
+            let name = listed.to_lowercase();
+            inst.moved.insert(EntryId::Package(kind, name.clone()));
+            inst.old_name(kind, name, &real);
+        }
     }
 }
 
@@ -181,13 +457,39 @@ fn read_formula(f: &serde_json::Value, inst: &mut Installed) {
     } else {
         name
     };
-    for other in other_names(f, &["aliases", "oldnames"]) {
-        inst.formulae.insert(other.clone());
-        inst.formula_aliases.insert(other, known_as.clone());
+    for other in other_names(f, &["aliases"]) {
+        for name in spellings(&other, &known_as) {
+            inst.other_name(PackageKind::Formula, name, &known_as);
+        }
     }
+    for old in other_names(f, &["oldnames"]) {
+        for name in spellings(&old, &known_as) {
+            inst.old_name(PackageKind::Formula, name, &known_as);
+        }
+    }
+    let came_along = f["installed"].as_array().is_some_and(|a| {
+        !a.is_empty()
+            && a.iter()
+                .all(|i| i["installed_on_request"].as_bool() == Some(false))
+    });
+    inst.needs.push((known_as.clone(), runtime_needs(f)));
     if requested {
         inst.formulae_requested.push(known_as);
+    } else if came_along {
+        inst.came_along.push(known_as);
     }
+}
+
+fn runtime_needs(f: &serde_json::Value) -> Vec<String> {
+    f["installed"]
+        .as_array()
+        .and_then(|a| a.last())
+        .and_then(|i| i["runtime_dependencies"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d["full_name"].as_str())
+        .map(String::from)
+        .collect()
 }
 
 fn formula_versions(f: &serde_json::Value) -> Versions {
@@ -214,6 +516,7 @@ fn formula_versions(f: &serde_json::Value) -> Versions {
         updates_itself: false,
         brew_pinned: f["pinned"].as_bool().unwrap_or(false),
         needs: None,
+        alias: None,
     }
 }
 
@@ -243,10 +546,21 @@ fn read_cask(c: &serde_json::Value, inst: &mut Installed) {
     } else {
         tok
     };
-    for other in other_names(c, &["old_tokens"]) {
-        inst.casks.insert(other.clone());
-        inst.cask_aliases.insert(other, known_as.clone());
+    for old in other_names(c, &["old_tokens"]) {
+        for name in spellings(&old, &known_as) {
+            inst.old_name(PackageKind::Cask, name, &known_as);
+        }
     }
+    inst.cask_zap.insert(
+        known_as.clone(),
+        crate::bundles::zap_from_artifacts(artifacts),
+    );
+    inst.needs.push((
+        known_as.clone(),
+        other_names(&c["depends_on"], &["formula"]),
+    ));
+    let casks = other_names(&c["depends_on"], &["cask"]);
+    inst.cask_needs.push((known_as.clone(), casks));
     inst.cask_tokens.push(known_as);
 }
 
@@ -257,18 +571,20 @@ fn cask_versions(c: &serde_json::Value) -> Versions {
         .as_str()
         .filter(|b| !placeholder(b));
     let long = c["bundle_version"].as_str();
+    let updates_itself = c["auto_updates"].as_bool().unwrap_or(false);
+    let known = c["installed"].as_str();
+    let ahead = |b: &&str| known.is_none_or(|k| older(k, b) == Some(true));
+    let app = bundle.filter(|b| updates_itself || ahead(b));
     Versions {
-        installed: bundle
-            .or_else(|| c["installed"].as_str())
-            .unwrap_or("")
-            .to_string(),
+        installed: app.or(known).unwrap_or("").to_string(),
         outdated: c["outdated"].as_bool().unwrap_or(false)
             && bundle.is_none_or(|b| behind(b, long, &offered).unwrap_or(!same_version(b, &first))),
         available: offered,
         held: c["pinned"].as_bool().unwrap_or(false),
-        updates_itself: c["auto_updates"].as_bool().unwrap_or(false),
+        updates_itself,
         brew_pinned: c["pinned"].as_bool().unwrap_or(false),
         needs: None,
+        alias: None,
     }
 }
 
@@ -326,6 +642,16 @@ pub struct CargoInstall {
     pub version: String,
     pub source: CargoSource,
     pub options: Vec<String>,
+    pub programs: Vec<String>,
+}
+
+fn other_target(record: &serde_json::Value) -> Option<&str> {
+    let target = record["target"].as_str()?;
+    let host = record["rustc"]
+        .as_str()?
+        .lines()
+        .find_map(|l| l.strip_prefix("host: "))?;
+    (target != host.trim()).then_some(target)
 }
 
 fn cargo_options(record: &serde_json::Value) -> Vec<String> {
@@ -348,7 +674,65 @@ fn cargo_options(record: &serde_json::Value) -> Vec<String> {
         out.push("--profile".to_string());
         out.push(profile.to_string());
     }
+    if let Some(target) = other_target(record) {
+        out.push("--target".to_string());
+        out.push(target.to_string());
+    }
     out
+}
+
+fn listed_programs(record: &serde_json::Value) -> Vec<String> {
+    record["bins"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.as_str().map(String::from))
+        .collect()
+}
+
+fn programs_in_source(sys: &dyn System, install: &CargoInstall) -> Vec<(String, bool)> {
+    let manifest = format!("{}-{}/Cargo.toml", install.name, install.version);
+    let sources = sys
+        .list_dir(&sys.cargo_home().join("registry/src"))
+        .unwrap_or_default();
+    let Some(doc) = sources
+        .iter()
+        .find_map(|dir| sys.read(&dir.join(&manifest)).ok().flatten())
+        .and_then(|b| String::from_utf8_lossy(&b).parse::<DocumentMut>().ok())
+    else {
+        return Vec::new();
+    };
+    doc.get("bin")
+        .and_then(Item::as_array_of_tables)
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let optional = t
+                .get("required-features")
+                .and_then(Item::as_array)
+                .is_some_and(|f| !f.is_empty());
+            Some((t.get("name")?.as_str()?.to_string(), optional))
+        })
+        .collect()
+}
+
+pub fn chosen_programs(sys: &dyn System, install: &CargoInstall) -> Vec<String> {
+    if install.source != CargoSource::Registry || install.programs.is_empty() {
+        return Vec::new();
+    }
+    let every = programs_in_source(sys, install);
+    let known = install
+        .programs
+        .iter()
+        .all(|p| every.iter().any(|(name, _)| name == p));
+    let left_out = every
+        .iter()
+        .any(|(name, optional)| !optional && !install.programs.contains(name));
+    if known && left_out {
+        install.programs.clone()
+    } else {
+        Vec::new()
+    }
 }
 
 pub fn git_env() -> Vec<(String, String)> {
@@ -398,10 +782,11 @@ pub fn parse_cargo_key(key: &str) -> Option<CargoInstall> {
         version: version.to_string(),
         source,
         options: Vec::new(),
+        programs: Vec::new(),
     })
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -436,7 +821,32 @@ pub fn foreign_source(install: &CargoInstall) -> Option<String> {
 }
 
 pub fn foreign_note(source: &str) -> String {
-    format!("installed from {source}; heimr reproduces only crates from crates.io")
+    format!(
+        "installed from {}; heimr reproduces only crates from crates.io",
+        crate::agent::without_credentials(source)
+    )
+}
+
+const OWN_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn is_cargo_copy(sys: &dyn System, exe: &Path) -> bool {
+    sys.resolve(exe) == sys.resolve(&sys.cargo_home().join("bin/heimr"))
+}
+
+fn runs_from_cargo(sys: &dyn System) -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_cargo_copy(sys, &exe))
+}
+
+fn newest_of_each(installs: Vec<CargoInstall>) -> Vec<CargoInstall> {
+    let mut out: Vec<CargoInstall> = Vec::new();
+    for install in installs {
+        match out.iter_mut().find(|o| o.name == install.name) {
+            Some(o) if older(&o.version, &install.version) == Some(true) => *o = install,
+            Some(_) => {}
+            None => out.push(install),
+        }
+    }
+    out
 }
 
 pub fn cargo_installs(sys: &dyn System) -> Vec<CargoInstall> {
@@ -453,10 +863,18 @@ pub fn cargo_installs(sys: &dyn System) -> Vec<CargoInstall> {
                 .filter_map(|(k, record)| {
                     let mut install = parse_cargo_key(k)?;
                     install.options = cargo_options(record);
+                    install.programs = listed_programs(record);
+                    if install.name == "heimr"
+                        && older(&install.version, OWN_VERSION) == Some(true)
+                        && runs_from_cargo(sys)
+                    {
+                        install.version = OWN_VERSION.to_string();
+                    }
                     Some(install)
                 })
                 .collect()
         })
+        .map(newest_of_each)
         .unwrap_or_default()
 }
 
@@ -527,6 +945,17 @@ pub struct Toolchain {
     pub available: Option<String>,
 }
 
+fn build_of(version: &str) -> Option<(&str, &str)> {
+    let (_, build) = version.trim().split_once('(')?;
+    build.trim_end_matches(')').split_once(' ')
+}
+
+fn builds_apart(from: &str, to: &str) -> Option<(String, String)> {
+    let ((old, was), (new, is)) = (build_of(from)?, build_of(to)?);
+    let pair = if was == is { (old, new) } else { (was, is) };
+    Some((pair.0.to_string(), pair.1.to_string()))
+}
+
 pub fn parse_rustup_check(text: &str) -> Vec<Toolchain> {
     let first = |s: &str| s.split_whitespace().next().unwrap_or("").to_string();
     text.lines()
@@ -535,7 +964,13 @@ pub fn parse_rustup_check(text: &str) -> Vec<Toolchain> {
             let (status, rest) = tail.split_once(':')?;
             let status = status.trim().to_lowercase();
             let (installed, available) = match rest.split_once("->") {
-                Some((from, to)) => (first(from), Some(first(to))),
+                Some((from, to)) => match builds_apart(from, to) {
+                    Some((old, new)) if first(from) == first(to) => (
+                        format!("{} {old}", first(from)),
+                        Some(format!("{} {new}", first(to))),
+                    ),
+                    _ => (first(from), Some(first(to))),
+                },
                 None => (first(rest), None),
             };
             let current = status.starts_with("up to date");
@@ -655,8 +1090,7 @@ pub fn release_tags(sys: &dyn System, url: &str) -> Option<Vec<(String, String)>
 }
 
 pub fn untracked_copy(sys: &dyn System, exe: &Path) -> bool {
-    sys.resolve(exe) == sys.resolve(&sys.cargo_home().join("bin/heimr"))
-        && !cargo_installs(sys).iter().any(|i| i.name == "heimr")
+    is_cargo_copy(sys, exe) && !cargo_installs(sys).iter().any(|i| i.name == "heimr")
 }
 
 pub fn from_installer(sys: &dyn System) -> bool {
@@ -674,6 +1108,13 @@ pub fn installer_command() -> Option<String> {
             "curl --proto '=https' --tlsv1.2 -LsSf {repo}/releases/latest/download/heimr-installer.sh | sh"
         )
     })
+}
+
+pub fn off_here(ctx: &Ctx) -> &'static str {
+    match ctx.only_controls() {
+        true => "packages are off with control = true on this Mac",
+        false => "packages are off under [manage] on this Mac",
+    }
 }
 
 pub fn from_homebrew() -> bool {
@@ -716,7 +1157,7 @@ pub fn git_head(
         .map(|(hash, _)| hash.trim().to_string())
 }
 
-fn npm_listed(json: &[u8]) -> bool {
+pub fn npm_listed(json: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(json)
         .is_ok_and(|v| v.is_object() && v.get("error").is_none())
 }
@@ -825,12 +1266,44 @@ pub fn not_installed(e: &anyhow::Error) -> bool {
     })
 }
 
-fn tool_lines(sys: &dyn System, cmd: &str, args: &[&str]) -> Option<Vec<String>> {
-    match sys.run_timeout(cmd, args, 60) {
-        Ok(o) if o.ok() => Some(filled_lines(&o)),
-        Err(e) if not_installed(&e) => Some(Vec::new()),
-        _ => None,
+const EDITORS: [&str; 4] = ["code", "codium", "cursor", "code-insiders"];
+
+const EDITOR_CASKS: [&str; 4] = [
+    "visual-studio-code",
+    "vscodium",
+    "cursor",
+    "visual-studio-code@insiders",
+];
+
+pub fn editor(sys: &dyn System) -> &'static str {
+    let there = |cmd: &&str| {
+        let asked = sys.run_timeout(cmd, &["--version"], 20);
+        !asked.is_err_and(|e| not_installed(&e))
+    };
+    EDITORS.into_iter().find(there).unwrap_or(EDITORS[0])
+}
+
+pub fn editor_casks(sys: &dyn System, inst: &Installed) -> Vec<&'static str> {
+    let used = editor(sys);
+    let own = EDITORS.iter().zip(EDITOR_CASKS).find(|(e, _)| **e == used);
+    match own.map(|(_, cask)| cask) {
+        Some(cask) if inst.casks.contains(cask) => vec![cask],
+        _ => EDITOR_CASKS
+            .into_iter()
+            .filter(|cask| inst.casks.contains(*cask))
+            .collect(),
     }
+}
+
+fn editor_extensions(sys: &dyn System) -> Option<Vec<String>> {
+    for cmd in EDITORS {
+        match sys.run_timeout(cmd, &["--list-extensions"], 60) {
+            Ok(o) if o.ok() => return Some(filled_lines(&o)),
+            Err(e) if not_installed(&e) => {}
+            _ => return None,
+        }
+    }
+    Some(Vec::new())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -875,11 +1348,363 @@ fn brew_installed(sys: &dyn System) -> Result<Installed> {
     }
     let mut inst = Installed::default();
     parse_brew_info(&out.stdout, &mut inst)?;
+    add_not_loaded(sys, &mut inst)?;
     Ok(inst)
 }
 
-pub fn outdated_dependencies(sys: &dyn System) -> Result<Vec<String>> {
-    Ok(brew_installed(sys)?.outdated_deps)
+fn add_not_loaded(sys: &dyn System, inst: &mut Installed) -> Result<()> {
+    let out = sys.run("brew", &["list", "--formula"])?;
+    if !out.ok() {
+        bail!("brew list --formula failed: {}", out.stderr.trim());
+    }
+    let mut missing = filled_lines(&out);
+    missing.retain(|name| {
+        let id = EntryId::Package(PackageKind::Formula, name.clone());
+        !inst.versions.contains_key(&id)
+    });
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let cellar = lines_of(sys, "brew", &["--cellar"])
+        .and_then(|l| l.into_iter().next())
+        .ok_or_else(|| anyhow!("brew --cellar failed"))?;
+    let unread: Vec<(String, serde_json::Value)> = missing
+        .iter()
+        .filter_map(|name| formula_from_receipts(sys, &Path::new(&cellar).join(name), name))
+        .filter(|(full, _)| !inst.formulae.contains(full))
+        .collect();
+    for (full, formula) in unread {
+        read_formula(&formula, inst);
+        inst.not_loaded.push(full);
+    }
+    Ok(())
+}
+
+fn formula_from_receipts(
+    sys: &dyn System,
+    rack: &Path,
+    name: &str,
+) -> Option<(String, serde_json::Value)> {
+    if sys.is_symlink(rack) {
+        return None;
+    }
+    let mut kegs: Vec<(String, serde_json::Value)> = sys
+        .list_dir(rack)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|keg| sys.is_dir(keg))
+        .filter_map(|keg| {
+            let version = keg.file_name()?.to_string_lossy().into_owned();
+            let receipt = sys.read(&keg.join("INSTALL_RECEIPT.json")).ok().flatten();
+            let receipt = serde_json::from_slice(&receipt.unwrap_or_default()).unwrap_or_default();
+            (!version.starts_with('.')).then_some((version, receipt))
+        })
+        .collect();
+    kegs.sort_by(|(a, _), (b, _)| compare(a, b).unwrap_or(std::cmp::Ordering::Equal));
+    let (_, newest) = kegs.last()?;
+    let full = match newest["source"]["tap"].as_str() {
+        Some(tap) if tap != "homebrew/core" => format!("{}/{name}", tap.to_lowercase()),
+        _ => name.to_string(),
+    };
+    let installed: Vec<serde_json::Value> = kegs
+        .iter()
+        .map(|(version, receipt)| {
+            serde_json::json!({
+                "version": version,
+                "installed_on_request": receipt["installed_on_request"],
+                "runtime_dependencies": receipt["runtime_dependencies"],
+            })
+        })
+        .collect();
+    let formula = serde_json::json!({
+        "name": name,
+        "full_name": full,
+        "aliases": newest["aliases"],
+        "installed": installed,
+    });
+    Some((full, formula))
+}
+
+fn unlisted_dependencies(ctx: &Ctx, inst: &Installed) -> Vec<String> {
+    if inst.outdated_deps.is_empty() {
+        return Vec::new();
+    }
+    let formulae = ctx.desired.formulae.iter();
+    let listed: HashSet<String> = formulae
+        .filter_map(|f| package_behind(inst, PackageKind::Formula, f))
+        .collect();
+    inst.outdated_deps
+        .iter()
+        .filter(|d| !listed.contains(*d))
+        .filter(|d| !ignores_installed(&ctx.desired, inst, PackageKind::Formula, d))
+        .cloned()
+        .collect()
+}
+
+fn read_moves(ctx: &Ctx, inst: &mut Installed) {
+    let taps = lines_of(ctx.sys, "brew", &["tap"]).unwrap_or_default();
+    inst.taps = taps.into_iter().collect();
+    follow_moves(ctx, inst);
+}
+
+pub fn names_behind(ctx: &Ctx, kind: PackageKind, listed: &[String]) -> Vec<String> {
+    let Ok(mut inst) = brew_installed(ctx.sys) else {
+        return listed.to_vec();
+    };
+    read_moves(ctx, &mut inst);
+    listed
+        .iter()
+        .map(|name| package_behind(&inst, kind, name).unwrap_or_else(|| name.clone()))
+        .collect()
+}
+
+pub fn no_longer(others: &[String], losing: &[String]) -> String {
+    if losing.is_empty() {
+        return String::new();
+    }
+    if losing.len() == others.len() {
+        return "; the other Macs no longer get it".into();
+    }
+    format!(
+        "; {} no longer {} it",
+        losing.join(", "),
+        if losing.len() == 1 { "gets" } else { "get" }
+    )
+}
+
+fn installed_directly(inst: &Installed, name: &str) -> bool {
+    let kinds = [PackageKind::Formula, PackageKind::Cask];
+    let listed = |list: &Option<Vec<String>>| {
+        list.as_ref()
+            .is_some_and(|l| l.iter().any(|x| x.eq_ignore_ascii_case(name)))
+    };
+    kinds.iter().any(|k| {
+        inst.versions
+            .contains_key(&EntryId::Package(*k, name.to_string()))
+    }) || [
+        &inst.vscode,
+        &inst.cargo_present,
+        &inst.go,
+        &inst.npm,
+        &inst.uv,
+    ]
+    .into_iter()
+    .any(listed)
+        || inst.mas.as_ref().is_some_and(|m| {
+            m.iter()
+                .any(|(id, app)| id.to_string() == name || app.eq_ignore_ascii_case(name))
+        })
+}
+
+fn package_behind(inst: &Installed, kind: PackageKind, name: &str) -> Option<String> {
+    let low = name.to_lowercase();
+    let aliases = match kind {
+        PackageKind::Cask => &inst.cask_aliases,
+        _ => &inst.formula_aliases,
+    };
+    let direct = EntryId::Package(kind, low.clone());
+    if !inst.versions.contains_key(&direct) {
+        return aliases.get(&low).cloned();
+    }
+    let core = |full: &str| full.starts_with("homebrew/");
+    let full = inst
+        .versions
+        .keys()
+        .filter_map(|id| id.package_of(kind))
+        .find(|full| full.contains('/') && !core(full) && short_name(full) == low);
+    Some(full.map_or(low.clone(), str::to_string))
+}
+
+pub fn keep_formulae(ctx: &Ctx, listed: &[String]) {
+    mark_wanted(ctx, &listed_dependencies(ctx, listed));
+}
+
+pub fn listed_dependencies(ctx: &Ctx, listed: &[String]) -> Vec<String> {
+    if listed.is_empty() || !ctx.is_managed(AreaKind::Packages) {
+        return Vec::new();
+    }
+    let Ok(mut inst) = brew_installed(ctx.sys) else {
+        return Vec::new();
+    };
+    follow_aliases(ctx, &mut inst);
+    let mut names: Vec<String> = listed
+        .iter()
+        .filter_map(|f| package_behind(&inst, PackageKind::Formula, f))
+        .filter(|real| inst.came_along.contains(real))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub fn mark_wanted(ctx: &Ctx, names: &[String]) {
+    if names.is_empty() {
+        return;
+    }
+    let mut args = vec!["tab", "--installed-on-request", "--formula"];
+    args.extend(names.iter().map(String::as_str));
+    let marked = ctx
+        .sys
+        .run_env("brew", &args, &crate::runner::BREW_ENV)
+        .is_ok_and(|o| o.ok());
+    let names = names.join(", ");
+    if marked {
+        crate::ui::note(&format!(
+            "marked as installed on request, so brew autoremove keeps what the repo lists: {names}"
+        ));
+    } else {
+        crate::ui::warn(&format!(
+            "Homebrew still counts these as dependencies, so brew autoremove can remove them: {names}"
+        ));
+    }
+}
+
+fn typed_package(typed: &str) -> Option<(Option<PackageKind>, String)> {
+    let typed = typed.trim();
+    let kinds = [PackageKind::Formula, PackageKind::Cask];
+    let given = kinds.into_iter().find_map(|k| {
+        let rest = typed.strip_prefix(k.name())?;
+        Some((k, rest.strip_prefix(['/', ' '])?))
+    });
+    let (kind, name) = given.map_or((None, typed), |(k, rest)| (Some(k), rest));
+    let plain = plain_name(name);
+    if plain == name {
+        return Some((kind, plain));
+    }
+    let tap = if name.to_lowercase().starts_with("homebrew/cask/") {
+        PackageKind::Cask
+    } else {
+        PackageKind::Formula
+    };
+    kind.is_none_or(|k| k == tap).then_some((Some(tap), plain))
+}
+
+fn installed_package(inst: &Installed, typed: &str) -> Option<(PackageKind, String)> {
+    let (given, name) = typed_package(typed)?;
+    let kinds = given.map_or(vec![PackageKind::Formula, PackageKind::Cask], |k| vec![k]);
+    let kind = kinds
+        .iter()
+        .find(|k| {
+            inst.versions
+                .contains_key(&EntryId::Package(**k, name.to_lowercase()))
+        })
+        .or_else(|| {
+            kinds
+                .iter()
+                .filter(|_| given.is_some() || !installed_directly(inst, &name))
+                .find(|k| package_behind(inst, **k, &name).is_some())
+        })?;
+    Some((*kind, package_behind(inst, *kind, &name)?))
+}
+
+pub fn entry_named(ctx: &Ctx, inst: &Installed, typed: &str) -> Option<String> {
+    let typed = typed.trim();
+    let (kind, real) = installed_package(inst, typed)?;
+    let same = |listed: &&String| {
+        package_behind(inst, kind, listed).is_some_and(|r| short_name(&r) == short_name(&real))
+    };
+    let listed = match kind {
+        PackageKind::Cask => ctx.desired.casks.iter().map(|c| &c.name).find(same),
+        _ => ctx.desired.formulae.iter().find(same),
+    };
+    let id = EntryId::Package(kind, listed.cloned().unwrap_or(real)).to_string();
+    let names_more = typed == "rustup" || PackageKind::parse(typed).is_some();
+    let said = short_name(&id) == typed && !names_more;
+    Some(if said { typed.to_string() } else { id })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    Current,
+    Ignored(&'static str),
+    Pinned,
+    Namesakes(Vec<String>),
+    BuiltHere { name: String, folder: String },
+    Unknown,
+}
+
+pub fn standing(ctx: &Ctx, name: &str) -> Standing {
+    let Ok(inst) = read_installed(ctx.sys) else {
+        return Standing::Unknown;
+    };
+    if let Some((kind, real)) = installed_package(&inst, name) {
+        let versions = inst.versions.get(&EntryId::Package(kind, real.clone()));
+        let ignored = |d: &Desired| ignores_installed(d, &inst, kind, &real);
+        return if ignored(&ctx.desired) {
+            Standing::Ignored(ignoring_file(ctx, &ignored))
+        } else if versions.is_some_and(|v| v.outdated && v.held) {
+            Standing::Pinned
+        } else {
+            Standing::Current
+        };
+    }
+    let bare = typed_package(name).map_or(name.to_string(), |(_, bare)| bare);
+    let ignored = |d: &Desired| PackageKind::ALL.into_iter().any(|k| ignores(d, k, &bare));
+    if ignored(&ctx.desired) {
+        return Standing::Ignored(ignoring_file(ctx, &ignored));
+    }
+    let namesakes: Vec<String> = [PackageKind::Formula, PackageKind::Cask]
+        .into_iter()
+        .filter_map(|k| entry_named(ctx, &inst, &format!("{k}/{}", short_name(&bare))))
+        .collect();
+    if !namesakes.is_empty() {
+        return Standing::Namesakes(namesakes);
+    }
+    built_here(ctx.sys, name).unwrap_or(Standing::Unknown)
+}
+
+fn built_here(sys: &dyn System, typed: &str) -> Option<Standing> {
+    let typed = typed.trim();
+    let typed = typed.strip_prefix("cargo/").unwrap_or(typed);
+    cargo_installs(sys).into_iter().find_map(|i| {
+        let same = same_package(PackageKind::Cargo, &i.name, typed);
+        match i.source {
+            CargoSource::Path(folder) if same => Some(Standing::BuiltHere {
+                name: i.name,
+                folder,
+            }),
+            _ => None,
+        }
+    })
+}
+
+pub fn on_this_mac(ctx: &Ctx, name: &str) -> bool {
+    if matches!(
+        standing(ctx, name),
+        Standing::Current | Standing::Ignored(_) | Standing::Pinned | Standing::BuiltHere { .. }
+    ) {
+        return true;
+    }
+    let Ok(inst) = read_installed(ctx.sys) else {
+        return false;
+    };
+    let bare = |kind: PackageKind| name.strip_prefix(&format!("{kind}/")).unwrap_or(name);
+    [
+        (PackageKind::Vscode, &inst.vscode),
+        (PackageKind::Cargo, &inst.cargo_present),
+        (PackageKind::Go, &inst.go),
+        (PackageKind::Npm, &inst.npm),
+        (PackageKind::Uv, &inst.uv),
+    ]
+    .into_iter()
+    .any(|(kind, list)| {
+        list.iter()
+            .flatten()
+            .any(|x| same_package(kind, x, bare(kind)))
+    }) || inst.mas.iter().flatten().any(|(id, app)| {
+        let wanted = bare(PackageKind::Mas);
+        id.to_string() == wanted || app.eq_ignore_ascii_case(wanted)
+    })
+}
+
+pub fn never_asked(sys: &dyn System, id: &EntryId) -> bool {
+    match id.package() {
+        Some((PackageKind::Cargo, name)) => cargo_installs(sys)
+            .iter()
+            .find(|i| same_package(PackageKind::Cargo, &i.name, name))
+            .is_some_and(|i| i.source != CargoSource::Registry),
+        _ => false,
+    }
 }
 
 pub fn installed_formula(sys: &dyn System, name: &str) -> Option<Versions> {
@@ -889,7 +1714,27 @@ pub fn installed_formula(sys: &dyn System, name: &str) -> Option<Versions> {
         .remove(&EntryId::Package(PackageKind::Formula, name.to_string()))
 }
 
+pub fn installed_formulae(ctx: &Ctx) -> Option<Installed> {
+    let mut inst = brew_installed(ctx.sys).ok()?;
+    follow_aliases(ctx, &mut inst);
+    Some(inst)
+}
+
 pub fn go_binaries(sys: &dyn System) -> Result<Option<Vec<(PathBuf, String)>>> {
+    let built = go_build_info(sys)?;
+    Ok(built.map(|found| {
+        found
+            .into_iter()
+            .filter_map(|(file, text)| {
+                parse_go_version(&text)
+                    .filter(|m| m != "command-line-arguments")
+                    .map(|m| (file, m))
+            })
+            .collect()
+    }))
+}
+
+pub fn go_build_info(sys: &dyn System) -> Result<Option<Vec<(PathBuf, String)>>> {
     let gobin = match sys.run("go", &["env", "GOBIN"]) {
         Ok(o) if o.ok() => filled_lines(&o).into_iter().next(),
         Err(e) if not_installed(&e) => return Ok(Some(Vec::new())),
@@ -910,11 +1755,7 @@ pub fn go_binaries(sys: &dyn System) -> Result<Option<Vec<(PathBuf, String)>>> {
             let p = bin.join(&f);
             if let Ok(o) = sys.run("go", &["version", "-m", &p.to_string_lossy()]) {
                 if o.ok() {
-                    if let Some(m) =
-                        parse_go_version(&o.stdout_str()).filter(|m| m != "command-line-arguments")
-                    {
-                        found.push((p, m));
-                    }
+                    found.push((p, o.stdout_str()));
                 }
             }
         }
@@ -922,17 +1763,40 @@ pub fn go_binaries(sys: &dyn System) -> Result<Option<Vec<(PathBuf, String)>>> {
     Ok(Some(found))
 }
 
-pub fn read_installed(sys: &dyn System) -> Result<Installed> {
-    let mut inst = brew_installed(sys)?;
-    let taps = lines_of(sys, "brew", &["tap"]);
-    inst.taps_read = taps.is_some();
-    inst.taps = taps.unwrap_or_default().into_iter().collect();
-    inst.mas = match sys.run_timeout("mas", &["list"], 60) {
+fn read_store(sys: &dyn System) -> Option<HashMap<u64, String>> {
+    match sys.run_timeout("mas", &["list"], 60) {
         Ok(o) if o.ok() => Some(parse_mas_list(&o.stdout_str())),
         Err(e) if not_installed(&e) => Some(HashMap::new()),
         _ => None,
-    };
-    inst.vscode = tool_lines(sys, "code", &["--list-extensions"]);
+    }
+}
+
+fn read_npm(sys: &dyn System) -> Option<Vec<String>> {
+    match sys.run_timeout("npm", &["ls", "-g", "--json", "--depth=0"], 60) {
+        Ok(o) if npm_listed(&o.stdout) => Some(parse_npm_ls(&o.stdout)),
+        Err(e) if not_installed(&e) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn read_uv(sys: &dyn System) -> Option<Vec<String>> {
+    match sys.run_timeout("uv", &["tool", "list"], 60) {
+        Ok(o) if o.ok() => Some(parse_uv_tool_list(&o.stdout_str())),
+        Err(e) if not_installed(&e) => Some(Vec::new()),
+        _ => None,
+    }
+}
+
+fn read_go(sys: &dyn System) -> Result<Option<Vec<String>>> {
+    Ok(go_binaries(sys)?.map(|found| {
+        let mut mods: Vec<String> = found.into_iter().map(|(_, m)| m).collect();
+        mods.sort();
+        mods.dedup();
+        mods
+    }))
+}
+
+fn read_cargo(sys: &dyn System, inst: &mut Installed) {
     match sys.read(&sys.cargo_home().join(".crates2.json")) {
         Ok(None) => {
             inst.cargo = Some(Vec::new());
@@ -949,23 +1813,124 @@ pub fn read_installed(sys: &dyn System) -> Result<Installed> {
         }
         Ok(Some(_)) | Err(_) => {}
     }
-    if let Some(found) = go_binaries(sys)? {
-        let mut mods: Vec<String> = found.into_iter().map(|(_, m)| m).collect();
-        mods.sort();
-        mods.dedup();
-        inst.go = Some(mods);
+}
+
+fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+pub fn read_installed(sys: &dyn System) -> Result<Installed> {
+    std::thread::scope(|all| {
+        let taps = all.spawn(|| lines_of(sys, "brew", &["tap"]));
+        let store = all.spawn(|| read_store(sys));
+        let editor = all.spawn(|| editor_extensions(sys));
+        let go = all.spawn(|| read_go(sys));
+        let npm = all.spawn(|| read_npm(sys));
+        let uv = all.spawn(|| read_uv(sys));
+        let mut inst = brew_installed(sys)?;
+        let taps = joined(taps);
+        inst.taps_read = taps.is_some();
+        inst.taps = taps.unwrap_or_default().into_iter().collect();
+        inst.mas = joined(store);
+        inst.vscode = joined(editor);
+        read_cargo(sys, &mut inst);
+        inst.go = joined(go)?;
+        inst.npm = joined(npm);
+        inst.uv = joined(uv);
+        Ok(inst)
+    })
+}
+
+pub fn versions_replaced(sys: &dyn System, mine: &[&Entry]) -> HashSet<EntryId> {
+    let mut lists: HashMap<PackageKind, Option<Vec<String>>> = HashMap::new();
+    let mut found = HashSet::new();
+    for e in mine {
+        let Some((kind, bare)) = without_version(&e.id) else {
+            continue;
+        };
+        let here = lists.entry(kind).or_insert_with(|| match kind {
+            PackageKind::Go => read_go(sys).ok().flatten(),
+            PackageKind::Npm => read_npm(sys),
+            PackageKind::Uv => read_uv(sys),
+            _ => editor_extensions(sys),
+        });
+        let any = |names: &Vec<String>| names.iter().any(|n| same_package(kind, n, bare));
+        if here.as_ref().is_none_or(any) {
+            found.insert(e.id.clone());
+        }
     }
-    inst.npm = match sys.run_timeout("npm", &["ls", "-g", "--json", "--depth=0"], 60) {
-        Ok(o) if npm_listed(&o.stdout) => Some(parse_npm_ls(&o.stdout)),
-        Err(e) if not_installed(&e) => Some(Vec::new()),
+    found
+}
+
+pub enum Leftover {
+    Unlisted(String),
+    Installed,
+    Nothing,
+}
+
+pub fn left_after_removal(ctx: &Ctx, kind: PackageKind, listed: &str) -> Result<Leftover> {
+    let mut inst = read_installed(ctx.sys)?;
+    follow_moves(ctx, &mut inst);
+    let now = ctx.after_edit()?;
+    let idx = search::load_index(ctx.sys).ok().flatten();
+    let scan = crate::by_hand::scan(&now, Some(&inst), idx.as_ref());
+    let real = match kind {
+        PackageKind::Formula | PackageKind::Cask => package_behind(&inst, kind, listed),
         _ => None,
+    }
+    .unwrap_or_else(|| listed.to_string());
+    let entries = entries_from(&now, &inst, idx.as_ref(), &scan)?;
+    let unlisted = entries
+        .iter()
+        .filter(|e| e.repo.is_none() && e.mac.is_some())
+        .find_map(|e| {
+            let name = e.id.package_of(kind)?;
+            same_name(kind, name, &real).then(|| name_to_type(&entries, e, name))
+        });
+    Ok(match unlisted {
+        Some(name) => Leftover::Unlisted(name),
+        None if surely_absent(&inst, kind, listed) => Leftover::Nothing,
+        None => Leftover::Installed,
+    })
+}
+
+fn name_to_type(entries: &[Entry], e: &Entry, name: &str) -> String {
+    let other = |o: &Entry| o.id != e.id && crate::commands::names_entry(o, name);
+    if entries.iter().any(other) {
+        e.id.to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+fn same_name(kind: PackageKind, a: &str, b: &str) -> bool {
+    match kind {
+        PackageKind::Formula | PackageKind::Cask | PackageKind::Tap => a.eq_ignore_ascii_case(b),
+        _ => seen_key(kind, a) == seen_key(kind, b),
+    }
+}
+
+fn surely_absent(inst: &Installed, kind: PackageKind, name: &str) -> bool {
+    let list = match kind {
+        PackageKind::Formula => return !inst.has_formula(name),
+        PackageKind::Cask => return !inst.has_cask(name),
+        PackageKind::Tap => return inst.taps_read && !inst.has_tap(name),
+        PackageKind::Mas => {
+            return inst
+                .mas
+                .as_ref()
+                .is_some_and(|apps| !apps.keys().any(|id| id.to_string() == name))
+        }
+        PackageKind::Vscode => &inst.vscode,
+        PackageKind::Cargo => &inst.cargo_present,
+        PackageKind::Go => &inst.go,
+        PackageKind::Npm => &inst.npm,
+        PackageKind::Uv => &inst.uv,
     };
-    inst.uv = match sys.run_timeout("uv", &["tool", "list"], 60) {
-        Ok(o) if o.ok() => Some(parse_uv_tool_list(&o.stdout_str())),
-        Err(e) if not_installed(&e) => Some(Vec::new()),
-        _ => None,
-    };
-    Ok(inst)
+    list.as_ref()
+        .is_some_and(|names| !names.iter().any(|n| same_name(kind, n, name)))
 }
 
 fn without_extras(name: &str) -> &str {
@@ -1065,7 +2030,10 @@ fn install_words(d: &Desired, kind: PackageKind, name: &str) -> String {
         PackageKind::Tap => {
             let tap = d.taps.iter().find(|t| t.name == name);
             match tap.and_then(|t| t.url.as_ref()) {
-                Some(url) => format!("add to Homebrew from {url}"),
+                Some(url) => format!(
+                    "add to Homebrew from {}",
+                    crate::agent::without_credentials(url)
+                ),
                 None => "add to Homebrew".into(),
             }
         }
@@ -1118,19 +2086,20 @@ pub fn brewfile_line(d: &Desired, home: &Path, kind: PackageKind, name: &str) ->
     })
 }
 
+pub fn taps_of<'a>(ids: impl Iterator<Item = &'a EntryId>) -> HashSet<String> {
+    ids.filter_map(|key| {
+        let parts: Vec<&str> = key.package()?.1.split('/').collect();
+        (parts.len() == 3).then(|| format!("{}/{}", parts[0], parts[1]).to_lowercase())
+    })
+    .collect()
+}
+
 pub fn brewfile(d: &Desired, home: &Path, only: Option<&HashSet<EntryId>>) -> String {
     let want = |kind: PackageKind, name: &str| {
         only.map(|s| s.contains(&EntryId::Package(kind, name.to_string())))
             .unwrap_or(true)
     };
-    let needed: HashSet<String> = only
-        .into_iter()
-        .flatten()
-        .filter_map(|key| {
-            let parts: Vec<&str> = key.package()?.1.split('/').collect();
-            (parts.len() == 3).then(|| format!("{}/{}", parts[0], parts[1]).to_lowercase())
-        })
-        .collect();
+    let needed = taps_of(only.into_iter().flatten());
     let mut lines = Vec::new();
     for t in &d.taps {
         let low = t.name.to_lowercase();
@@ -1196,7 +2165,7 @@ pub fn add_package(
         Some(id) if kind == PackageKind::Mas => arr
             .iter()
             .any(|v| entry_matches(PackageKind::Mas, v, &id.to_string())),
-        _ => tomlutil::array_contains(arr, &name),
+        _ => arr.iter().any(|v| entry_matches(kind, v, &name)),
     };
     if listed {
         return Ok(false);
@@ -1221,6 +2190,59 @@ pub fn ignores(d: &Desired, kind: PackageKind, name: &str) -> bool {
     d.ignore.iter().any(|i| ignore_matches(kind, i, name))
 }
 
+pub fn ignoring_file(ctx: &Ctx, ignored: &dyn Fn(&Desired) -> bool) -> &'static str {
+    let own = ctx.config.without_base(&ctx.machine);
+    if own.is_some_and(|d| !ignored(&d)) {
+        crate::base::BASE_FILE
+    } else {
+        crate::ctx::CONFIG_FILE
+    }
+}
+
+pub fn off_the_list(file: &str) -> &'static str {
+    if file == crate::base::BASE_FILE {
+        "; the same entry with a - in front, under [packages] ignore in heimr.toml, takes it off that list"
+    } else {
+        ""
+    }
+}
+
+pub fn ignores_installed(d: &Desired, inst: &Installed, kind: PackageKind, name: &str) -> bool {
+    let aliases = match kind {
+        PackageKind::Cask => &inst.cask_aliases,
+        _ => &inst.formula_aliases,
+    };
+    ignores(d, kind, name)
+        || aliases
+            .iter()
+            .any(|(other, real)| real == name && ignores(d, kind, other))
+}
+
+pub fn listed_from_tap(d: &Desired, inst: &Installed, tap: &str) -> Vec<EntryId> {
+    listed_names(d)
+        .filter(|(kind, name)| {
+            in_tap(name, tap) || package_behind(inst, *kind, name).is_some_and(|r| in_tap(&r, tap))
+        })
+        .map(|(kind, name)| EntryId::Package(kind, name.clone()))
+        .collect()
+}
+
+pub fn installed_from_tap(inst: &Installed, tap: &str) -> Vec<EntryId> {
+    let mut ids: Vec<EntryId> = inst
+        .versions
+        .keys()
+        .filter(|id| id.package().is_some_and(|(_, name)| in_tap(name, tap)))
+        .cloned()
+        .collect();
+    ids.sort_by_key(EntryId::to_string);
+    ids
+}
+
+fn in_tap(name: &str, tap: &str) -> bool {
+    name.rsplit_once('/')
+        .is_some_and(|(from, _)| from.eq_ignore_ascii_case(tap))
+}
+
 pub fn ignore_matches(kind: PackageKind, ignored: &str, name: &str) -> bool {
     match kind {
         PackageKind::Vscode | PackageKind::Tap => ignored.eq_ignore_ascii_case(name),
@@ -1236,6 +2258,13 @@ fn display_name(e: &Entry, name: &str) -> String {
     e.display.clone().unwrap_or_else(|| name.to_string())
 }
 
+fn listed_form(kind: PackageKind, name: &str) -> String {
+    match kind {
+        PackageKind::Formula | PackageKind::Cask => plain_name(name),
+        _ => name.to_string(),
+    }
+}
+
 pub fn entry_matches(kind: PackageKind, v: &Value, name: &str) -> bool {
     if kind == PackageKind::Mas {
         return v
@@ -1245,20 +2274,47 @@ pub fn entry_matches(kind: PackageKind, v: &Value, name: &str) -> bool {
             .map(|id| id.to_string() == name)
             .unwrap_or(false);
     }
-    tomlutil::value_name(v) == name
+    crate::config::same_listed(
+        kind,
+        &listed_form(kind, &tomlutil::value_name(v)),
+        &listed_form(kind, name),
+    )
 }
 
 pub fn exclusion_matches(kind: PackageKind, v: &Value, name: &str, display: &str) -> bool {
-    let text = tomlutil::value_name(v);
+    let text = listed_form(kind, &tomlutil::value_name(v));
     match text.strip_prefix('-') {
-        Some(rest) => rest == name || (kind == PackageKind::Mas && rest == display),
+        Some(rest) => {
+            crate::config::same_listed(kind, rest, &listed_form(kind, name))
+                || (kind == PackageKind::Mas && rest == display)
+        }
         None => false,
     }
+}
+
+pub fn take_exclusions(
+    t: &mut dyn TableLike,
+    kind: PackageKind,
+    name: &str,
+    display: &str,
+) -> Vec<String> {
+    let excludes = |v: &Value| exclusion_matches(kind, v, name, display);
+    let taken = list_of(t, kind.list_key())
+        .map(|a| {
+            a.iter()
+                .filter(|v| excludes(v))
+                .map(tomlutil::value_name)
+                .collect()
+        })
+        .unwrap_or_default();
+    retain_list(t, kind.list_key(), &|v| !excludes(v));
+    taken
 }
 
 #[derive(Debug, Clone)]
 pub struct Refusal {
     pub key: String,
+    pub other_keys: Vec<String>,
     pub tok: String,
     pub apps: Vec<std::path::PathBuf>,
     pub here: String,
@@ -1282,7 +2338,72 @@ impl Refusal {
     }
 }
 
+pub fn listed_version(kind: PackageKind, listed: &str) -> Option<(&str, &str)> {
+    let marks: &[char] = match kind {
+        PackageKind::Uv => &['@', '=', '<', '>', '!', '~', ' '],
+        _ => &['@'],
+    };
+    let first = listed.chars().next()?.len_utf8();
+    let at = listed[first..].find(marks)? + first;
+    Some((
+        listed[..at].trim(),
+        listed[at..].trim_start_matches('@').trim(),
+    ))
+}
+
+fn with_versions<'a>(d: &'a Desired, kind: PackageKind, name: &str) -> Vec<(&'a str, &'a str)> {
+    let listed: &[String] = match kind {
+        PackageKind::Vscode => &d.vscode,
+        PackageKind::Go => &d.go,
+        PackageKind::Npm => &d.npm,
+        PackageKind::Uv => &d.uv,
+        _ => &[],
+    };
+    listed
+        .iter()
+        .filter_map(|l| Some((l.as_str(), listed_version(kind, l)?)))
+        .filter(|(_, (bare, _))| same_package(kind, name, bare))
+        .map(|(entry, (_, version))| (entry, version))
+        .collect()
+}
+
+pub fn fixed_version(d: &Desired, kind: PackageKind, name: &str) -> Option<String> {
+    let fixed = with_versions(d, kind, name).into_iter();
+    fixed
+        .map(|(_, version)| version.to_string())
+        .find(|version| version != "latest")
+}
+
+pub fn entry_with_version(d: &Desired, id: &EntryId) -> Option<EntryId> {
+    let (kind, name) = id.package()?;
+    let (entry, _) = *with_versions(d, kind, name).first()?;
+    Some(EntryId::Package(kind, entry.to_string()))
+}
+
+pub fn without_version(listed: &EntryId) -> Option<(PackageKind, &str)> {
+    let tool = |(kind, _): &(PackageKind, &str)| crate::newer::KINDS.contains(kind);
+    let (kind, name) = listed.package().filter(tool)?;
+    let (bare, _) = listed_version(kind, name)?;
+    Some((kind, bare))
+}
+
+pub fn tool_here(now: &[Entry], listed: &EntryId) -> bool {
+    let Some((kind, bare)) = without_version(listed) else {
+        return false;
+    };
+    now.iter().any(|e| {
+        let found = e.id.package_of(kind);
+        e.mac == Some(Val::Present) && found.is_some_and(|found| same_package(kind, found, bare))
+    })
+}
+
 pub fn pinned_in_repo(ctx: &Ctx, id: &EntryId, installed: &str) -> bool {
+    if let Some((kind, name)) = id
+        .package()
+        .filter(|(k, _)| crate::newer::KINDS.contains(k))
+    {
+        return fixed_version(&ctx.desired, kind, name).is_some();
+    }
     let Some((tap_of, name)) = id
         .package_of(PackageKind::Cask)
         .and_then(|t| t.rsplit_once('/'))
@@ -1301,14 +2422,90 @@ pub fn misplaced(ctx: &Ctx, e: &Entry) -> Option<(String, String)> {
     let Some(Val::Manual(dir)) = &e.mac else {
         return None;
     };
+    other_folder(ctx, tok, dir.as_deref())
+}
+
+pub fn other_folder(ctx: &Ctx, tok: &str, dir: Option<&str>) -> Option<(String, String)> {
     let target = cask_folder(ctx, tok);
-    let here = folder_path(&ctx.home, dir.as_deref());
-    (here != target).then_some((here, target))
+    let here = folder_path(&ctx.home, dir);
+    (!same(&here, &target)).then_some((here, target))
+}
+
+type Casks<'a> = (
+    Option<&'a search::Index>,
+    &'a [(String, crate::casks::CaskFile)],
+);
+
+fn apart(
+    ctx: &Ctx,
+    (idx, own): Casks,
+    scan: &crate::by_hand::Scan,
+    tok: &str,
+    (here, target): (&str, &str),
+) -> bool {
+    let there = |folder: &str, app: &String| ctx.sys.exists(&Path::new(folder).join(app));
+    missing_from(ctx, scan, tok, here)
+        || cask_apps(ctx, idx, own, tok)
+            .iter()
+            .any(|app| there(target, app) && !there(here, app))
+}
+
+fn missing_from(ctx: &Ctx, scan: &crate::by_hand::Scan, tok: &str, folder: &str) -> bool {
+    let tok = scan.name_here(tok);
+    let (inside, outside): (Vec<&App>, Vec<&App>) = scan
+        .apps
+        .iter()
+        .filter(|a| a.cask == tok)
+        .partition(|a| same(&folder_path(&ctx.home, a.appdir.as_deref()), folder));
+    outside
+        .iter()
+        .any(|a| !inside.iter().any(|i| file_key(i) == file_key(a)))
+}
+
+pub fn unlisted_apart(ctx: &Ctx, scan: &crate::by_hand::Scan, tok: &str) -> Option<String> {
+    let first = scan
+        .apps
+        .iter()
+        .filter(|a| a.cask == tok)
+        .min_by_key(|a| a.appdir.is_some())?;
+    let folder = folder_path(&ctx.home, first.appdir.as_deref());
+    missing_from(ctx, scan, tok, &folder).then_some(folder)
+}
+
+pub fn apps_apart(
+    ctx: &Ctx,
+    idx: Option<&search::Index>,
+    scan: &crate::by_hand::Scan,
+    tok: &str,
+) -> Option<String> {
+    let dir = by_hand_folders(ctx, scan).remove(tok)?;
+    let (here, target) = other_folder(ctx, tok, dir.as_deref())?;
+    let own = crate::casks::own_casks(ctx).unwrap_or_default();
+    apart(ctx, (idx, &own), scan, tok, (&here, &target)).then_some(target)
+}
+
+fn folder_advice(
+    ctx: &Ctx,
+    casks: Casks,
+    scan: &crate::by_hand::Scan,
+    e: &Entry,
+    (here, target): (&str, &str),
+) -> String {
+    let tok = e.id.package_of(PackageKind::Cask);
+    if tok.is_some_and(|tok| apart(ctx, casks, scan, tok, (here, target))) {
+        format!("{MOVE_APPS} {target} first")
+    } else {
+        format!("`heimr capture packages {}` records its folder first", e.id)
+    }
 }
 
 fn folder_path(home: &Path, dir: Option<&str>) -> String {
     dir.map(|d| appdir_path(home, d))
         .unwrap_or_else(|| "/Applications".to_string())
+}
+
+pub fn same_folder(home: &Path, a: Option<&str>, b: Option<&str>) -> bool {
+    same(&folder_path(home, a), &folder_path(home, b))
 }
 
 fn cask_folder(ctx: &Ctx, tok: &str) -> String {
@@ -1555,7 +2752,7 @@ pub fn cask_apps(
     token: &str,
 ) -> Vec<String> {
     let short = short_name(token);
-    if let Some(p) = idx.and_then(|i| i.get(search::Kind::Cask, short)) {
+    if let Some(p) = idx.and_then(|i| i.listed_cask(token)) {
         return p.apps.clone();
     }
     if let Some((_, c)) = own.iter().find(|(t, _)| t == short) {
@@ -1583,48 +2780,97 @@ pub fn cask_apps(
     out
 }
 
+fn installed_of(sys: &dyn System, kind: PackageKind) -> Option<Installed> {
+    if matches!(kind, PackageKind::Formula | PackageKind::Cask) {
+        return brew_installed(sys).ok();
+    }
+    let mut inst = Installed::default();
+    match kind {
+        PackageKind::Tap => inst.taps = lines_of(sys, "brew", &["tap"])?.into_iter().collect(),
+        PackageKind::Mas => inst.mas = read_store(sys),
+        PackageKind::Vscode => inst.vscode = editor_extensions(sys),
+        PackageKind::Cargo => read_cargo(sys, &mut inst),
+        PackageKind::Go => inst.go = read_go(sys).ok()?,
+        PackageKind::Npm => inst.npm = read_npm(sys),
+        _ => inst.uv = read_uv(sys),
+    }
+    Some(inst)
+}
+
 pub fn first_state(ctx: &Ctx, kind: PackageKind, token: &str) -> String {
-    let absent = Val::Absent.canon();
-    if kind != PackageKind::Cask {
-        return absent;
-    }
-    let Ok(inst) = read_installed(ctx.sys) else {
-        return absent;
-    };
-    if inst.casks.contains(token) {
-        return absent;
-    }
-    let idx = search::load_index(ctx.sys).ok().flatten();
-    let own = crate::casks::own_casks(ctx).unwrap_or_default();
-    let names: HashSet<String> = cask_apps(ctx, idx.as_ref(), &own, token)
-        .iter()
-        .map(|n| crate::by_hand::app_key(n))
-        .collect();
-    let scan = crate::by_hand::scan(ctx, Some(&inst), idx.as_ref());
-    let owned = idx
-        .as_ref()
-        .and_then(|i| i.get(search::Kind::Cask, short_name(token)))
-        .map(|p| {
-            p.owned.iter().any(|o| {
-                let dir = ctx.expand_home(o);
-                ctx.sys.exists(&dir) && !scan.owned_dirs.contains(&dir)
-            })
+    let seen = first_looks(ctx, &[(kind, token)]).pop().flatten();
+    seen.unwrap_or(Val::Absent).canon()
+}
+
+struct CaskLook {
+    idx: Option<search::Index>,
+    own: Vec<(String, crate::casks::CaskFile)>,
+    scan: crate::by_hand::Scan,
+}
+
+pub fn first_looks(ctx: &Ctx, wanted: &[(PackageKind, &str)]) -> Vec<Option<Val>> {
+    let mut read: HashMap<PackageKind, Option<Installed>> = HashMap::new();
+    let mut casks: Option<CaskLook> = None;
+    let mut look = |kind: PackageKind, token: &str| {
+        let inst = read
+            .entry(kind)
+            .or_insert_with(|| installed_of(ctx.sys, kind));
+        let inst = inst.as_ref()?;
+        if inst.has(kind, token) {
+            return Some(Val::Present);
+        }
+        if kind != PackageKind::Cask {
+            return Some(Val::Absent);
+        }
+        let casks = casks.get_or_insert_with(|| CaskLook::new(ctx, inst));
+        Some(match casks.put_by_hand(ctx, token) {
+            true => Val::Manual(None),
+            false => Val::Absent,
         })
-        .unwrap_or(false);
-    let by_hand = scan
-        .apps
+    };
+    wanted
         .iter()
-        .map(|a| &a.path)
-        .chain(scan.no_cask.iter())
-        .any(|a| {
-            names.contains(&crate::by_hand::app_key(
-                &a.file_name().unwrap_or_default().to_string_lossy(),
-            ))
-        });
-    if owned || by_hand {
-        Val::Manual(None).canon()
-    } else {
-        absent
+        .map(|(kind, token)| look(*kind, token))
+        .collect()
+}
+
+impl CaskLook {
+    fn new(ctx: &Ctx, inst: &Installed) -> Self {
+        let idx = search::load_index(ctx.sys).ok().flatten();
+        CaskLook {
+            own: crate::casks::own_casks(ctx).unwrap_or_default(),
+            scan: crate::by_hand::scan(ctx, Some(inst), idx.as_ref()),
+            idx,
+        }
+    }
+
+    fn put_by_hand(&self, ctx: &Ctx, token: &str) -> bool {
+        let CaskLook { idx, own, scan } = self;
+        let names: HashSet<String> = cask_apps(ctx, idx.as_ref(), own, token)
+            .iter()
+            .map(|n| crate::by_hand::app_key(n))
+            .collect();
+        let owned = idx
+            .as_ref()
+            .and_then(|i| i.listed_cask(token))
+            .map(|p| {
+                p.owned.iter().any(|o| {
+                    let dir = ctx.expand_home(o);
+                    !scan.owned_dirs.contains(&dir) && crate::by_hand::holds_an_app(ctx, &dir)
+                })
+            })
+            .unwrap_or(false);
+        let by_hand = scan
+            .apps
+            .iter()
+            .map(|a| &a.path)
+            .chain(scan.no_cask.iter())
+            .any(|a| {
+                names.contains(&crate::by_hand::app_key(
+                    &a.file_name().unwrap_or_default().to_string_lossy(),
+                ))
+            });
+        owned || by_hand
     }
 }
 
@@ -1650,6 +2896,28 @@ fn replace_listed(
     }
     arr.replace(pos, fresh);
     true
+}
+
+pub fn place_package(
+    doc: &mut DocumentMut,
+    layer: &Layer,
+    kind: PackageKind,
+    (name, value): (&str, Value),
+) -> Result<()> {
+    if !replace_listed(doc, layer, kind, name, &value) {
+        add_package(doc, layer, kind, value)?;
+    }
+    Ok(())
+}
+
+pub fn listed_folder(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, name: &str) -> Option<String> {
+    let kind = PackageKind::Cask;
+    list_of(ctx.table(doc, layer)?, kind.list_key())?
+        .iter()
+        .filter(|v| entry_matches(kind, v, name))
+        .filter_map(|v| v.as_inline_table()?.get("appdir")?.as_str())
+        .last()
+        .map(str::to_string)
 }
 
 fn placed_at(value: Value, name: &str, dir: Option<&str>) -> Value {
@@ -1712,13 +2980,13 @@ struct PackageRef<'a> {
     display: &'a str,
 }
 
-fn verdict(doc: &DocumentMut, layer: &Layer, package: PackageRef) -> Option<bool> {
+fn verdict(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, package: PackageRef) -> Option<bool> {
     let PackageRef {
         kind,
         name,
         display,
     } = package;
-    let t = tomlutil::layer_table_ref(doc, layer)?;
+    let t = ctx.table(doc, layer)?;
     let excludes = list_of(t, kind.list_key())
         .map(|a| a.iter().any(|v| exclusion_matches(kind, v, name, display)))
         .unwrap_or(false);
@@ -1731,8 +2999,13 @@ fn verdict(doc: &DocumentMut, layer: &Layer, package: PackageRef) -> Option<bool
     }
 }
 
-fn decider(doc: &DocumentMut, layers: &[Layer], package: PackageRef) -> Option<(Layer, bool)> {
-    let say = |l: &Layer| verdict(doc, l, package);
+fn decider(
+    ctx: &Ctx,
+    doc: &DocumentMut,
+    layers: &[Layer],
+    package: PackageRef,
+) -> Option<(Layer, bool)> {
+    let say = |l: &Layer| verdict(ctx, doc, l, package);
     let layer = crate::layers::deciding(layers, &|l| say(l).is_some())?;
     let lists = say(&layer)?;
     Some((layer, lists))
@@ -1744,7 +3017,7 @@ fn deciding_above(
     target: &Layer,
     package: PackageRef,
 ) -> Option<(String, bool)> {
-    decider(doc, &ctx.above(target), package).map(|(l, lists)| (l.label(), lists))
+    decider(ctx, doc, &ctx.above(target), package).map(|(l, lists)| (l.label(), lists))
 }
 
 fn blocked_note(label: &str, decider: Option<(String, bool)>) -> String {
@@ -1760,11 +3033,11 @@ fn blocked_note(label: &str, decider: Option<(String, bool)>) -> String {
 fn effective_upto(ctx: &Ctx, doc: &DocumentMut, upto: &Layer, package: PackageRef) -> bool {
     let chain = ctx.chain();
     let layers = crate::layers::through(&chain, upto).unwrap_or(chain);
-    decider(doc, &layers, package).is_some_and(|(_, lists)| lists)
+    decider(ctx, doc, &layers, package).is_some_and(|(_, lists)| lists)
 }
 
 fn is_effective(ctx: &Ctx, doc: &DocumentMut, package: PackageRef) -> bool {
-    decider(doc, &ctx.chain(), package).is_some_and(|(_, lists)| lists)
+    decider(ctx, doc, &ctx.chain(), package).is_some_and(|(_, lists)| lists)
 }
 
 pub fn entries_from(
@@ -1774,21 +3047,84 @@ pub fn entries_from(
     scan: &crate::by_hand::Scan,
 ) -> Result<Vec<Entry>> {
     let mut seen: HashSet<EntryId> = HashSet::new();
-    let mut out = listed_entries(&ctx.desired, inst, scan, &mut seen);
+    let mut out = listed_entries(ctx, inst, scan, &mut seen);
     out.extend(unlisted_entries(&ctx.desired, inst, scan, &seen));
     let own = crate::casks::own_casks(ctx).unwrap_or_default();
     for e in out.iter_mut().filter(|e| e.repo.is_some()) {
         if let Some((here, target)) = misplaced(ctx, e) {
             e.note = Some(format!(
-                "in {here}, the entry installs into {target}; `heimr capture packages {}` {FOLDER_FIRST}",
-                e.id
+                "in {here}, {OTHER_FOLDER} {target}; {}",
+                folder_advice(ctx, (idx, &own), scan, e, (&here, &target))
             ));
         }
     }
     for e in out.iter_mut() {
+        let added = [rename_note(ctx, inst, e), not_loaded_note(inst, e)];
+        for note in added.into_iter().flatten() {
+            e.note = Some(match e.note.take() {
+                Some(before) => format!("{before}; {note}"),
+                None => note,
+            });
+        }
         e.versions = versions_of(ctx, inst, idx, &own, e);
     }
     Ok(out)
+}
+
+fn rename_note(ctx: &Ctx, inst: &Installed, e: &Entry) -> Option<String> {
+    let (kind, name) = e.id.package()?;
+    if e.repo.is_none() || e.mac != Some(Val::Present) {
+        return None;
+    }
+    let real = inst.new_name(kind, name)?;
+    let gone = inst
+        .gone_aliases
+        .contains(&EntryId::Package(kind, name.to_lowercase()));
+    let what = if gone {
+        format!("Homebrew no longer uses this name for {real}, which is installed")
+    } else {
+        format!("Homebrew now calls it {real}")
+    };
+    let mut commands = vec![format!("`heimr remove {name} --type {kind}`")];
+    commands.extend(
+        layers_for_new_name(ctx, kind, name)
+            .iter()
+            .map(|to| format!("`heimr add {real} --type {kind}{to}`")),
+    );
+    let last = commands.pop()?;
+    Some(format!(
+        "{what}; {} and {last} change the list",
+        commands.join(", ")
+    ))
+}
+
+fn layers_for_new_name(ctx: &Ctx, kind: PackageKind, name: &str) -> Vec<String> {
+    let listing: Vec<Layer> = ctx
+        .load_doc()
+        .map(|doc| {
+            let lists = |l: &Layer| ctx.table(&doc, l).is_some_and(|t| is_listed(t, kind, name));
+            ctx.chain().into_iter().filter(lists).collect()
+        })
+        .unwrap_or_default();
+    let everywhere = |l: &Layer| matches!(l, Layer::Base | Layer::Shared);
+    if listing.is_empty() || listing.iter().any(everywhere) {
+        return vec![String::new()];
+    }
+    listing
+        .iter()
+        .map(|l| format!(" --to {}", crate::output::shell_quote(&l.label())))
+        .collect()
+}
+
+fn not_loaded_note(inst: &Installed, e: &Entry) -> Option<String> {
+    let name = e.id.package_of(PackageKind::Formula)?;
+    let real = inst.not_loaded_as(name)?;
+    let quoted = crate::output::shell_quote(real);
+    Some(if real.contains('/') {
+        format!("{NOT_LOADED}, usually because its tap is not trusted on this Mac; `brew trust --formula {quoted}` trusts it")
+    } else {
+        format!("{NOT_LOADED}; `brew info --formula {quoted}` shows why")
+    })
 }
 
 pub fn cask_label(name: &str) -> String {
@@ -1837,28 +3173,62 @@ fn seen_as(seen: &HashSet<EntryId>, kind: PackageKind, name: &str) -> bool {
 }
 
 fn listed_entries(
-    d: &crate::config::Desired,
+    ctx: &Ctx,
     inst: &Installed,
     scan: &crate::by_hand::Scan,
     seen: &mut HashSet<EntryId>,
 ) -> Vec<Entry> {
+    let d = &ctx.desired;
     let mut out = tap_entries(d, inst);
     out.extend(formula_entries(d, inst, seen));
-    out.extend(cask_entries(d, inst, &by_hand_folders(scan), seen));
+    out.extend(cask_entries(d, inst, &by_hand_folders(ctx, scan), seen));
     out.extend(store_entries(d, inst, seen));
     out.extend(tool_entries(d, inst, seen));
     out
 }
 
-fn by_hand_folders(scan: &crate::by_hand::Scan) -> HashMap<String, Option<String>> {
-    let mut by_hand: HashMap<String, Option<String>> = scan
+fn in_its_folder(ctx: &Ctx, app: &App) -> bool {
+    other_folder(ctx, &app.cask, app.appdir.as_deref()).is_none()
+}
+
+pub fn copy_in_its_folder<'s>(
+    ctx: &Ctx,
+    scan: &'s crate::by_hand::Scan,
+    app: &App,
+) -> Option<&'s App> {
+    scan.apps
+        .iter()
+        .find(|a| a.cask == app.cask && file_key(a) == file_key(app) && in_its_folder(ctx, a))
+}
+
+fn file_key(app: &App) -> Option<String> {
+    app.path
+        .file_name()
+        .map(|n| crate::by_hand::app_key(&n.to_string_lossy()))
+}
+
+fn by_hand_folders(ctx: &Ctx, scan: &crate::by_hand::Scan) -> HashMap<String, Option<String>> {
+    let (placed, elsewhere): (Vec<&App>, Vec<&App>) = scan
         .apps
         .iter()
         .filter(|a| a.listed)
-        .map(|a| (a.cask.clone(), a.appdir.clone()))
-        .collect();
+        .partition(|a| in_its_folder(ctx, a));
+    let stray = elsewhere
+        .into_iter()
+        .filter(|a| copy_in_its_folder(ctx, scan, a).is_none());
+    let mut by_hand: HashMap<String, Option<String>> = HashMap::new();
+    for app in stray.chain(placed) {
+        by_hand
+            .entry(app.cask.clone())
+            .or_insert_with(|| app.appdir.clone());
+    }
     for (_, cask) in &scan.owned {
         by_hand.entry(cask.clone()).or_insert(None);
+    }
+    for (other, name) in &scan.other_names {
+        if let Some(folder) = by_hand.get(name).cloned() {
+            by_hand.insert(other.clone(), folder);
+        }
     }
     by_hand
 }
@@ -1866,6 +3236,7 @@ fn by_hand_folders(scan: &crate::by_hand::Scan) -> HashMap<String, Option<String
 fn tap_entries(d: &crate::config::Desired, inst: &Installed) -> Vec<Entry> {
     d.taps
         .iter()
+        .filter(|t| !default_tap(&t.name) || inst.has_tap(&t.name))
         .map(|t| {
             let (mac, note, unreadable) = if inst.taps_read {
                 (present(inst.has_tap(&t.name)), None, None)
@@ -2031,7 +3402,10 @@ fn unlisted_entries(
     let mut out: Vec<Entry> = inst
         .formulae_requested
         .iter()
-        .filter(|f| !seen_as(seen, PackageKind::Formula, f) && !ignores(d, PackageKind::Formula, f))
+        .filter(|f| {
+            !seen_as(seen, PackageKind::Formula, f)
+                && !ignores_installed(d, inst, PackageKind::Formula, f)
+        })
         .map(|f| {
             unlisted(
                 PackageKind::Formula,
@@ -2044,7 +3418,10 @@ fn unlisted_entries(
     out.extend(
         inst.cask_tokens
             .iter()
-            .filter(|c| !seen_as(seen, PackageKind::Cask, c) && !ignores(d, PackageKind::Cask, c))
+            .filter(|c| {
+                !seen_as(seen, PackageKind::Cask, c)
+                    && !ignores_installed(d, inst, PackageKind::Cask, c)
+            })
             .map(|c| unlisted(PackageKind::Cask, c, cask_label(c), Val::Present)),
     );
     out.extend(by_hand_casks(d, inst, scan, seen));
@@ -2061,7 +3438,12 @@ fn by_hand_casks(
 ) -> Vec<Entry> {
     let mut offered: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    for app in scan.apps.iter().filter(|a| !a.listed) {
+    let (usual, elsewhere): (Vec<&App>, Vec<&App>) = scan
+        .apps
+        .iter()
+        .filter(|a| !a.listed)
+        .partition(|a| a.appdir.is_none());
+    for app in usual.into_iter().chain(elsewhere) {
         if seen_as(seen, PackageKind::Cask, &app.cask)
             || inst.cask_tokens.contains(&app.cask)
             || ignores(d, PackageKind::Cask, &app.cask)
@@ -2172,8 +3554,24 @@ fn installed_versions(inst: &Installed, id: &EntryId) -> Option<Versions> {
         _ => return None,
     };
     let lower = name.to_lowercase();
-    let real = aliases.get(&lower).cloned().unwrap_or(lower);
-    inst.versions.get(&EntryId::Package(*kind, real)).cloned()
+    let Some(real) = aliases.get(&lower) else {
+        return inst.versions.get(&EntryId::Package(*kind, lower)).cloned();
+    };
+    let found = inst
+        .versions
+        .get(&EntryId::Package(*kind, real.clone()))?
+        .clone();
+    let id = EntryId::Package(*kind, lower);
+    if inst.moved.contains(&id) {
+        return Some(found);
+    }
+    Some(Versions {
+        alias: Some(Alias {
+            real: real.clone(),
+            gone: inst.gone_aliases.contains(&id),
+        }),
+        ..found
+    })
 }
 
 fn with_upstream(
@@ -2219,7 +3617,7 @@ fn manual_versions(
     tok: &str,
     dir: &Option<String>,
 ) -> Option<Versions> {
-    let cask = idx.and_then(|i| i.get(search::Kind::Cask, short_name(tok)))?;
+    let cask = idx.and_then(|i| i.listed_cask(tok))?;
     let offered = cask.version.split(',').next().unwrap_or("").to_string();
     if offered.is_empty() || offered == "latest" {
         return None;
@@ -2240,7 +3638,17 @@ fn manual_versions(
         updates_itself: cask.auto_updates,
         brew_pinned: false,
         needs: None,
+        alias: None,
     })
+}
+
+pub fn entries_and_dependencies(ctx: &Ctx) -> Result<(Vec<Entry>, Vec<String>)> {
+    let mut inst = read_installed(ctx.sys)?;
+    follow_moves(ctx, &mut inst);
+    let idx = search::load_index(ctx.sys).ok().flatten();
+    let scan = crate::by_hand::scan(ctx, Some(&inst), idx.as_ref());
+    let entries = entries_from(ctx, &inst, idx.as_ref(), &scan)?;
+    Ok((entries, unlisted_dependencies(ctx, &inst)))
 }
 
 impl Area for Packages {
@@ -2249,10 +3657,7 @@ impl Area for Packages {
     }
 
     fn entries(&self, ctx: &Ctx) -> Result<Vec<Entry>> {
-        let inst = read_installed(ctx.sys)?;
-        let idx = search::load_index(ctx.sys).ok().flatten();
-        let scan = crate::by_hand::scan(ctx, Some(&inst), idx.as_ref());
-        entries_from(ctx, &inst, idx.as_ref(), &scan)
+        entries_and_dependencies(ctx).map(|(entries, _)| entries)
     }
 
     fn describe(&self, ctx: &Ctx, e: &Entry) -> String {
@@ -2260,11 +3665,8 @@ impl Area for Packages {
             return "?".into();
         };
         if let (Some(Val::Manual(dir)), PackageKind::Cask) = (&e.mac, kind) {
-            if let Some((here, target)) = misplaced(ctx, e) {
-                return format!(
-                    "the app is in {here} while the entry installs into {target}; `heimr capture packages {}` records its folder first",
-                    e.id
-                );
+            if let (Some(_), Some(note)) = (misplaced(ctx, e), &e.note) {
+                return format!("the copy installed by hand is {note}");
             }
             let folder = dir.as_deref().unwrap_or("/Applications");
             let versions = match e.versions.as_ref() {
@@ -2284,16 +3686,21 @@ impl Area for Packages {
     fn apply(&self, ctx: &Ctx, sel: &[&Entry]) -> Result<Done> {
         let mut done = Done::default();
         let (mut bundle_keys, store_apps) = split_by_store(sel);
+        let go_versions = take_go_versions(&mut bundle_keys);
         let mut takeovers = if bundle_keys.is_empty() {
             Vec::new()
         } else {
             check_takeovers(ctx, sel, &mut bundle_keys, &mut done)
         };
+        crate::taps::follow_checked_copy(ctx);
         wait_for_pushed_casks(ctx, &mut bundle_keys, &mut done);
         let held = held_casks(ctx, &bundle_keys);
         takeovers.retain(|t| bundle_keys.contains(&t.key) && !held.contains(&t.key));
         if !bundle_keys.is_empty() {
             self.apply_bundle(ctx, bundle_keys, (&held, &takeovers), &mut done)?;
+        }
+        if !go_versions.is_empty() {
+            install_go_versions(ctx, &go_versions, &mut done);
         }
         if !store_apps.is_empty() {
             install_store_apps(ctx, store_apps, &mut done)?;
@@ -2332,10 +3739,19 @@ impl Area for Packages {
             .iter()
             .filter_map(|i| foreign_source(i).map(|s| (i.name.clone(), s)))
             .collect();
+        let namesakes = namesakes(ctx, sel)?;
         for e in sel {
             let Some((kind, name)) = e.id.package() else {
                 continue;
             };
+            if let Some(real) = namesakes.get(&e.id) {
+                run.done.notes.push(format!(
+                    "{}: {real} is installed instead, so the entry stays in the repo; `heimr remove {name} --type {kind}` takes it out",
+                    e.label
+                ));
+                run.done.left_out.push(e.key());
+                continue;
+            }
             if kind == PackageKind::Cargo && e.repo.is_none() {
                 if let Some(source) = foreign.get(name) {
                     run.done.notes.push(format!(
@@ -2362,6 +3778,25 @@ impl Area for Packages {
     }
 }
 
+fn namesakes(ctx: &Ctx, sel: &[&Entry]) -> Result<HashMap<EntryId, String>> {
+    let gone: Vec<(&EntryId, PackageKind, &str)> = sel
+        .iter()
+        .filter(|e| e.repo.is_some() && e.mac.is_none())
+        .filter_map(|e| e.id.package().map(|(kind, name)| (&e.id, kind, name)))
+        .filter(|(_, kind, name)| {
+            matches!(kind, PackageKind::Formula | PackageKind::Cask) && name.contains('/')
+        })
+        .collect();
+    if gone.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let inst = read_installed(ctx.sys)?;
+    Ok(gone
+        .into_iter()
+        .filter_map(|(id, kind, name)| Some((id.clone(), inst.namesake(kind, name)?)))
+        .collect())
+}
+
 struct PackageCapture<'a> {
     ctx: &'a Ctx<'a>,
     to: Option<&'a Layer>,
@@ -2374,22 +3809,32 @@ impl PackageCapture<'_> {
         let ctx = self.ctx;
         let PackageRef { kind, name, .. } = package;
         let layer = areas::place(ctx, doc, self.to, &|t| is_listed(t, kind, name));
+        let before = doc.to_string();
         let value = listed_value(ctx, doc, package);
-        let from = clear_listed(ctx, doc, &layer, package);
-        drop_exclusions(ctx, doc, &layer, package);
+        let mut from = ctx.below(&layer);
+        from.retain(|l| drop_listed(doc, l, package));
+        drop_exclusion(doc, &layer, package);
         let mut value = self.placed_value(e, &layer, value, package);
         value.decor_mut().clear();
-        if !replace_listed(doc, &layer, kind, name, &value) {
-            add_package(doc, &layer, kind, value)?;
+        place_package(doc, &layer, kind, (name, value))?;
+        let says = |l: &Layer| verdict(ctx, doc, l, package);
+        let above = listing(ctx, &layer, e, &says).clear_all();
+        for l in &above.gone {
+            drop_exclusion(doc, l, package);
+            if drop_listed(doc, l, package) {
+                from.push(l.clone());
+            }
         }
-        if !is_effective(ctx, doc, package) {
-            self.blocked(doc, e, &layer, package);
-        }
+        self.done.notes.extend(above.note);
         if !from.is_empty() {
             let note = self.moved_note(doc, e, &from, &layer);
             self.done.notes.push(note);
         }
-        self.done.keys.push(e.key());
+        if doc.to_string() == before {
+            self.done.left_out.push(e.key());
+        } else {
+            self.done.keys.push(e.key());
+        }
         Ok(())
     }
 
@@ -2404,20 +3849,19 @@ impl PackageCapture<'_> {
         let before = value
             .as_inline_table()
             .and_then(|t| t.get("appdir"))
-            .and_then(Value::as_str)
-            .map(|d| appdir_path(home, d));
+            .and_then(Value::as_str);
+        let before = folder_path(home, before);
         match &e.mac {
             Some(Val::Manual(dir)) if package.kind == PackageKind::Cask => {
-                let after = dir.as_deref().map(|d| appdir_path(home, d));
-                if after != before {
-                    self.done.notes.push(format!(
-                        "{}: the folder in {} changes from {} to {}, for every Mac that uses that layer",
-                        e.label,
-                        layer.label(),
-                        before.as_deref().unwrap_or("/Applications"),
-                        after.as_deref().unwrap_or("/Applications")
-                    ));
+                let after = folder_path(home, dir.as_deref());
+                if same(&after, &before) {
+                    return value;
                 }
+                self.done.notes.push(format!(
+                    "{}: the folder in {} changes from {before} to {after}, for every Mac that uses that layer",
+                    e.label,
+                    layer.label()
+                ));
                 placed_at(value, package.name, dir.as_deref())
             }
             _ => value,
@@ -2428,7 +3872,7 @@ impl PackageCapture<'_> {
         &mut self,
         doc: &DocumentMut,
         e: &Entry,
-        from: &[String],
+        from: &[Layer],
         layer: &Layer,
     ) -> String {
         let ctx = self.ctx;
@@ -2440,7 +3884,8 @@ impl PackageCapture<'_> {
                 .collect();
             (names, old)
         });
-        let after = areas::resolved_values(doc, others, &e.id).unwrap_or_default();
+        let after =
+            areas::resolved_values(&self.ctx.config, doc, others, &e.id).unwrap_or_default();
         let losing: Vec<String> = others
             .iter()
             .enumerate()
@@ -2453,22 +3898,13 @@ impl PackageCapture<'_> {
             })
             .map(|(_, m)| m.clone())
             .collect();
+        let from: Vec<String> = from.iter().map(Layer::label).collect();
         format!(
             "moved {} from {} to {}{}",
             e.label,
             from.join(", "),
             layer.label(),
-            if losing.is_empty() {
-                String::new()
-            } else if losing.len() == others.len() {
-                "; the other Macs no longer get it".to_string()
-            } else {
-                format!(
-                    "; {} no longer {} it",
-                    losing.join(", "),
-                    if losing.len() == 1 { "gets" } else { "get" }
-                )
-            }
+            no_longer(others, &losing)
         )
     }
 
@@ -2518,69 +3954,151 @@ impl PackageCapture<'_> {
         let ctx = self.ctx;
         let value = new_value(e, package);
         let layer = self.to.cloned().unwrap_or(Layer::Shared);
-        drop_exclusions(ctx, doc, &layer, package);
-        if is_effective(ctx, doc, package) {
-            self.done.notes.push(format!(
-                "{}: the exclusion is gone, a lower layer already lists it",
-                e.label
-            ));
-        } else if add_package(doc, &layer, package.kind, value)? {
-            self.done
-                .notes
-                .push(format!("added {} to {}", e.label, layer.label()));
-            if !is_effective(ctx, doc, package) {
-                self.blocked(doc, e, &layer, package);
+        let named = self.to.is_some();
+        let says = |l: &Layer| verdict(ctx, doc, l, package);
+        let asked = listing(ctx, &layer, e, &says);
+        let stays = asked.profile_stays().filter(|_| !named);
+        let above = asked.clear_exclusions();
+        if let Some(why) = stays.or_else(|| above.note.clone().filter(|_| above.wins && !named)) {
+            self.done.notes.push(why);
+            self.done.left_out.push(e.key());
+            return Ok(());
+        }
+        let mut cleared = above.gone;
+        cleared.insert(0, layer.clone());
+        cleared.retain(|l| drop_exclusion(doc, l, package));
+        let upto = crate::layers::through(&ctx.chain(), &layer).unwrap_or_else(|| ctx.chain());
+        let from = decider(ctx, doc, &upto, package).filter(|(_, lists)| *lists);
+        let lister = from.map(|(l, _)| l);
+        let tap = match self.tap_to_list(doc, package) {
+            Ok(tap) => tap.filter(|_| lister.is_none()),
+            Err(why) if lister.is_none() => {
+                self.done.notes.push(format!("{}: {why}", e.label));
+                self.done.left_out.push(e.key());
+                return Ok(());
             }
-        } else {
-            self.done.notes.push(format!(
-                "{}: already listed in {}, nothing added",
-                e.label,
-                layer.label()
-            ));
-            if !is_effective(ctx, doc, package) {
-                self.blocked(doc, e, &layer, package);
+            Err(_) => None,
+        };
+        let new = lister.is_none() && add_package(doc, &layer, package.kind, value)?;
+        let added = Added {
+            label: &e.label,
+            layer: &layer,
+            lister: lister.as_ref(),
+            cleared: &cleared,
+        };
+        self.done.notes.push(added.note());
+        if let Some((tap, value)) = tap.filter(|_| new) {
+            if add_package(doc, &layer, PackageKind::Tap, value)? {
+                self.done.notes.push(format!(
+                    "also listed the tap {tap} with its address in {}",
+                    layer.label()
+                ));
             }
         }
-        self.done.keys.push(e.key());
+        self.done.notes.extend(above.note);
+        if added.changed() {
+            self.done.keys.push(e.key());
+        } else {
+            self.done.left_out.push(e.key());
+        }
         Ok(())
     }
 }
 
+impl PackageCapture<'_> {
+    fn tap_to_list(
+        &self,
+        doc: &DocumentMut,
+        package: PackageRef,
+    ) -> Result<Option<(String, Value)>, String> {
+        let brew = matches!(package.kind, PackageKind::Formula | PackageKind::Cask);
+        let Some((tap, _)) = package.name.rsplit_once('/').filter(|_| brew) else {
+            return Ok(None);
+        };
+        let own = self.ctx.tap.as_ref().map(|(name, _)| name.as_str());
+        if own.is_some_and(|own| own.eq_ignore_ascii_case(tap)) || tap_listed(self.ctx, doc, tap) {
+            return Ok(None);
+        }
+        let value = crate::taps::listed_value(self.ctx, tap)?;
+        Ok(Some((tap.to_string(), value)).filter(|(_, value)| value.is_inline_table()))
+    }
+}
+
+fn tap_listed(ctx: &Ctx, doc: &DocumentMut, tap: &str) -> bool {
+    ctx.config.beside(&doc.to_string()).is_ok_and(|c| {
+        c.all_packages().into_iter().any(|(_, p)| {
+            p.taps
+                .iter()
+                .any(|t| crate::config::tap_name(t).eq_ignore_ascii_case(tap))
+        })
+    })
+}
+
 fn listed_value(ctx: &Ctx, doc: &DocumentMut, package: PackageRef) -> Value {
     let PackageRef { kind, name, .. } = package;
-    ctx.chain()
+    let listed: Vec<Value> = ctx
+        .chain()
         .iter()
         .rev()
-        .find_map(|l| {
-            tomlutil::layer_table_ref(doc, l)
+        .filter_map(|l| {
+            ctx.table(doc, l)
                 .and_then(|t| list_of(t, kind.list_key()))
                 .and_then(|a| a.iter().find(|v| entry_matches(kind, v, name)))
                 .cloned()
         })
-        .unwrap_or_else(|| Value::from(name))
+        .collect();
+    let detailed = |v: &&Value| v.as_inline_table().is_some_and(|t| t.len() > 1);
+    listed
+        .iter()
+        .find(detailed)
+        .or(listed.first())
+        .map_or_else(|| Value::from(name), |v| named_as(v.clone(), kind, name))
 }
 
-fn clear_listed(
-    ctx: &Ctx,
-    doc: &mut DocumentMut,
-    layer: &Layer,
-    package: PackageRef,
-) -> Vec<String> {
-    let PackageRef { kind, name, .. } = package;
-    let clearable = ctx.clearable_above(layer);
-    let mut from = Vec::new();
-    for l in ctx.chain() {
-        if l == *layer || (ctx.rank(&l) > ctx.rank(layer) && !clearable.contains(&l)) {
-            continue;
-        }
-        let hit = tomlutil::layer_table_mut(doc, &l, false)
-            .map(|t| retain_list(t, kind.list_key(), &|v| !entry_matches(kind, v, name)))
-            .unwrap_or(false);
-        if hit {
-            from.push(l.label());
-        }
+fn named_as(value: Value, kind: PackageKind, name: &str) -> Value {
+    let spelled = listed_form(kind, &tomlutil::value_name(&value));
+    if kind == PackageKind::Mas || spelled == listed_form(kind, name) {
+        return value;
     }
-    from
+    match value {
+        Value::InlineTable(mut t) => {
+            t.insert("name", Value::from(name));
+            Value::InlineTable(t)
+        }
+        _ => Value::from(name),
+    }
+}
+
+fn listing<'a>(
+    ctx: &'a Ctx<'a>,
+    target: &'a Layer,
+    e: &'a Entry,
+    says: &'a dyn Fn(&Layer) -> Option<bool>,
+) -> Listing<'a> {
+    Listing {
+        ctx,
+        target,
+        label: &e.label,
+        says,
+    }
+}
+
+fn drop_listed(doc: &mut DocumentMut, layer: &Layer, package: PackageRef) -> bool {
+    let PackageRef { kind, name, .. } = package;
+    tomlutil::layer_table_mut(doc, layer, false)
+        .map(|t| retain_list(t, kind.list_key(), &|v| !entry_matches(kind, v, name)))
+        .unwrap_or(false)
+}
+
+fn drop_exclusion(doc: &mut DocumentMut, layer: &Layer, package: PackageRef) -> bool {
+    let PackageRef {
+        kind,
+        name,
+        display,
+    } = package;
+    let taken = tomlutil::layer_table_mut(doc, layer, false)
+        .map(|t| take_exclusions(t, kind, name, display));
+    taken.is_some_and(|taken| !taken.is_empty())
 }
 
 fn remove_from_scope(
@@ -2589,36 +4107,10 @@ fn remove_from_scope(
     layer: &Layer,
     package: PackageRef,
 ) -> Vec<String> {
-    let PackageRef { kind, name, .. } = package;
     let mut scope = vec![layer.clone()];
     scope.extend(ctx.clearable_above(layer));
-    let mut removed = Vec::new();
-    for l in &scope {
-        let hit = tomlutil::layer_table_mut(doc, l, false)
-            .map(|t| retain_list(t, kind.list_key(), &|v| !entry_matches(kind, v, name)))
-            .unwrap_or(false);
-        if hit {
-            removed.push(l.label());
-        }
-    }
-    removed
-}
-
-fn drop_exclusions(ctx: &Ctx, doc: &mut DocumentMut, layer: &Layer, package: PackageRef) {
-    let PackageRef {
-        kind,
-        name,
-        display,
-    } = package;
-    let mut scope = vec![layer.clone()];
-    scope.extend(ctx.clearable_above(layer));
-    for l in &scope {
-        if let Some(t) = tomlutil::layer_table_mut(doc, l, false) {
-            retain_list(t, kind.list_key(), &|v| {
-                !exclusion_matches(kind, v, name, display)
-            });
-        }
-    }
+    scope.retain(|l| drop_listed(doc, l, package));
+    scope.iter().map(Layer::label).collect()
 }
 
 fn new_value(e: &Entry, package: PackageRef) -> Value {
@@ -2712,9 +4204,10 @@ fn new_taps_of(ctx: &Ctx, casks: &HashSet<EntryId>) -> Vec<EntryId> {
         .collect()
 }
 
-pub fn needs_trust(names: &str, tap: &str, again: &str) -> String {
+pub fn needs_trust(names: &str, (tap, steps): (&str, &TrustSteps), again: &str) -> String {
     format!(
-        "{names}: Homebrew installs nothing from the tap {tap} until you trust it on this Mac; look at what it offers, then run `brew trust --tap {tap}` and {again} again"
+        "{names}: Homebrew installs nothing from the tap {tap} until you trust it on this Mac; {}, then run `{}` and {again} again",
+        steps.look, steps.command
     )
 }
 
@@ -2739,6 +4232,104 @@ fn split_by_store(sel: &[&Entry]) -> (HashSet<EntryId>, Vec<StoreApp>) {
     (bundle_keys, store_apps)
 }
 
+fn take_go_versions(keys: &mut HashSet<EntryId>) -> Vec<EntryId> {
+    let versioned = |id: &EntryId| {
+        id.package_of(PackageKind::Go)
+            .is_some_and(|name| listed_version(PackageKind::Go, name).is_some())
+    };
+    let mut taken: Vec<EntryId> = keys.iter().filter(|id| versioned(id)).cloned().collect();
+    taken.sort_by_key(EntryId::to_string);
+    keys.retain(|id| !versioned(id));
+    taken
+}
+
+fn safe_go_version(name: &str) -> bool {
+    let sound = |version: &str| {
+        version.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "._+-/".contains(c))
+    };
+    listed_version(PackageKind::Go, name).is_some_and(|(path, version)| {
+        crate::newer::usable(PackageKind::Go, path)
+            && name.len() == path.len() + 1 + version.len()
+            && sound(version)
+    })
+}
+
+fn go_is_missing(ctx: &Ctx, names: &[&str]) -> Option<String> {
+    let asked = ctx.sys.run_timeout("go", &["version"], 20);
+    asked.err().filter(not_installed)?;
+    let tools = names.join(", ");
+    let is_go = |f: &&String| {
+        let short = short_name(f);
+        short == "go" || short.starts_with("go@")
+    };
+    let listed: Vec<&String> = ctx.desired.formulae.iter().filter(is_go).collect();
+    let here = brew_installed(ctx.sys).unwrap_or_default();
+    if let Some(go) = listed.iter().find(|f| here.has_formula(f)) {
+        let id = crate::output::shell_quote(go);
+        return Some(format!(
+            "{tools}: Homebrew has {go} installed but not linked, so there is no `go` on the PATH, and only Go itself installs a tool in a certain version; `brew link {id}` puts it there, then apply again"
+        ));
+    }
+    let way = match listed.first() {
+        Some(go) => {
+            let id = crate::output::shell_quote(&format!("formula/{go}"));
+            format!("`heimr apply packages {id}` installs it first, then apply again")
+        }
+        None => "`heimr add go --type formula` puts it on the list, and the next apply installs it first".into(),
+    };
+    Some(format!(
+        "{tools}: Go is not installed on this Mac, and only Go itself installs a tool in a certain version; {way}"
+    ))
+}
+
+fn install_go_versions(ctx: &Ctx, ids: &[EntryId], done: &mut Done) {
+    let (mut items, mut steps, mut keys) = (Vec::new(), Vec::new(), Vec::new());
+    for id in ids {
+        let name = id.package_of(PackageKind::Go).unwrap_or_default();
+        if !safe_go_version(name) {
+            done.notes.push(format!(
+                "{name}: heimr does not put a name like this on a command line"
+            ));
+            continue;
+        }
+        steps.push(crate::runner::Step {
+            args: ["install", "-C", "/", name].map(String::from).to_vec(),
+            items: items.len()..items.len() + 1,
+        });
+        items.push(crate::runner::Item {
+            fresh: true,
+            ..crate::runner::Item::new(name, name, "")
+        });
+        keys.push(id.key());
+    }
+    if steps.is_empty() {
+        return;
+    }
+    let names: Vec<&str> = items.iter().map(|i| i.key.as_str()).collect();
+    if let Some(why) = go_is_missing(ctx, &names) {
+        done.notes.push(why);
+        return;
+    }
+    let env = crate::newer::quiet_env("go");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    let job = crate::runner::Job {
+        tag: "apply",
+        title: "Installing",
+        tool: crate::runner::Tool::Go,
+        cmd: "go",
+        args: &[],
+        env: &env,
+        items: &items,
+        keep_root: false,
+    };
+    let outcome = crate::runner::run_steps(ctx, &job, &steps);
+    let arrived = keys.into_iter().zip(&outcome.failed).filter(|(_, f)| !**f);
+    done.keys.extend(arrived.map(|(key, _)| key));
+}
+
 struct TakeoverCheck<'a> {
     ctx: &'a Ctx<'a>,
     idx: Option<&'a search::Index>,
@@ -2748,22 +4339,33 @@ struct TakeoverCheck<'a> {
 }
 
 impl TakeoverCheck<'_> {
+    fn scan(&self) -> crate::by_hand::Scan {
+        let inst = brew_installed(self.ctx.sys).ok();
+        crate::by_hand::scan(self.ctx, inst.as_ref(), self.idx)
+    }
+
     fn entry(&mut self, e: &Entry, tok: &str) -> Vec<String> {
         let ctx = self.ctx;
         if let Some((here, target)) = misplaced(ctx, e) {
             self.blocked.push(e.id.clone());
+            let casks = (self.idx, self.own);
+            let advice = folder_advice(ctx, casks, &self.scan(), e, (&here, &target));
             return vec![format!(
-                "{tok}: the app is in {here}, but the entry installs into {target}, which would leave two copies; `heimr capture packages cask/{tok}` records its folder first"
+                "{tok}: the app is in {here}, but the entry installs into {target}, which would leave two copies; {advice}"
             )];
         }
         let target = cask_folder(ctx, tok);
+        let there: Vec<PathBuf> = cask_apps(ctx, self.idx, self.own, tok)
+            .iter()
+            .map(|app| Path::new(&target).join(app))
+            .filter(|at| ctx.sys.exists(at))
+            .collect();
         let by_hand = matches!(e.mac, Some(Val::Manual(_)));
+        let scan = (by_hand && there.len() > 1).then(|| self.scan());
         let mut notes = Vec::new();
-        for app in cask_apps(ctx, self.idx, self.own, tok) {
-            let at = Path::new(&target).join(&app);
-            if ctx.sys.exists(&at) {
-                notes.extend(self.app(e, tok, at, by_hand));
-            }
+        for at in there {
+            let own = scan.as_ref().is_none_or(|s| s.put_by_hand(tok, &at));
+            notes.extend(self.app(e, tok, at, by_hand && own));
         }
         notes
     }
@@ -2775,6 +4377,13 @@ impl TakeoverCheck<'_> {
         at: std::path::PathBuf,
         by_hand: bool,
     ) -> Option<String> {
+        if !by_hand && self.idx.is_none() {
+            self.blocked.push(e.id.clone());
+            return Some(format!(
+                "{tok}: {} is already there, and heimr cannot tell where it came from until brew update fetches Homebrew's index; run brew update, then apply again",
+                at.display()
+            ));
+        }
         if !by_hand {
             self.blocked.push(e.id.clone());
             return Some(format!(
@@ -2795,9 +4404,7 @@ impl TakeoverCheck<'_> {
                 at.display()
             ));
         }
-        let cask = self
-            .idx
-            .and_then(|i| i.get(search::Kind::Cask, short_name(tok)));
+        let cask = self.idx.and_then(|i| i.listed_cask(tok));
         self.takeovers.push(Takeover {
             key: e.id.clone(),
             tok: tok.to_string(),
@@ -2849,6 +4456,27 @@ pub fn every_cask_may_need_root(ctx: &Ctx, idx: Option<&search::Index>) -> bool 
                 .is_ok_and(|o| o.ok()))
 }
 
+pub fn removal_may_need_root(ctx: &Ctx, ids: &HashSet<EntryId>) -> HashSet<EntryId> {
+    let cask = |id: &EntryId| id.package_of(PackageKind::Cask).map(String::from);
+    let mut idx = None;
+    let mut every = false;
+    if ids.iter().any(|id| cask(id).is_some()) {
+        idx = search::load_index(ctx.sys).ok().flatten();
+        every = every_cask_may_need_root(ctx, idx.as_ref());
+    }
+    let harmless = |tok: &str| {
+        let known = idx.as_ref().filter(|_| !every && !tok.contains('/'));
+        known
+            .and_then(|i| i.current(search::Kind::Cask, tok))
+            .is_some_and(|p| !p.pkg && p.pkgutil.is_empty())
+    };
+    let rooted = |id: &&EntryId| match cask(id) {
+        Some(tok) => !harmless(&tok),
+        None => id.package_of(PackageKind::Mas).is_some(),
+    };
+    ids.iter().filter(rooted).cloned().collect()
+}
+
 fn installer_keys(
     ctx: &Ctx,
     idx: Option<&search::Index>,
@@ -2858,10 +4486,7 @@ fn installer_keys(
     keys.iter()
         .filter(|k| {
             k.package_of(PackageKind::Cask).is_some_and(|tok| {
-                every
-                    || idx
-                        .and_then(|i| i.get(search::Kind::Cask, short_name(tok)))
-                        .is_some_and(|p| p.pkg)
+                every || idx.and_then(|i| i.listed_cask(tok)).is_some_and(|p| p.pkg)
             })
         })
         .cloned()
@@ -2876,6 +4501,12 @@ struct Bundle<'a> {
     ctx: &'a Ctx<'a>,
     tapped: Vec<String>,
     unsure: bool,
+}
+
+fn in_order(keys: &HashSet<EntryId>) -> Vec<String> {
+    let mut sorted: Vec<String> = keys.iter().map(EntryId::to_string).collect();
+    sorted.sort();
+    sorted
 }
 
 impl<'a> Bundle<'a> {
@@ -2908,18 +4539,24 @@ impl<'a> Bundle<'a> {
                 ctx.desired
                     .taps
                     .iter()
+                    .filter(|t| !default_tap(&t.name))
                     .map(|t| EntryId::Package(PackageKind::Tap, t.name.clone())),
             );
         }
         let text = brewfile(&ctx.desired, &ctx.home, Some(&lines));
         let file = ctx.sys.temp_file("Brewfile", text.as_bytes(), 0o600)?;
-        let mut sorted: Vec<String> = keys.iter().map(EntryId::to_string).collect();
-        sorted.sort();
-        let items: Vec<crate::runner::Item> = sorted
+        let items: Vec<crate::runner::Item> = in_order(keys)
             .iter()
             .map(|k| {
                 let name = k.split_once('/').map(|(_, n)| n).unwrap_or(k);
-                crate::runner::Item::new(name, short_name(name), "")
+                let label = match name.starts_with('@') {
+                    true => name,
+                    false => short_name(name),
+                };
+                crate::runner::Item {
+                    fresh: true,
+                    ..crate::runner::Item::new(name, label, "")
+                }
             })
             .collect();
         let path = file.to_string_lossy();
@@ -3002,8 +4639,7 @@ impl Packages {
             );
             if rights.held() {
                 let outcome = bundle.run(&rooted, true)?;
-                run.arrived
-                    .extend(self.arrived(ctx, &rooted, outcome.code)?);
+                run.arrived.extend(self.arrived(ctx, &rooted, &outcome));
                 run.note(ctx, &outcome);
             } else {
                 run.refused.extend(rooted);
@@ -3023,11 +4659,10 @@ impl Packages {
         run: &mut BundleRun,
     ) -> Result<()> {
         let outcome = bundle.run(keys, false)?;
-        let mut arrived = self.arrived(ctx, keys, outcome.code)?;
+        let mut arrived = self.arrived(ctx, keys, &outcome);
         run.note(ctx, &outcome);
         if outcome.password {
-            let mut ids: Vec<String> = keys.iter().map(EntryId::to_string).collect();
-            ids.sort();
+            let ids = in_order(keys);
             let missing: HashSet<EntryId> = keys
                 .difference(&arrived)
                 .filter(|k| crate::runner::asked_for(&outcome, &ids, &k.to_string()))
@@ -3040,7 +4675,7 @@ impl Packages {
             });
             if rights.as_ref().is_some_and(crate::runner::Rights::held) {
                 let again = bundle.run(&missing, true)?;
-                arrived.extend(self.arrived(ctx, &missing, again.code)?);
+                arrived.extend(self.arrived(ctx, &missing, &again));
                 run.note(ctx, &again);
             } else {
                 run.refused.extend(missing);
@@ -3050,40 +4685,54 @@ impl Packages {
         Ok(())
     }
 
-    fn arrived(&self, ctx: &Ctx, keys: &HashSet<EntryId>, code: i32) -> Result<HashSet<EntryId>> {
-        if code == 0 {
-            return Ok(keys.clone());
+    fn arrived(
+        &self,
+        ctx: &Ctx,
+        keys: &HashSet<EntryId>,
+        outcome: &crate::runner::Outcome,
+    ) -> HashSet<EntryId> {
+        if outcome.code == 0 {
+            return keys.clone();
         }
         let Ok(now) = self.entries(ctx) else {
-            return Ok(HashSet::new());
+            return HashSet::new();
         };
-        Ok(keys
-            .iter()
-            .filter(|k| {
-                now.iter()
-                    .any(|e| &e.id == *k && e.mac == Some(Val::Present))
-            })
-            .cloned()
-            .collect())
+        let ids = in_order(keys);
+        let went_through = |k: &EntryId| {
+            let at = ids.iter().position(|id| *k == id.as_str());
+            at.is_some_and(|at| crate::runner::went_through(outcome, at))
+        };
+        let here = |k: &&EntryId| {
+            now.iter()
+                .any(|e| e.id == **k && e.mac == Some(Val::Present))
+                || (went_through(k) && tool_here(&now, k))
+        };
+        keys.iter().filter(here).cloned().collect()
     }
 }
 
 fn takeover_results(ctx: &Ctx, takeovers: &[Takeover], installed: &BundleRun, done: &mut Done) {
     let mut left: Vec<Refusal> = Vec::new();
+    let mut told: HashSet<&Path> = HashSet::new();
     for t in takeovers {
         if installed.arrived.contains(&t.key) {
-            done.notes
-                .push(format!("{}: Homebrew took over {}", t.tok, t.app.display()));
+            if told.insert(&t.app) {
+                done.notes
+                    .push(format!("{}: Homebrew took over {}", t.tok, t.app.display()));
+            }
             continue;
         }
-        if !ctx.sys.exists(&t.app) {
+        if installed.refused.contains(&t.key) || !ctx.sys.exists(&t.app) {
             continue;
         }
         let key = t.key.key();
-        match left.iter_mut().find(|r| r.key == key) {
-            Some(r) => r.apps.push(t.app.clone()),
+        let known = |r: &&mut Refusal| r.key == key || r.apps.contains(&t.app);
+        match left.iter_mut().find(known) {
+            Some(r) if r.key == key => r.apps.push(t.app.clone()),
+            Some(r) => r.other_keys.push(key),
             None => left.push(Refusal {
                 key,
+                other_keys: Vec::new(),
                 tok: t.tok.clone(),
                 apps: vec![t.app.clone()],
                 here: t.installed.clone(),
@@ -3129,11 +4778,29 @@ fn wait_for_pushed_casks(ctx: &Ctx, keys: &mut HashSet<EntryId>, done: &mut Done
         return;
     }
     let tokens: Vec<&str> = tokens.iter().map(String::as_str).collect();
+    let local = ctx
+        .config
+        .root
+        .tap
+        .as_ref()
+        .is_some_and(|t| t.url.is_none());
     for behind in crate::taps::own_casks_behind(ctx, &tokens) {
         keys.retain(|k| token(k).as_deref() != Some(&behind));
-        done.notes.push(format!(
-            "{behind}: Homebrew takes your own casks from the pushed repository, and Casks/{behind}.rb there is missing or different; run `heimr commit --push`, then apply again"
-        ));
+        let open = || {
+            let own = crate::casks::own_casks(ctx).unwrap_or_default();
+            let (_, cask) = own.into_iter().find(|(t, _)| *t == behind)?;
+            let rel = format!("{}/{}", crate::casks::DIR, cask.file);
+            crate::repo::has_open_changes(ctx, &rel)
+        };
+        done.notes.push(if local {
+            match open() {
+                Some(false) => format!("{behind}: Homebrew's copy of your tap holds another version of this cask than the last commit here, so it waits; heimr names the reason above"),
+                Some(true) => format!("{behind}: Homebrew takes your own casks from the commits in this repository, and this cask is not committed; run `heimr commit`, then apply again"),
+                None => format!("{behind}: Homebrew's copy of your tap holds another version of this cask, and git could not say whether the one here is committed; see what `git status` says in {}, then apply again", ctx.repo.display()),
+            }
+        } else {
+            format!("{behind}: Homebrew takes your own casks from the pushed repository, and this cask is missing or different there; run `heimr commit --push`, then apply again")
+        });
     }
 }
 
@@ -3151,8 +4818,11 @@ fn bundle_failures(keys: &HashSet<EntryId>, installed: &BundleRun, done: &mut Do
             .partition(|m| m.to_lowercase().contains(&from));
         missing = rest;
         if !waiting.is_empty() {
-            done.notes
-                .push(needs_trust(&waiting.join(", "), tap, "apply"));
+            done.notes.push(needs_trust(
+                &waiting.join(", "),
+                (tap, &TrustSteps::by_name(tap)),
+                "apply",
+            ));
         }
     }
     if missing.is_empty() {

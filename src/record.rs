@@ -1,6 +1,10 @@
-use crate::areas::defaults::{section, try_read_domain};
+use crate::areas;
+use crate::areas::defaults::{section, try_read_domain, valid_domain};
 use crate::ctx::Ctx;
+use crate::model::{EntryId, Val};
 use crate::plistutil::{self, canon};
+use crate::secrets::{self, veil::Veil};
+use crate::state::State;
 use crate::system::System;
 use crate::tomlutil::{self, Layer};
 use crate::ui;
@@ -15,6 +19,10 @@ pub type DomainKey = (String, bool);
 pub type Snapshot = HashMap<DomainKey, Dictionary>;
 
 pub const HOST_DOMAINS: &[&str] = &["NSGlobalDomain", "com.apple.controlcenter"];
+
+const LOOSE_NOISE_KEYS: &[&str] = &["*Date*", "*Recent*"];
+
+const LARGEST_CHOICE: i64 = 1000;
 
 pub const NOISE_DOMAINS: &[&str] = &[
     "ContextStoreAgent",
@@ -55,7 +63,6 @@ pub const NOISE_DOMAINS: &[&str] = &[
 ];
 
 pub const NOISE_KEYS: &[&str] = &[
-    "*Date*",
     "*Timestamp*",
     "NSWindow Frame*",
     "*LastUsed*",
@@ -63,7 +70,6 @@ pub const NOISE_KEYS: &[&str] = &[
     "*LastRun*",
     "*LastSeen*",
     "*LastCheck*",
-    "*Recent*",
     "*History*",
     "mod-count",
     "*UUID*",
@@ -74,6 +80,7 @@ pub const NOISE_KEYS: &[&str] = &[
     "*SeenVersion*",
     "*WhatsNew*",
     "*Token*",
+    "NSStatusItem Preferred Position*",
 ];
 
 pub fn glob_match(pattern: &str, text: &str) -> bool {
@@ -112,12 +119,23 @@ pub fn list_domains(sys: &dyn System) -> Result<Vec<String>> {
     if !out.ok() {
         bail!("defaults domains failed: {}", out.stderr.trim());
     }
-    Ok(out
-        .stdout_str()
+    Ok(domain_names(&out.stdout_str()))
+}
+
+fn domain_names(listed: &str) -> Vec<String> {
+    listed
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .collect())
+        .collect()
+}
+
+fn host_domains(sys: &dyn System) -> Vec<String> {
+    sys.run_timeout("defaults", &["-currentHost", "domains"], 60)
+        .ok()
+        .filter(|o| o.ok())
+        .map(|o| domain_names(&o.stdout_str()))
+        .unwrap_or_default()
 }
 
 pub fn snapshot(sys: &dyn System, keys: &[DomainKey]) -> Snapshot {
@@ -150,6 +168,12 @@ pub struct Change {
     pub new: Option<Value>,
 }
 
+impl Change {
+    fn shown_domain(&self) -> String {
+        format!("{}{}", self.domain, if self.host { " (host)" } else { "" })
+    }
+}
+
 pub fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
     let mut out = Vec::new();
     for (dk, b) in before {
@@ -180,9 +204,29 @@ pub fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<Change> {
     out
 }
 
+fn looks_chosen(c: &Change) -> bool {
+    let chosen = |v: &Value| match v {
+        Value::Boolean(_) => true,
+        Value::Integer(i) => i
+            .as_signed()
+            .is_some_and(|n| (0..LARGEST_CHOICE).contains(&n)),
+        _ => c.key.contains("DateFormat"),
+    };
+    [&c.old, &c.new].into_iter().flatten().all(chosen)
+}
+
+fn moves_on_its_own(c: &Change) -> bool {
+    c.new
+        .as_ref()
+        .or(c.old.as_ref())
+        .is_some_and(|v| crate::values::changes_on_its_own(&c.key, v))
+}
+
 pub fn is_noise(c: &Change, extra: &[String]) -> bool {
     NOISE_DOMAINS.iter().any(|p| glob_match(p, &c.domain))
         || NOISE_KEYS.iter().any(|p| glob_match(p, &c.key))
+        || LOOSE_NOISE_KEYS.iter().any(|p| glob_match(p, &c.key)) && !looks_chosen(c)
+        || moves_on_its_own(c)
         || extra
             .iter()
             .any(|p| glob_match(p, &c.domain) || glob_match(p, &format!("{}/{}", c.domain, c.key)))
@@ -223,9 +267,9 @@ pub fn filter_changes(
     (kept, filtered)
 }
 
-fn show(v: &Option<Value>) -> String {
+fn show(veil: &Veil, v: &Option<Value>) -> String {
     match v {
-        Some(v) => plistutil::short(v),
+        Some(v) => plistutil::short(&veil.value(v)),
         None => String::new(),
     }
 }
@@ -260,6 +304,26 @@ fn parse_selection(input: &str, n: usize) -> Vec<usize> {
     out
 }
 
+fn tell_noise(ctx: &Ctx, all: &[Change], baseline: &HashSet<(String, bool, String)>) {
+    let (always, others): (Vec<Change>, Vec<Change>) =
+        all.iter().cloned().partition(|c| is_noise(c, &[]));
+    let always = noise_names(&always, baseline, &[]);
+    if !always.is_empty() {
+        ui::note(&format!(
+            "keys that usually change on their own are left out: {}; heimr set tracks one anyway",
+            always.join(", ")
+        ));
+    }
+    let listed = noise_names(&others, baseline, ctx.config.noise());
+    if !listed.is_empty() {
+        ui::note(&format!(
+            "[settings] noise in {} leaves out: {}",
+            crate::ctx::CONFIG_FILE,
+            listed.join(", ")
+        ));
+    }
+}
+
 pub fn record(
     ctx: &Ctx,
     wait: Option<u64>,
@@ -268,25 +332,25 @@ pub fn record(
     to: Option<&str>,
 ) -> Result<i32> {
     let chosen = to.map(|l| ctx.capture_layer(l)).transpose()?;
+    refuse_no_domain(only_domain)?;
     if wait.is_none() && !ctx.interactive {
         ui::failure(&needs_wait(only_domain, to, no_prompt));
         return Ok(2);
     }
     let keys = record_keys(ctx, only_domain)?;
     let (mut s2, baseline) = baseline(ctx, &keys);
+    if let Some(code) = domain_unread(only_domain, &s2) {
+        return Ok(code);
+    }
     wait_for_change(wait)?;
     let s3 = second_snapshot(ctx, only_domain, &keys, &mut s2);
+    if let Some(code) = domain_unread(only_domain, &s3) {
+        return Ok(code);
+    }
     let all = diff_snapshots(&s2, &s3);
-    let hidden = noise_names(&all, &baseline, ctx.config.noise());
+    tell_noise(ctx, &all, &baseline);
     let (changes, filtered) = filter_changes(all, &baseline, ctx.config.noise());
     let ignored = crate::output::n(filtered, "noisy key", "noisy keys");
-    if !hidden.is_empty() {
-        ui::note(&format!(
-            "keys that usually change on their own are left out: {}; [settings] noise in {} decides which",
-            hidden.join(", "),
-            crate::ctx::CONFIG_FILE
-        ));
-    }
     if changes.is_empty() {
         if let Some(d) = only_domain.filter(|_| s3.values().all(Dictionary::is_empty)) {
             ui::note(&crate::edit::unknown_domain_note(ctx, d));
@@ -297,7 +361,7 @@ pub fn record(
         );
         return Ok(0);
     }
-    print_changes(&changes);
+    print_changes(ctx, &changes);
     ui::blank();
     ui::note(&format!("{ignored} ignored"));
     if no_prompt || !ctx.interactive {
@@ -316,6 +380,26 @@ pub fn record(
         return Ok(0);
     }
     track(ctx, &changes, &picked, chosen.as_ref())
+}
+
+fn refuse_no_domain(only_domain: Option<&str>) -> Result<()> {
+    match only_domain.filter(|d| !valid_domain(d)) {
+        Some(d) => Err(ui::wrong_use(format!(
+            "{d:?} is not a preference domain (no paths, no leading -, ~ or .)"
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn domain_unread(only_domain: Option<&str>, seen: &Snapshot) -> Option<i32> {
+    let domain = only_domain.filter(|d| !seen.contains_key(&(d.to_string(), false)))?;
+    ui::done(
+        ui::Mark::Fail,
+        &format!(
+            "{domain} could not be read, so heimr cannot see a change there; Full Disk Access for the terminal, in System Settings under Privacy & Security, opens domains macOS keeps closed."
+        ),
+    );
+    Some(1)
 }
 
 fn needs_wait(only_domain: Option<&str>, to: Option<&str>, no_prompt: bool) -> ui::Failure {
@@ -371,9 +455,8 @@ fn record_keys(ctx: &Ctx, only_domain: Option<&str>) -> Result<Vec<DomainKey>> {
                 .map(|d| (d, false))
                 .collect();
             v.push(("NSGlobalDomain".into(), false));
-            for h in HOST_DOMAINS {
-                v.push((h.to_string(), true));
-            }
+            v.extend(HOST_DOMAINS.iter().map(|h| (h.to_string(), true)));
+            v.extend(host_domains(ctx.sys).into_iter().map(|d| (d, true)));
             v
         }
     };
@@ -424,10 +507,13 @@ fn wait_for_change(wait: Option<u64>) -> Result<()> {
     Ok(())
 }
 
-fn print_changes(changes: &[Change]) {
+fn print_changes(ctx: &Ctx, changes: &[Change]) {
+    let veil = Veil::over(ctx);
     let arrow = if ui::out().utf8 { "→" } else { "->" };
     let mut lines = ui::Table::new(&["#", "domain", "key", "old", "", "new", "type"])
-        .align(0, ui::Align::Right);
+        .align(0, ui::Align::Right)
+        .fit(5)
+        .fit(3);
     for (i, c) in changes.iter().enumerate() {
         let ty = c
             .new
@@ -437,15 +523,23 @@ fn print_changes(changes: &[Change]) {
             .unwrap_or("?");
         lines.row(vec![
             (i + 1).to_string(),
-            format!("{}{}", c.domain, if c.host { " (host)" } else { "" }),
+            c.shown_domain(),
             c.key.clone(),
-            show(&c.old),
+            show(&veil, &c.old),
             arrow.into(),
-            show(&c.new),
+            show(&veil, &c.new),
             ty.into(),
         ]);
     }
     ui::table(&lines);
+    for c in changes {
+        let (Some(old), Some(new)) = (&c.old, &c.new) else {
+            continue;
+        };
+        if let Some(n) = crate::agent::login_note(&canon(old), &canon(new)) {
+            ui::note(&format!("{} {}: {n}", c.shown_domain(), c.key));
+        }
+    }
 }
 
 fn found_only(count: usize) {
@@ -471,28 +565,36 @@ fn found_only(count: usize) {
 
 type Written = (String, String, bool, Option<Value>);
 
-fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>) -> Result<i32> {
-    let mut doc = ctx.load_doc()?;
-    let mut used: Vec<Layer> = Vec::new();
-    let mut written: Vec<Written> = Vec::new();
-    for i in picked {
-        let c = &changes[i - 1];
-        let layer = chosen
-            .cloned()
-            .unwrap_or_else(|| crate::edit::defining_layer(ctx, &doc, c.host, &c.domain, &c.key));
-        if !used.contains(&layer) {
-            used.push(layer.clone());
+fn remember_tracked(
+    ctx: &Ctx,
+    doc: &toml_edit::DocumentMut,
+    written: &[(Layer, Written)],
+) -> Result<Vec<String>> {
+    let here = crate::edit::desired_here(ctx, doc)?;
+    let mut state = State::load_as_owner(ctx.sys, &ctx.state_path, ctx.reader(false))?;
+    for (layer, w) in written {
+        if ctx.rank(layer).is_none() || !decides(&here, w) {
+            continue;
         }
-        written.extend(track_change(ctx, &mut doc, &layer, c)?);
+        let (domain, key, host, value) = w.clone();
+        let agreed = value.map_or(Val::Absent, |v| Val::Plist(ctx.expand_value(&key, v)));
+        let id = EntryId::Default { host, domain, key };
+        state.set(&id.key(), agreed.canon());
     }
-    if written.is_empty() {
-        ui::done(ui::Mark::Fail, "Nothing tracked; the notes above say why.");
-        return Ok(1);
-    }
-    ctx.save_doc(&doc)?;
-    let kept = decided_above(ctx, &doc, &written)?;
-    ui::blank();
-    if kept.is_empty() {
+    state.save(ctx.sys)?;
+    Ok(decided_above(&here, written))
+}
+
+fn filled_in(ctx: &Ctx, c: &Change) -> Option<String> {
+    let new = c.new.as_ref()?;
+    let why = secrets::left_here(ctx, new, None)?;
+    Some(format!("{} {} {why}", c.shown_domain(), c.key))
+}
+
+fn tell_what_decides(ctx: &Ctx, kept: &[String]) {
+    if let Some(off) = crate::commands::switched_off(ctx, areas::AreaKind::Defaults) {
+        ui::note(&off);
+    } else if kept.is_empty() {
         ui::hint("heimr status defaults", "should now show them in sync");
     } else {
         ui::note(&format!(
@@ -500,14 +602,56 @@ fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>
             kept.join(", ")
         ));
     }
-    let place = match used.as_slice() {
-        [one] => format!("{} ({})", one.label(), ctx.scope(one)),
-        many => many
-            .iter()
-            .map(|l| l.label())
-            .collect::<Vec<_>>()
-            .join(", "),
-    };
+}
+
+fn raise_for_tracked(
+    doc: &mut toml_edit::DocumentMut,
+    written: &[(Layer, Written)],
+) -> Result<Option<String>> {
+    let host_reset = |(_, (_, _, host, value)): &(Layer, Written)| *host && value.is_none();
+    if written.iter().any(host_reset) && secrets::commands::raise_requires(doc)? {
+        return Ok(Some(crate::edit::requires_note()));
+    }
+    let values = written.iter().filter_map(|(_, (.., value))| value.as_ref());
+    secrets::commands::raise_for_values(doc, values)
+}
+
+fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>) -> Result<i32> {
+    let mut doc = ctx.load_doc()?;
+    let mut used: Vec<Layer> = Vec::new();
+    let mut written: Vec<(Layer, Written)> = Vec::new();
+    let mut said: Vec<String> = Vec::new();
+    for i in picked {
+        let c = &changes[i - 1];
+        if let Some(why) = filled_in(ctx, c).or_else(|| managed_elsewhere(ctx, c, chosen)) {
+            if !said.contains(&why) {
+                ui::note(&why);
+                said.push(why);
+            }
+            continue;
+        }
+        let layer = chosen
+            .cloned()
+            .unwrap_or_else(|| crate::edit::defining_layer(ctx, &doc, c.host, &c.domain, &c.key));
+        let Some(w) = track_change(ctx, &mut doc, &layer, c)? else {
+            continue;
+        };
+        if !used.contains(&layer) {
+            used.push(layer.clone());
+        }
+        written.push((layer, w));
+    }
+    if written.is_empty() {
+        ui::done(ui::Mark::Fail, "Nothing tracked; the notes above say why.");
+        return Ok(1);
+    }
+    let raised = raise_for_tracked(&mut doc, &written)?;
+    ctx.save_doc(&doc)?;
+    raised.iter().for_each(|note| ui::note(note));
+    let kept = remember_tracked(ctx, &doc, &written)?;
+    ui::blank();
+    tell_what_decides(ctx, &kept);
+    let place = tracked_in(ctx, &used);
     let left = picked.len() - written.len();
     if left > 0 {
         ui::done(
@@ -530,70 +674,121 @@ fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>
     Ok(0)
 }
 
+fn tracked_in(ctx: &Ctx, used: &[Layer]) -> String {
+    match used {
+        [one] => format!("{} ({})", one.label(), ctx.scope(one)),
+        many => many
+            .iter()
+            .map(|l| l.label())
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
+fn managed_elsewhere(ctx: &Ctx, c: &Change, chosen: Option<&Layer>) -> Option<String> {
+    if c.host {
+        return None;
+    }
+    let global = matches!(
+        c.domain.as_str(),
+        "NSGlobalDomain" | ".GlobalPreferences" | "-g"
+    );
+    let friendly = crate::areas::appearance::KEYS
+        .iter()
+        .find(|(f, k)| global && *k == c.key && ctx.desired.appearance.contains_key(*f))
+        .map(|(f, _)| *f);
+    let app = ctx
+        .desired
+        .apps
+        .values()
+        .find(|a| a.domain == c.domain && a.values.contains_key(&c.key));
+    let to = chosen
+        .map(|l| format!(" --to {}", crate::output::shell_quote(&l.label())))
+        .unwrap_or_default();
+    if let Some((name, file)) = crate::edit::whole_file(ctx, &c.domain, chosen) {
+        return Some(format!(
+            "{name} is kept as a whole in {file}; `heimr capture defaults {}{to}` takes this Mac's values there",
+            crate::output::shell_quote(name)
+        ));
+    }
+    let (place, entry) = match (friendly, app) {
+        (Some(f), _) => (format!("[appearance] as {f}"), format!("appearance {f}")),
+        (None, Some(a)) => (
+            format!("[apps.{}.values]", a.name),
+            format!(
+                "apps {}",
+                crate::output::quoted_names(&[format!("{}/{}", a.name, c.key)])
+            ),
+        ),
+        (None, None) => {
+            let area = areas::area_writing(&ctx.desired, &c.domain, &c.key)?;
+            (format!("[{area}]"), area.to_string())
+        }
+    };
+    Some(format!(
+        "{} {} is already managed in {place}; `heimr capture {entry}{to}` takes this Mac's value there",
+        c.domain, c.key
+    ))
+}
+
 fn track_change(
     ctx: &Ctx,
     doc: &mut toml_edit::DocumentMut,
     layer: &Layer,
     c: &Change,
 ) -> Result<Option<Written>> {
-    let Some(v) = &c.new else {
-        if c.host {
-            ui::warn(&format!(
-                "{} {}: removal of a host key is not supported yet",
-                c.domain, c.key
-            ));
-            return Ok(None);
-        }
-        tomlutil::remove_default(doc, layer, "defaults", &c.domain, &c.key);
-        tomlutil::push_reset(doc, layer, &c.domain, &c.key)?;
-        return Ok(Some((c.domain.clone(), c.key.clone(), false, None)));
+    let at = tomlutil::DefaultsKey {
+        section: section(c.host),
+        domain: &c.domain,
+        key: &c.key,
     };
-    let Some(tv) = plistutil::plist_to_toml_edit(&ctx.contract_value(v.clone())) else {
+    let Some(v) = &c.new else {
+        tomlutil::remove_default(doc, layer, at.section, &c.domain, &c.key);
+        tomlutil::push_reset_of(doc, layer, at)?;
+        return Ok(Some((c.domain.clone(), c.key.clone(), c.host, None)));
+    };
+    let Some(tv) = plistutil::plist_to_toml_edit(&ctx.contract_value(&c.key, v.clone())) else {
         ui::warn(&format!(
-            "{} {}: {} values have no TOML form; track the whole domain with defaults_whole",
-            c.domain,
+            "{} {} {}{}",
+            c.shown_domain(),
             c.key,
-            plistutil::type_name(v)
+            plistutil::unstorable(v),
+            if c.host {
+                ""
+            } else {
+                "; track the whole domain with defaults_whole"
+            }
         ));
         return Ok(None);
     };
-    tomlutil::set_default(
-        doc,
-        layer,
-        tomlutil::DefaultsKey {
-            section: section(c.host),
-            domain: &c.domain,
-            key: &c.key,
-        },
-        tv,
-    )?;
-    if !c.host {
-        tomlutil::remove_reset(doc, layer, &c.domain, &c.key);
-    }
+    tomlutil::set_default(doc, layer, at, tv)?;
+    tomlutil::remove_reset_of(doc, layer, at);
     Ok(Some((
         c.domain.clone(),
         c.key.clone(),
         c.host,
-        Some(ctx.contract_value(v.clone())),
+        Some(ctx.contract_value(&c.key, v.clone())),
     )))
 }
 
-fn decided_above(
-    ctx: &Ctx,
-    doc: &toml_edit::DocumentMut,
-    written: &[Written],
-) -> Result<Vec<String>> {
-    let here = crate::edit::desired_here(ctx, doc)?;
-    Ok(written
+fn decides(here: &crate::config::Desired, (domain, key, host, value): &Written) -> bool {
+    let now = here
+        .defaults
+        .get(&(domain.clone(), *host))
+        .and_then(|m| m.get(key))
+        .and_then(plistutil::toml_to_plist);
+    let reset = || {
+        here.resets(*host)
+            .get(domain)
+            .is_some_and(|keys| keys.contains(key))
+    };
+    now.as_ref().map(canon) == value.as_ref().map(canon) && (value.is_some() || reset())
+}
+
+fn decided_above(here: &crate::config::Desired, written: &[(Layer, Written)]) -> Vec<String> {
+    written
         .iter()
-        .filter(|(domain, key, host, value)| {
-            let now = here
-                .defaults
-                .get(&(domain.clone(), *host))
-                .and_then(|m| m.get(key))
-                .and_then(plistutil::toml_to_plist);
-            now.as_ref().map(canon) != value.as_ref().map(canon)
-        })
-        .map(|(domain, key, _, _)| format!("{domain} {key}"))
-        .collect())
+        .filter(|(_, w)| !decides(here, w))
+        .map(|(_, (domain, key, _, _))| format!("{domain} {key}"))
+        .collect()
 }

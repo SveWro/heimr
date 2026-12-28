@@ -535,6 +535,34 @@ fn diff_does_not_call_an_unread_area_free_of_differences() {
 }
 
 #[test]
+fn only_an_unread_area_scenario() {
+    if !child() {
+        return;
+    }
+    let sys = FakeSystem::new("TestMac");
+    let config = CONFIG.replace("[defaults.\"dev.test\"]\na = 1\n", "");
+    sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
+    let (ctx, mut state) = load(&sys);
+    let code = commands::status(&ctx, &mut state, None, None, StatusOptions::default()).unwrap();
+    println!("status {code}");
+}
+
+#[test]
+fn status_does_not_call_a_mac_in_sync_while_an_area_is_unread() {
+    let both = printed!("unread_area_scenario");
+    assert!(!both.contains("Everything in sync"), "{both}");
+    let alone = printed!("only_an_unread_area_scenario");
+    assert!(!alone.contains("Nothing is managed"), "{alone}");
+    for out in [both, alone] {
+        assert!(
+            out.contains("packages could not be read and is left out"),
+            "{out}"
+        );
+        assert!(out.contains("status 1"), "{out}");
+    }
+}
+
+#[test]
 fn unread_area_capture_scenario() {
     if !child() {
         return;
@@ -653,7 +681,7 @@ fn config_info_scenario() {
     if !child() {
         return;
     }
-    let sys = setup_as("TestMac", "[machine.TestMac]\n\n[packages]\ntaps = [\"acme/tools\"]\nformulae = [\"gh\"]\ncasks = [\"stats\"]\n\n[appearance]\ndark = true\n\n[headless]\nsleep = 0\n");
+    let sys = setup_as("TestMac", "[machine.TestMac]\n\n[packages]\ntaps = [\"acme/tools\"]\nformulae = [\"gh\"]\ncasks = [\"stats\"]\n\n[appearance]\ndark = true\n\n[headless]\nsleep = 0\n\n[system]\nfirewall = true\ntimezone = \"UTC\"\n");
     let (ctx, state) = load(&sys);
     commands::config_info(&ctx, &state).unwrap();
 }
@@ -673,4 +701,46 @@ fn config_info_counts_one_of_a_kind_in_the_singular() {
     );
     assert_eq!(fact("appearance"), "1 setting", "{out}");
     assert_eq!(fact("headless"), "1 setting", "{out}");
+    assert_eq!(fact("system"), "2 settings", "{out}");
+}
+
+#[test]
+fn a_command_named_in_a_line_of_its_own_scenario() {
+    if !child() {
+        return;
+    }
+    use heimr::ui;
+    ui::set_prefix("heimr --project film".into());
+    ui::done(ui::Mark::Skip, "one: `heimr first` helps.");
+    ui::facts(&[("two".into(), "`heimr second` helps".into())]);
+    ui::next_steps(&[("heimr plan".into(), "three, after `heimr third`".into())]);
+    ui::hint("heimr plan", "four, after `heimr fourth`");
+    ui::flush_hints();
+}
+
+#[test]
+fn a_command_named_in_a_line_of_its_own_carries_the_project() {
+    let out = printed!("a_command_named_in_a_line_of_its_own_scenario");
+    for command in ["first", "second", "third", "fourth"] {
+        let whole = format!("`heimr --project film {command}`");
+        assert!(out.contains(&whole), "{whole}: {out}");
+    }
+}
+
+#[test]
+fn two_lines_printed_as_one_keep_the_break_between_them() {
+    if crate::support::child() {
+        heimr::ui::mark(
+            heimr::ui::Mark::Warn,
+            "known: Mini\nthis Mac uses the shared layer only",
+        );
+        heimr::ui::note("line 1, column 5\n  |\n1 | x");
+        return;
+    }
+    let said = crate::support::printed!("two_lines_printed_as_one_keep_the_break_between_them");
+    assert!(
+        said.contains("warning: known: Mini; this Mac uses the shared layer only\n"),
+        "{said}"
+    );
+    assert!(said.contains("line 1, column 5   | 1 | x\n"), "{said}");
 }

@@ -1,11 +1,28 @@
+use crate::plist_limits::{self, NOT_READABLE};
+use crate::values;
 use plist::{Dictionary, Value};
-use std::io::Cursor;
+use sha2::{Digest, Sha256};
+
+const SHOWN_DATA: usize = 48;
+
+pub fn is_binary(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"bplist00")
+}
 
 pub fn parse(bytes: &[u8]) -> Option<Value> {
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
         return None;
     }
-    Value::from_reader(Cursor::new(bytes)).ok()
+    if !is_binary(bytes) && !values::dates_are_utc(bytes) {
+        return None;
+    }
+    plist_limits::read(bytes)
+        .ok()
+        .filter(values::dates_can_be_shown)
+}
+
+pub fn why_not(bytes: &[u8]) -> &'static str {
+    plist_limits::read(bytes).err().unwrap_or(NOT_READABLE)
 }
 
 pub fn try_parse_dict(bytes: &[u8]) -> Option<Dictionary> {
@@ -14,6 +31,67 @@ pub fn try_parse_dict(bytes: &[u8]) -> Option<Dictionary> {
 
 pub fn parse_dict(bytes: &[u8]) -> Dictionary {
     try_parse_dict(bytes).unwrap_or_default()
+}
+
+fn number(bytes: &[u8]) -> Option<usize> {
+    let held = bytes.iter().map(|b| usize::from(*b));
+    (bytes.len() <= 8).then(|| held.fold(0, |number, b| number << 8 | b))
+}
+
+pub enum Held<'a> {
+    Text(&'a [u8]),
+    Wide(&'a [u8]),
+    Data(&'a [u8]),
+}
+
+fn text_or_data<'a>(plist: &'a [u8], at: usize) -> Option<Option<Held<'a>>> {
+    let marker = *plist.get(at)?;
+    let kind: fn(&'a [u8]) -> Held<'a> = match marker >> 4 {
+        4 => Held::Data,
+        5 => Held::Text,
+        6 => Held::Wide,
+        _ => return Some(None),
+    };
+    let (length, from) = match usize::from(marker & 15) {
+        15 => {
+            let to = at + 2 + (1usize << (plist.get(at + 1)? & 3));
+            (number(plist.get(at + 2..to)?)?, to)
+        }
+        short => (short, at + 1),
+    };
+    let width = if marker >> 4 == 6 { 2 } else { 1 };
+    let to = length.checked_mul(width)?.checked_add(from)?;
+    plist.get(from..to).map(|held| Some(kind(held)))
+}
+
+pub fn held_in_binary(plist: &[u8]) -> Option<Vec<Held<'_>>> {
+    let end = plist.get(plist.len().checked_sub(32)?..)?;
+    let size = usize::from(end[6]);
+    let (count, from) = (number(&end[8..16])?, number(&end[24..])?);
+    let to = count.checked_mul(size)?.checked_add(from)?;
+    let places = plist.get(from..to).filter(|_| (1..=8).contains(&size))?;
+    let (mut out, mut unread) = (Vec::new(), plist.len());
+    for at in places.chunks_exact(size) {
+        let Some(held) = text_or_data(plist, number(at)?)? else {
+            continue;
+        };
+        let (Held::Text(bytes) | Held::Wide(bytes) | Held::Data(bytes)) = &held;
+        unread = unread.checked_sub(bytes.len())?;
+        out.push(held);
+    }
+    Some(out)
+}
+
+pub fn data_in_xml(xml: &[u8]) -> Vec<Vec<u8>> {
+    let text = String::from_utf8_lossy(xml);
+    let parts = text.split("<data>").skip(1);
+    parts
+        .filter_map(|part| {
+            let mut held = part.split("</data>").next()?.to_string();
+            held.retain(|c| !c.is_whitespace());
+            values::decode(&held)
+        })
+        .collect()
 }
 
 pub fn to_xml(v: &Value) -> anyhow::Result<Vec<u8>> {
@@ -36,6 +114,14 @@ fn int_str(i: &plist::Integer) -> String {
         .unwrap_or_default()
 }
 
+fn whole_seconds(d: &plist::Date) -> String {
+    let text = d.to_xml_format();
+    match text.split_once('.') {
+        Some((seconds, _)) => format!("{seconds}Z"),
+        None => text,
+    }
+}
+
 pub fn canon(v: &Value) -> String {
     match v {
         Value::Boolean(b) => format!("b:{b}"),
@@ -53,23 +139,66 @@ pub fn canon(v: &Value) -> String {
             format!("{{{}}}", parts.join(","))
         }
         Value::Data(d) => format!("d:{}", hex(d)),
-        Value::Date(d) => format!("t:{}", d.to_xml_format()),
+        Value::Date(d) => format!("t:{}", whole_seconds(d)),
         Value::Uid(u) => format!("u:{}", u.get()),
         _ => "?".into(),
     }
 }
 
+pub const NOT_SHOWN: &str = "(holds a secret, not shown)";
+pub const MAY_HOLD: &str = "(may hold a secret, not shown)";
+
 pub fn short(v: &Value) -> String {
     match v {
+        Value::String(s) if [NOT_SHOWN, MAY_HOLD].contains(&s.as_str()) => s.clone(),
         Value::Boolean(b) => b.to_string(),
         Value::Integer(i) => int_str(i),
         Value::Real(f) => format!("{f:?}"),
         Value::String(s) => format!("{s:?}"),
         Value::Array(a) => format!("[{} items]", a.len()),
         Value::Dictionary(d) => format!("{{{} keys}}", d.len()),
-        Value::Data(d) => format!("<{} bytes>", d.len()),
-        Value::Date(d) => d.to_xml_format(),
+        Value::Data(d) => short_data(d),
+        Value::Date(d) => whole_seconds(d),
         _ => "?".into(),
+    }
+}
+
+fn short_data(d: &[u8]) -> String {
+    let size = crate::output::n(d.len(), "byte", "bytes");
+    match d.len() {
+        0 => "<0 bytes>".into(),
+        1..=8 => format!("<{size} {}>", hex(d)),
+        _ => format!("<{size}, sha256 {}>", hex(&Sha256::digest(d)[..4])),
+    }
+}
+
+pub fn holds_data(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Array(a) => a.iter().any(holds_data),
+        toml::Value::Table(t) => values::data_text(t).is_some() || t.values().any(holds_data),
+        _ => false,
+    }
+}
+
+pub fn shown_toml(v: &toml::Value) -> String {
+    match v {
+        toml::Value::Datetime(d) => d.to_string(),
+        v if !holds_data(v) => v.to_string(),
+        toml::Value::Array(a) => {
+            let parts: Vec<String> = a.iter().map(shown_toml).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        toml::Value::Table(t) => match values::data_text(t) {
+            Some(text) => values::decode(text).map_or_else(|| v.to_string(), |d| short_data(&d)),
+            None => {
+                let parts: Vec<String> = t
+                    .iter()
+                    .map(|(k, x)| format!("{} = {}", toml_edit::Key::new(k), shown_toml(x)))
+                    .collect();
+                format!("{{ {} }}", parts.join(", "))
+            }
+        },
+        other => other.to_string(),
     }
 }
 
@@ -88,28 +217,47 @@ pub fn type_name(v: &Value) -> &'static str {
 }
 
 pub fn toml_to_plist(v: &toml::Value) -> Option<Value> {
-    match v {
-        toml::Value::Integer(i) => Some(Value::Integer((*i).into())),
-        toml::Value::Float(f) => Some(Value::Real(*f)),
-        toml::Value::Boolean(b) => Some(Value::Boolean(*b)),
-        toml::Value::String(s) => Some(Value::String(s.clone())),
-        toml::Value::Array(a) => a
-            .iter()
-            .map(toml_to_plist)
-            .collect::<Option<Vec<_>>>()
-            .map(Value::Array),
-        toml::Value::Table(t) => {
-            let mut d = Dictionary::new();
-            for (k, x) in t {
-                d.insert(k.clone(), toml_to_plist(x)?);
-            }
-            Some(Value::Dictionary(d))
-        }
-        _ => None,
+    from_toml(v).ok()
+}
+
+pub fn from_toml(v: &toml::Value) -> Result<Value, String> {
+    let value = part_from_toml(v)?;
+    if values::data_size(&value) > values::LARGEST_DATA {
+        return Err(values::too_large());
     }
+    Ok(value)
+}
+
+fn part_from_toml(v: &toml::Value) -> Result<Value, String> {
+    Ok(match v {
+        toml::Value::Integer(i) => Value::Integer((*i).into()),
+        toml::Value::Float(f) => Value::Real(*f),
+        toml::Value::Boolean(b) => Value::Boolean(*b),
+        toml::Value::String(s) => Value::String(s.clone()),
+        toml::Value::Datetime(d) => Value::Date(values::date_from_toml(d)?),
+        toml::Value::Array(a) => {
+            Value::Array(a.iter().map(part_from_toml).collect::<Result<_, _>>()?)
+        }
+        toml::Value::Table(t) => match values::data_text(t) {
+            Some(text) => Value::Data(values::data_from_text(text)?),
+            None => {
+                let mut d = Dictionary::new();
+                for (k, x) in t {
+                    d.insert(k.clone(), part_from_toml(x)?);
+                }
+                Value::Dictionary(d)
+            }
+        },
+    })
 }
 
 pub fn plist_to_toml_edit(v: &Value) -> Option<toml_edit::Value> {
+    (values::data_size(v) <= values::LARGEST_DATA)
+        .then(|| part_to_toml_edit(v))
+        .flatten()
+}
+
+fn part_to_toml_edit(v: &Value) -> Option<toml_edit::Value> {
     match v {
         Value::Boolean(b) => Some(toml_edit::Value::from(*b)),
         Value::Integer(i) => i.as_signed().map(toml_edit::Value::from),
@@ -118,19 +266,47 @@ pub fn plist_to_toml_edit(v: &Value) -> Option<toml_edit::Value> {
         Value::Array(a) => {
             let mut arr = toml_edit::Array::new();
             for x in a {
-                arr.push(plist_to_toml_edit(x)?);
+                arr.push(part_to_toml_edit(x)?);
             }
             Some(toml_edit::Value::Array(arr))
         }
+        Value::Data(d) => Some(toml_edit::Value::InlineTable(values::data_table(d))),
+        Value::Date(d) => values::date_to_toml(d).map(toml_edit::Value::from),
+        Value::Dictionary(d) if values::reads_as_data(d) => None,
         Value::Dictionary(d) => {
             let mut t = toml_edit::InlineTable::new();
             for (k, x) in d {
-                t.insert(k, plist_to_toml_edit(x)?);
+                t.insert(k, part_to_toml_edit(x)?);
             }
             Some(toml_edit::Value::InlineTable(t))
         }
         _ => None,
     }
+}
+
+fn part_at_fault(v: &Value) -> Option<&Value> {
+    match v {
+        Value::Array(a) => a.iter().find_map(part_at_fault),
+        Value::Dictionary(d) if !values::reads_as_data(d) => d.values().find_map(part_at_fault),
+        other => part_to_toml_edit(other).is_none().then_some(other),
+    }
+}
+
+pub fn unstorable(v: &Value) -> String {
+    let what = match part_at_fault(v) {
+        Some(Value::Integer(_)) => "an integer above 9223372036854775807".to_string(),
+        Some(Value::Dictionary(_)) => {
+            format!("a dictionary whose only key is {}", values::DATA_KEY)
+        }
+        None if values::data_size(v) > values::LARGEST_DATA => values::too_large(),
+        _ => "a value".to_string(),
+    };
+    let verb = match v {
+        Value::Dictionary(d) if values::reads_as_data(d) => "is",
+        Value::Array(_) | Value::Dictionary(_) => "holds",
+        _ => "is",
+    };
+    format!("{verb} {what}, which heimr.toml cannot store")
 }
 
 pub fn xml_fragment(v: &Value) -> anyhow::Result<String> {
@@ -143,11 +319,41 @@ pub fn xml_fragment(v: &Value) -> anyhow::Result<String> {
 
 pub fn write_value_args(v: &Value) -> Option<Vec<String>> {
     match v {
-        Value::Array(_) | Value::Dictionary(_) | Value::Real(_) => {
-            xml_fragment(v).ok().map(|f| vec![f])
-        }
+        Value::Array(_)
+        | Value::Dictionary(_)
+        | Value::Real(_)
+        | Value::Data(_)
+        | Value::Date(_) => xml_fragment(v).ok().map(|f| vec![f]),
         _ => write_flag(v).map(|(flag, val)| vec![flag.to_string(), val]),
     }
+}
+
+pub fn shown_value_args(v: &Value) -> Option<Vec<String>> {
+    let args = write_value_args(v)?;
+    if values::data_size(v) == 0 {
+        return Some(args);
+    }
+    Some(args.iter().map(|a| with_short_data(a)).collect())
+}
+
+fn with_short_data(xml: &str) -> String {
+    let (open, close) = ("<data>", "</data>");
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some((before, (text, after))) = rest
+        .split_once(open)
+        .and_then(|(before, behind)| Some((before, behind.split_once(close)?)))
+    {
+        let text: String = text.split_whitespace().collect();
+        let shown = match values::decode(&text) {
+            Some(data) if data.len() > SHOWN_DATA => format!("{} bytes", data.len()),
+            _ => text,
+        };
+        out.push_str(&format!("{before}{open}{shown}{close}"));
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn differences(repo: &Value, mac: &Value, limit: usize) -> Vec<String> {

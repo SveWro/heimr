@@ -2,12 +2,16 @@ use crate::tomlutil::Layer;
 use std::ops::ControlFlow;
 
 pub fn chain(profiles: &[String], machine: &str) -> Vec<Layer> {
+    let mut seen = std::collections::HashSet::new();
+    let mut last: Vec<Layer> = profiles
+        .iter()
+        .rev()
+        .filter(|p| seen.insert(p.as_str()))
+        .map(|p| Layer::Profile(p.clone()))
+        .collect();
+    last.reverse();
     let mut v = vec![Layer::Shared];
-    for (i, p) in profiles.iter().enumerate() {
-        if !profiles[i + 1..].contains(p) {
-            v.push(Layer::Profile(p.clone()));
-        }
-    }
+    v.append(&mut last);
     v.push(Layer::Machine(machine.to_string()));
     v
 }

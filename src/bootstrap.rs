@@ -34,15 +34,18 @@ pub fn homebrew_refuses(sys: &dyn System) -> bool {
     let there = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
         .iter()
         .any(|brew| sys.exists(std::path::Path::new(brew)));
-    !there
-        && sys
-            .run("uname", &["-m"])
-            .is_ok_and(|o| o.ok() && o.stdout_str().trim() == "x86_64")
+    !there && intel(sys)
+}
+
+fn intel(sys: &dyn System) -> bool {
+    sys.run("uname", &["-m"])
+        .is_ok_and(|o| o.ok() && o.stdout_str().trim() == "x86_64")
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct BootstrapOptions {
     pub interactive: bool,
+    pub asks: bool,
     pub wait: bool,
     pub yes: bool,
 }
@@ -53,6 +56,10 @@ impl BootstrapOptions {
             interactive,
             ..self
         }
+    }
+
+    pub fn asks(self, asks: bool) -> Self {
+        BootstrapOptions { asks, ..self }
     }
 
     pub fn wait(self, wait: bool) -> Self {
@@ -70,7 +77,7 @@ fn over_ssh(sys: &dyn System) -> bool {
 
 pub fn run(sys: &dyn System, ssh_key: Option<&str>, options: BootstrapOptions) -> Result<i32> {
     let refused = homebrew_refuses(sys);
-    command_line_tools(sys, options, refused)?;
+    let tools = command_line_tools(sys, options)?;
     let brew = if refused {
         ui::mark(
             Mark::Warn,
@@ -79,7 +86,7 @@ pub fn run(sys: &dyn System, ssh_key: Option<&str>, options: BootstrapOptions) -
         ui::note("everything else works; manage = { packages = false } in this Mac's section of heimr.toml leaves the packages out");
         None
     } else {
-        Some(homebrew(sys, options.interactive)?)
+        Some(homebrew(sys, options.interactive, tools)?)
     };
     if !ok(sys, "xcode-select", &["-p"]) {
         bail!("Command Line Tools are still missing; run heimr bootstrap locally on this Mac to install them");
@@ -105,6 +112,12 @@ pub fn run(sys: &dyn System, ssh_key: Option<&str>, options: BootstrapOptions) -
     Ok(0)
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tools {
+    Installed,
+    FromHomebrew,
+}
+
 fn load_step((line, loaded): (String, bool)) -> (String, String) {
     let what = if loaded {
         "loads Homebrew in this terminal; new terminals do it themselves"
@@ -126,23 +139,23 @@ fn repository_steps() -> [(String, String); 3] {
     .map(|(command, what)| (command.to_string(), what.to_string()))
 }
 
-fn command_line_tools(sys: &dyn System, options: BootstrapOptions, refused: bool) -> Result<()> {
+fn command_line_tools(sys: &dyn System, options: BootstrapOptions) -> Result<Tools> {
     let BootstrapOptions {
         interactive, wait, ..
     } = options;
     if ok(sys, "xcode-select", &["-p"]) {
         ui::mark(Mark::Ok, "Command Line Tools are installed");
-        return Ok(());
+        return Ok(Tools::Installed);
     }
     if !interactive {
         bail!("Command Line Tools are missing; run `heimr bootstrap` in a terminal");
     }
-    if over_ssh(sys) && refused {
+    if over_ssh(sys) && intel(sys) {
         bail!("Command Line Tools are missing; over SSH their dialog would wait unseen on this Mac's screen, so run heimr bootstrap locally on this Mac");
     }
     if over_ssh(sys) {
         ui::note("Command Line Tools are missing; over SSH their dialog would wait unseen on this Mac's screen, so the Homebrew installer adds them");
-        return Ok(());
+        return Ok(Tools::FromHomebrew);
     }
     ui::progress("Command Line Tools: starting Apple's installer, confirm its window");
     let _ = sys.run("xcode-select", &["--install"]);
@@ -154,7 +167,7 @@ fn command_line_tools(sys: &dyn System, options: BootstrapOptions, refused: bool
         bail!("Command Line Tools are still missing; run `heimr bootstrap` again when Apple's installer is done");
     }
     ui::mark(Mark::Ok, "Command Line Tools are installed");
-    Ok(())
+    Ok(Tools::Installed)
 }
 
 pub fn installer_closed(sys: &dyn System, millis: u64) -> bool {
@@ -176,10 +189,10 @@ pub fn installer_closed(sys: &dyn System, millis: u64) -> bool {
     gone == 3
 }
 
-fn homebrew(sys: &dyn System, interactive: bool) -> Result<String> {
+fn homebrew(sys: &dyn System, interactive: bool, tools: Tools) -> Result<String> {
     let prefix = brew_prefix(sys);
     let brew = format!("{prefix}/bin/brew");
-    if sys.exists(std::path::Path::new(&brew)) {
+    if tools == Tools::Installed && sys.exists(std::path::Path::new(&brew)) {
         ui::mark(Mark::Ok, &format!("Homebrew is installed at {prefix}"));
         return Ok(brew);
     }
@@ -192,7 +205,9 @@ fn homebrew(sys: &dyn System, interactive: bool) -> Result<String> {
     ui::progress(&format!(
         "Homebrew: running the official installer, {HOMEBREW_INSTALLER}"
     ));
-    let script = format!("NONINTERACTIVE=1 /bin/bash -c \"$(curl -fsSL {HOMEBREW_INSTALLER})\"");
+    let script = format!(
+        "script=\"$(curl -fsSL {HOMEBREW_INSTALLER})\" || exit; NONINTERACTIVE=1 /bin/bash -c \"$script\""
+    );
     let code = sys.run_inherit("/bin/bash", &["-c", &script])?;
     if code != 0 || !sys.exists(std::path::Path::new(&brew)) {
         bail!("the Homebrew installer failed (exit {code})");
@@ -239,10 +254,14 @@ fn may_write_zprofile(line: &str, options: BootstrapOptions) -> Result<bool> {
     if options.yes {
         return Ok(true);
     }
-    if !options.interactive {
-        ui::note(&format!(
-            "~/.zprofile does not load Homebrew, and without a terminal heimr leaves the file alone; heimr bootstrap --yes adds {line}"
-        ));
+    if !options.asks || ui::ui().quiet {
+        ui::mark(
+            Mark::Warn,
+            &format!(
+                "~/.zprofile does not load Homebrew, and heimr leaves the file alone because {}; heimr bootstrap --yes adds {line}",
+                ui::no_question()
+            ),
+        );
         return Ok(false);
     }
     if ui::confirm(
@@ -253,6 +272,30 @@ fn may_write_zprofile(line: &str, options: BootstrapOptions) -> Result<bool> {
     }
     ui::note("~/.zprofile stays as it is");
     Ok(false)
+}
+
+const KEYS_SSH_TRIES: [&str; 6] = [
+    "id_rsa",
+    "id_ecdsa",
+    "id_ecdsa_sk",
+    "id_ed25519",
+    "id_ed25519_sk",
+    "id_mldsa44_ed25519",
+];
+
+fn ssh_uses(sys: &dyn System, name: &str) -> bool {
+    let config = sys
+        .read(&sys.home().join(".ssh/config"))
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    KEYS_SSH_TRIES.contains(&name)
+        || config.lines().any(|l| {
+            let l = l.trim();
+            l.to_lowercase().starts_with("identityfile")
+                && l.trim_end_matches('"').ends_with(&format!("/.ssh/{name}"))
+        })
 }
 
 fn make_ssh_key(sys: &dyn System, name: &str) -> Result<()> {
@@ -291,10 +334,22 @@ fn make_ssh_key(sys: &dyn System, name: &str) -> Result<()> {
         ));
     }
     let pubkey = sys.read(&sys.home().join(".ssh").join(format!("{name}.pub")))?;
-    if let Some(k) = pubkey {
+    let Some(k) = pubkey else {
+        ui::warn(&format!(
+            "~/.ssh/{name}.pub, the public key your Git host needs, is missing; ssh-keygen -y -f ~/.ssh/{name} > ~/.ssh/{name}.pub writes it again"
+        ));
+        return Ok(());
+    };
+    ui::blank();
+    ui::note("run heimr init <url> after adding this public key to your Git host:");
+    ui::line(&format!("  {}", String::from_utf8_lossy(&k).trim()));
+    if !ssh_uses(sys, name) {
         ui::blank();
-        ui::note("run heimr init <url> after adding this public key to your Git host:");
-        ui::line(&format!("  {}", String::from_utf8_lossy(&k).trim()));
+        ui::note(&format!(
+            "ssh does not try a key named {name} by itself; before heimr init, add these lines to ~/.ssh/config, with the name of your Git host in the first one:"
+        ));
+        ui::line("  Host git.example.com");
+        ui::line(&format!("    IdentityFile ~/.ssh/{name}"));
     }
     Ok(())
 }

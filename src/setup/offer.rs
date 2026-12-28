@@ -33,10 +33,7 @@ pub(super) fn code_of(print: &str) -> String {
 
 pub(super) fn publish_offer(ctx: &Ctx, signer: &Signer, web: Option<&str>) -> Result<()> {
     let name = remote::remote_name(ctx);
-    let web = web
-        .map(clean_web)
-        .transpose()?
-        .or(remote::load_fleet(ctx).web);
+    let web = web.map(clean_web).transpose()?;
     if let Some(current) = read_offer(ctx).ok().flatten() {
         let fresh = agent::now().saturating_sub(current.issued) < OFFER_FRESH;
         if fresh && current.key == signer.line && current.web == web && current.by == ctx.machine {
@@ -66,7 +63,7 @@ pub(super) fn publish_offer(ctx: &Ctx, signer: &Signer, web: Option<&str>) -> Re
 
 pub fn read_offer(ctx: &Ctx) -> Result<Option<Offer>> {
     let name = remote::remote_name(ctx);
-    let Some(commit) = remote::fetch_branch(ctx, &name, remote::REQUESTS)? else {
+    let Some(commit) = remote::fetch_requests(ctx, &name)? else {
         return Ok(None);
     };
     let body = remote::read_blob(ctx, &commit, OFFER)?;
@@ -81,6 +78,7 @@ pub fn read_offer(ctx: &Ctx) -> Result<Option<Offer>> {
         return Ok(None);
     };
     if agent::now().saturating_sub(offer.issued) > remote::MAX_LIFETIME
+        || offer.issued > agent::now() + remote::SKEW
         || !remote::signed_in(ctx, &key, OFFER_NAMESPACE, &body, &signature)?
     {
         return Ok(None);
@@ -98,4 +96,11 @@ pub(super) fn accept_offer(ctx: &Ctx, offer: &Offer) -> Result<bool> {
     }
     ui::warn("that is not the start of this key's fingerprint, so heimr does not take it; anyone who may push to the repository could have put a key there");
     Ok(false)
+}
+
+pub(super) fn web_offered(offer: &Offer, already_allowed: bool) -> Option<String> {
+    let web = offer.web.as_ref().filter(|_| !already_allowed)?;
+    clean_web(web)
+        .inspect_err(|e| ui::warn(&format!("heimr leaves the offered web address out: {e:#}")))
+        .ok()
 }

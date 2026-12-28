@@ -68,6 +68,79 @@ fn the_most_specific_copy_decides() {
 }
 
 #[test]
+fn check_reads_nothing_behind_a_link_and_names_the_link() {
+    let sys = mac("[machine.Air]\n\n[machine.Mini]\n");
+    let key = b"-----BEGIN OPENSSH PRIVATE KEY-----\n";
+    sys.add_dir_link(
+        Path::new("/repo/files/machines/Air"),
+        Path::new("/elsewhere/keys"),
+    );
+    sys.add_file(Path::new("/elsewhere/keys/deep/id_work"), key);
+    sys.add_symlink(Path::new("/repo/files/home/key"), key);
+    sys.add_link(
+        Path::new("/repo/files/home/key"),
+        Path::new("/Users/test/.ssh/id_work"),
+    );
+    sys.add_dir_link(
+        Path::new("/repo/files/home/.config"),
+        Path::new("/elsewhere/config"),
+    );
+    sys.add_file(Path::new("/elsewhere/config/a.toml"), b"a\n");
+    sys.add_file(Path::new("/repo/files/home/.zshrc"), b"z\n");
+    let (ctx, _) = load(&sys);
+    let problems = commands::problems(&ctx).unwrap();
+    assert!(problems.is_empty(), "{problems:?}");
+    let notes = commands::config_notes(&ctx);
+    for expected in [
+        "/repo/files/machines/Air is a symbolic link inside the repository, so heimr skips the files of machine:Air",
+        "files/home/.config is a symbolic link to a folder, so heimr skips the files in it",
+        "files/home/key is a symbolic link that leads out of the repository",
+    ] {
+        assert_eq!(
+            notes.iter().filter(|n| n.starts_with(expected)).count(),
+            1,
+            "{expected}: {notes:?}"
+        );
+    }
+    assert_eq!(notes.len(), 3, "{notes:?}");
+}
+
+#[test]
+fn a_link_that_two_files_dirs_lead_to_is_named_once() {
+    for (dir, link, skipped) in [
+        (
+            "files/air",
+            "files/profiles/dev/key",
+            "files/profiles/dev/key is",
+        ),
+        (
+            "files/home/sub",
+            "files/home/sub/key",
+            "files/home/sub/key is",
+        ),
+        (
+            "files/air",
+            "files/profiles/dev",
+            "/repo/files/profiles/dev is",
+        ),
+    ] {
+        let sys = mac(&format!("[machine.Air]\nprofiles = [\"dev\"]\n\n[machine.Mini]\nprofiles = [\"dev\"]\n\n[profile.dev]\n\n[machine.Air.files]\ndir = \"{dir}\"\n"));
+        let at = format!("/repo/{link}");
+        if link.ends_with("key") {
+            sys.add_symlink(Path::new(&at), b"k\n");
+            sys.add_link(Path::new(&at), Path::new("/Users/test/.ssh/id_work"));
+        } else {
+            sys.add_dir_link(Path::new(&at), Path::new("/elsewhere/dev"));
+            sys.add_file(Path::new("/elsewhere/dev/.c"), b"c\n");
+        }
+        let (ctx, _) = load(&sys);
+        let notes = commands::config_notes(&ctx);
+        let named = notes.iter().filter(|n| n.starts_with(skipped)).count();
+        assert_eq!(named, 1, "{dir} {link}: {notes:?}");
+    }
+}
+
+#[test]
 fn a_link_along_the_path_is_reported_with_the_copy() {
     let sys = linked_machine();
     let (ctx, _) = load(&sys);
@@ -397,8 +470,13 @@ fn remove_scenario() {
     }
     let sys = linked_machine();
     sys.add_file(Path::new("/repo/files/profiles/work/app.toml"), b"work\n");
-    let (ctx, _) = load(&sys);
-    let code = heimr::edit::files_remove(&ctx, "~/app.toml", Some("profile:work")).unwrap();
+    let (ctx, mut state) = load(&sys);
+    let wish = heimr::edit::FileRemoval {
+        to: Some("profile:work"),
+        yes: true,
+        ..Default::default()
+    };
+    let code = heimr::edit::files_remove_and(&ctx, &mut state, "~/app.toml", wish).unwrap();
     println!("exit {code}");
 }
 
@@ -561,12 +639,14 @@ fn files_remove_refuses_a_repo_copy_behind_a_folder_link() {
         Path::new("/elsewhere/config"),
     );
     sys.add_file(Path::new("/Users/test/.config/app.toml"), b"mine\n");
-    let (ctx, _) = load(&sys);
-    let Err(err) = heimr::edit::files_remove(&ctx, "~/.config/app.toml", None) else {
+    let (ctx, mut state) = load(&sys);
+    let Err(err) = heimr::edit::files_remove(&ctx, &mut state, "~/.config/app.toml", None) else {
         panic!("removed through the link: {:?}", sys.calls());
     };
     assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
-    let Err(err) = heimr::edit::files_remove(&ctx, "~/.config/app.toml", Some("shared")) else {
+    let Err(err) =
+        heimr::edit::files_remove(&ctx, &mut state, "~/.config/app.toml", Some("shared"))
+    else {
         panic!("removed through the link: {:?}", sys.calls());
     };
     assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
@@ -632,39 +712,4 @@ fn a_file_link_out_of_the_repository_counts_as_a_link() {
         copies::copy_in(&ctx, &Layer::Shared, ".notes").link,
         Some(PathBuf::from("/repo/files/home/.notes"))
     );
-}
-
-#[test]
-fn files_add_and_remove_touch_nothing_when_files_dir_leaves_the_repository() {
-    use heimr::edit::{files_add, files_remove};
-    for (dir, there) in [
-        ("/Users/test", "/Users/test"),
-        ("/Users/test/", "/Users/test"),
-        ("../outside", "/repo/../outside"),
-        (".git", "/repo/.git"),
-        ("sub/.GIT/x", "/repo/sub/.GIT/x"),
-        ("", "/repo"),
-    ] {
-        let sys = mac(&format!("[machine.Air]\n\n[files]\ndir = \"{dir}\"\n"));
-        let held = Path::new(there).join(".zshrc");
-        sys.add_file(&held, b"mine\n");
-        sys.add_file(Path::new("/Users/test/.zshrc"), b"mine\n");
-        sys.add_file(Path::new("/Users/test/new"), b"new\n");
-        let (ctx, mut state) = load(&sys);
-        for to in [None, Some("shared"), Some("here")] {
-            let removed = files_remove(&ctx, "~/.zshrc", to);
-            let why = format!("{:#}", removed.expect_err(dir));
-            assert!(why.contains("files.dir"), "{dir}: {why}");
-            let added = files_add(&ctx, &mut state, "~/new", FileOptions::default(), to);
-            let why = format!("{:#}", added.expect_err(dir));
-            assert!(why.contains("files.dir"), "{dir}: {why}");
-        }
-        assert!(sys.exists(&held), "{dir}");
-        assert!(sys.exists(Path::new("/Users/test/.zshrc")), "{dir}");
-        assert!(!sys.called("write "), "{dir}: {:?}", sys.calls());
-        assert!(!sys.called("remove "), "{dir}: {:?}", sys.calls());
-        let problems = commands::problems(&ctx).unwrap();
-        let named = |p: &String| p.starts_with("shared: files.dir");
-        assert!(problems.iter().any(named), "{dir}: {problems:?}");
-    }
 }

@@ -1,11 +1,13 @@
-use super::forge::{get_access, Access, Need};
-use super::offer::{accept_offer, read_offer};
+use super::forge::{confirm_web, get_access, Access, Need};
+use super::offer::{accept_offer, read_offer, web_offered};
 use super::{command_line, mode_for, person_here, print_of, yes};
 use crate::agent;
 use crate::areas::AreaKind;
-use crate::ctx::{Ctx, CONFIG_FILE};
+use crate::base;
+use crate::config::{without_source, Config};
+use crate::ctx::{config_text, Ctx, CONFIG_FILE};
 use crate::doctor;
-use crate::output::shell_quote;
+use crate::output::{quoted_names, shell_quote};
 use crate::remote::{self, AllowArgs, Grant, Mode};
 use crate::repo;
 use crate::ui::{self, Mark};
@@ -71,11 +73,11 @@ fn keys_for(ctx: &Ctx, args: &SetupArgs, old: Option<&Grant>) -> Result<Option<C
         if allowed || accept_offer(ctx, &offer)? {
             return Ok(Some(Chosen {
                 keys: vec![remote::read_key(ctx, &offer.key)?],
-                web: args.web.clone().or(offer.web),
+                web: args.web.clone().or_else(|| web_offered(&offer, allowed)),
             }));
         }
     }
-    let kept = old.map(|g| g.keys.len()).unwrap_or(0);
+    let kept = usable_keys(old).len();
     let question = if kept == 0 {
         "Public key of the Mac that sends requests: the line or a .pub file".to_string()
     } else {
@@ -104,8 +106,14 @@ fn same_key_in(keys: &[String], line: &str) -> bool {
     keys.iter().any(|k| print_of(k) == print)
 }
 
+fn usable_keys(old: Option<&Grant>) -> Vec<String> {
+    let mut keys = old.map(|g| g.keys.clone()).unwrap_or_default();
+    keys.retain(|line| remote::can_sign(line));
+    keys
+}
+
 fn merged_keys(old: Option<&Grant>, new: &[String]) -> Vec<String> {
-    let mut all: Vec<String> = old.map(|g| g.keys.clone()).unwrap_or_default();
+    let mut all = usable_keys(old);
     for line in new {
         if !same_key_in(&all, line) {
             all.push(line.clone());
@@ -239,110 +247,215 @@ pub fn prepare(ctx: &Ctx, url: Option<&str>) -> Result<i32> {
         pushes: reached.pushes,
         why: reached.why,
     };
-    println!("{}", serde_json::to_string(&answer)?);
+    ui::json(&serde_json::to_string(&answer)?);
     Ok(0)
 }
 
-fn signers_file(ctx: &Ctx, keys: &[String], existing: Option<&str>) -> Result<String> {
-    let path = existing
-        .map(|p| ctx.expand_home(p))
-        .unwrap_or_else(|| remote::beside_state(ctx, "allowed-signers").with_extension(""));
-    let mut text = ctx
-        .sys
-        .read(&path)?
-        .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .unwrap_or_default();
-    for line in keys {
-        let key = remote::parse_key(line)?;
-        if text.contains(&key.blob) {
-            continue;
-        }
-        if !text.is_empty() && !text.ends_with('\n') {
-            text.push('\n');
-        }
-        text.push_str(&format!(
-            "heimr namespaces=\"git\" {} {}\n",
-            key.kind, key.blob
-        ));
-    }
-    ctx.sys.write(&path, text.as_bytes(), Some(0o644))?;
-    Ok(ui::tilde(&ctx.home, &path))
+struct Signers {
+    path: PathBuf,
+    in_the_repo: Option<PathBuf>,
+    held: Option<String>,
+    text: String,
 }
 
-fn catch_up(ctx: &Ctx, git_key: &GitKey, signers: &str) -> Result<bool> {
+impl Signers {
+    fn with(ctx: &Ctx, keys: &[String], existing: Option<&str>) -> Result<Signers> {
+        let path = existing
+            .map(|p| ctx.expand_home(p))
+            .unwrap_or_else(|| remote::beside_state(ctx, "allowed-signers").with_extension(""));
+        Signers::at(ctx, keys, path)
+    }
+
+    fn at(ctx: &Ctx, keys: &[String], path: PathBuf) -> Result<Signers> {
+        let held = ctx
+            .sys
+            .read(&path)?
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
+        let mut text = held.clone().unwrap_or_default();
+        for line in keys {
+            text = with_signer(text, &remote::parse_key(line)?);
+        }
+        Ok(Signers {
+            in_the_repo: in_working_copy(ctx, &path),
+            path,
+            held,
+            text,
+        })
+    }
+
+    fn file(&self) -> &Path {
+        self.in_the_repo.as_ref().unwrap_or(&self.path)
+    }
+
+    fn write_early(&self, ctx: &Ctx) -> Result<()> {
+        if self.in_the_repo.is_some() && self.held.is_some() {
+            return Ok(());
+        }
+        self.write(ctx)
+    }
+
+    fn write(&self, ctx: &Ctx) -> Result<()> {
+        if self.held.as_ref() == Some(&self.text) {
+            return Ok(());
+        }
+        ctx.sys
+            .write(self.file(), self.text.as_bytes(), Some(0o644))
+    }
+}
+
+pub(crate) fn in_working_copy(ctx: &Ctx, path: &Path) -> Option<PathBuf> {
+    let real = match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) if !ctx.sys.exists(path) => ctx.sys.resolve(folder).join(name),
+        _ => ctx.sys.resolve(path),
+    };
+    let top = ctx.sys.resolve(&crate::repo::top_folder(ctx));
+    real.starts_with(top).then_some(real)
+}
+
+fn with_signer(text: String, key: &remote::Key) -> String {
+    if !signer_lines(&text, &key.blob).is_empty() {
+        return text;
+    }
+    let own = format!("heimr namespaces=\"git\" {} {}", key.kind, key.blob);
+    let mut lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| names_key(l, &key.blob))
+        .unwrap_or(lines.len());
+    lines.insert(at, &own);
+    lines.join("\n") + "\n"
+}
+
+fn names_key(line: &str, blob: &str) -> bool {
+    !line.trim_start().starts_with('#') && line.split_whitespace().any(|w| w == blob)
+}
+
+pub fn signer_lines(text: &str, blob: &str) -> Vec<usize> {
+    let counts = |line: &str| names_key(line, blob) && signs_commits(line, blob);
+    let numbered = text.lines().zip(1..);
+    numbered
+        .filter_map(|(line, at)| counts(line).then_some(at))
+        .collect()
+}
+
+pub fn signers_from_heimr(text: &str) -> Vec<remote::Key> {
+    let own = text.lines().filter(|line| line.starts_with("heimr "));
+    own.filter_map(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let [.., kind, blob] = words[..] else {
+            return None;
+        };
+        remote::parse_key(&format!("{kind} {blob}")).ok()
+    })
+    .collect()
+}
+
+fn signs_commits(line: &str, blob: &str) -> bool {
+    let options = line
+        .split(blob)
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if options.contains("cert-authority") {
+        return false;
+    }
+    let spaces = options
+        .split_once("namespaces=\"")
+        .and_then(|(_, rest)| rest.split('"').next());
+    spaces.is_none_or(|list| list.split(',').any(|n| n == "git"))
+}
+
+enum Upstream {
+    OutOfReach,
+    Refused,
+    Nothing,
+    Signed(String),
+}
+
+fn check_upstream(ctx: &Ctx, git_key: &GitKey, signers: &Path) -> Result<Upstream> {
     let ssh = agent::ssh_command(&git_key.path);
     let env = [
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_SSH_COMMAND", ssh.as_str()),
     ];
-    let fetched = remote::git_env(ctx, &["fetch", "--quiet"], &env)?;
+    let source = remote::upstream_source(ctx);
+    let args = remote::fetch_args(source.as_ref());
+    let fetched =
+        crate::repo::leftovers::fetching(ctx.sys, &ctx.repo, || remote::git_env(ctx, &args, &env))?;
+    let fetched = remote::settle(ctx, source.as_ref(), fetched)?;
     if !fetched.ok() {
         ui::warn(&format!(
             "this Mac could not fetch the repository: {}; it stays at its own commit, and from now on the agent takes only signed commits",
             remote::first_line(&fetched.stderr)
         ));
-        return Ok(false);
+        return Ok(Upstream::OutOfReach);
     }
-    if let Some(why) = unsigned_upstream(ctx, signers)? {
-        ui::warn(&format!(
-            "{why}, so this Mac stays at its own commit; after a review, git pull here brings it in by hand and heimr agent install accepts it"
-        ));
-        return Ok(true);
+    match new_commits(ctx, signers)? {
+        Ok(None) => Ok(Upstream::Nothing),
+        Ok(Some(tip)) => match agent::incoming_problem(ctx, &tip)? {
+            None => Ok(Upstream::Signed(tip)),
+            Some(e) => {
+                let remedy = if e.is::<agent::SectionGone>() {
+                    ""
+                } else {
+                    "; it has to be fixed on the Mac that pushed it"
+                };
+                ui::warn(&format!(
+                    "{CONFIG_FILE} on the remote does not load ({}), so this Mac stays at its own commit{remedy}",
+                    without_source(&e)
+                ));
+                Ok(Upstream::Refused)
+            }
+        },
+        Err(why) => {
+            ui::warn(&format!(
+                "{why}, so this Mac stays at its own commit; after a review, git pull here brings it in by hand and heimr agent install accepts it"
+            ));
+            Ok(Upstream::Refused)
+        }
     }
-    if let Err(e) = crate::repo::plain_config(&|args| remote::git(ctx, args), "@{u}") {
-        ui::warn(&format!(
-            "{CONFIG_FILE} on the remote does not load ({e:#}), so this Mac stays at its own commit; it has to be fixed on the Mac that pushed it"
-        ));
-        return Ok(true);
-    }
-    let merged = remote::git(
-        ctx,
-        &[
-            "-c",
-            "merge.autoStash=false",
-            "merge",
-            "--ff-only",
-            "--quiet",
-            "@{u}",
-        ],
-    )?;
+}
+
+fn catch_up(ctx: &Ctx, tip: &str) -> Result<bool> {
+    let merged = remote::git(ctx, &["merge", "--ff-only", "--quiet", tip])?;
     if !merged.ok() {
         ui::warn(&format!(
             "this Mac could not catch up with the repository: {}; from now on the agent takes only signed commits, so heimr sync here brings it up to date first",
             remote::first_line(&merged.stderr)
         ));
+        return Ok(false);
     }
-    Ok(false)
+    agent::remember_verified(ctx)?;
+    Ok(true)
 }
 
-fn unsigned_upstream(ctx: &Ctx, signers: &str) -> Result<Option<String>> {
+fn new_commits(ctx: &Ctx, signers: &Path) -> Result<Result<Option<String>, String>> {
     let listed = remote::git(ctx, &["rev-list", "HEAD..@{u}"])?;
     if !listed.ok() {
-        return Ok(Some(format!(
+        return Ok(Err(format!(
             "git could not list the commits from the remote ({})",
             remote::first_line(&listed.stderr)
         )));
     }
-    for commit in listed.stdout_str().lines().map(str::trim) {
-        if !commit.is_empty() && !signed_by(ctx, signers, commit)? {
-            return Ok(Some(format!(
+    let listed = listed.stdout_str();
+    let commits: Vec<&str> = listed.split_whitespace().collect();
+    for commit in &commits {
+        if !signed_by(ctx, signers, commit)? {
+            return Ok(Err(format!(
                 "commit {} on the remote is not signed by an allowed key",
                 commit.chars().take(7).collect::<String>()
             )));
         }
     }
-    Ok(None)
+    Ok(Ok(commits.first().map(|tip| tip.to_string())))
 }
 
-fn top_is_signed(ctx: &Ctx, signers: &str) -> Result<bool> {
+fn top_is_signed(ctx: &Ctx, signers: &Path) -> Result<bool> {
     signed_by(ctx, signers, "HEAD")
 }
 
-fn signed_by(ctx: &Ctx, signers: &str, commit: &str) -> Result<bool> {
-    let setting = format!(
-        "gpg.ssh.allowedSignersFile={}",
-        ctx.expand_home(signers).display()
-    );
+fn signed_by(ctx: &Ctx, signers: &Path, commit: &str) -> Result<bool> {
+    let setting = format!("gpg.ssh.allowedSignersFile={}", signers.display());
     let checked = remote::git(
         ctx,
         &[
@@ -370,8 +483,12 @@ fn domains_for(ctx: &Ctx, args: &SetupArgs, mode: Mode) -> Result<Vec<String>> {
     if mode == Mode::Read || outside.is_empty() {
         return Ok(policy.domains);
     }
+    let ask = match mode {
+        Mode::Manage => "In mode manage, requests at a signed commit write these too. May requests at an unsigned commit and the agent by itself write them as well?",
+        _ => "May requests write these too?",
+    };
     let question = format!(
-        "{CONFIG_FILE} also sets {}. May requests write these too?",
+        "{CONFIG_FILE} also sets {}. {ask}",
         agent::listing(&outside)
     );
     if !yes(ctx, &question, false)? {
@@ -385,31 +502,84 @@ fn domains_for(ctx: &Ctx, args: &SetupArgs, mode: Mode) -> Result<Vec<String>> {
     Ok(all)
 }
 
+fn meet_upstream(ctx: &Ctx, git_key: &GitKey, signers: &Signers) -> Result<(Upstream, bool)> {
+    let trial = ctx
+        .sys
+        .temp_file("allowed-signers", signers.text.as_bytes(), 0o600)?;
+    let met = check_upstream(ctx, git_key, &trial)
+        .and_then(|upstream| Ok((upstream, top_is_signed(ctx, &trial)?)));
+    let _ = ctx.sys.remove(&trial);
+    met
+}
+
+fn take_upstream(ctx: &Ctx, (upstream, signed): (Upstream, bool)) -> Result<bool> {
+    let caught_up = match &upstream {
+        Upstream::Signed(tip) => catch_up(ctx, tip)?,
+        Upstream::Nothing => {
+            agent::remember_verified(ctx)?;
+            false
+        }
+        Upstream::OutOfReach | Upstream::Refused => false,
+    };
+    let signed = signed || caught_up;
+    if !signed {
+        ui::warn("the top commit of this repository is not signed by an allowed key, so this Mac holds back until a signed commit arrives; heimr fleet add --mode manage on the Mac that sends requests makes one");
+    }
+    Ok(matches!(upstream, Upstream::Refused) || !signed)
+}
+
+fn take_upstream_and_list(
+    ctx: &Ctx,
+    keys: &[String],
+    signers: Signers,
+    met: (Upstream, bool),
+) -> Result<bool> {
+    if signers.in_the_repo.is_none() {
+        return take_upstream(ctx, met);
+    }
+    if signers.held.is_none() {
+        ctx.sys.remove(signers.file())?;
+    }
+    let held = take_upstream(ctx, met);
+    Signers::at(ctx, keys, signers.path)?.write(ctx)?;
+    held
+}
+
+fn with_incoming_config<'a>(ctx: &Ctx<'a>, tip: &str) -> Option<Ctx<'a>> {
+    let shown = remote::git(ctx, &["show", &format!("{tip}:./{CONFIG_FILE}")]).ok()?;
+    let text = shown.ok().then_some(shown.stdout)?;
+    let config = Config::parse(&config_text(text).ok()?).ok()?;
+    let base = base::at(&|args| remote::git(ctx, args), tip).ok()?;
+    ctx.with_config(config.with_base(base)).ok()
+}
+
 fn switch_on(
     ctx: &Ctx,
-    grant: &Grant,
+    (grant, commit_keys): (&Grant, &[String]),
     git_key: &GitKey,
     domains: Vec<String>,
     binary: &str,
 ) -> Result<(u64, bool)> {
-    let mut held = false;
     let mut policy = agent::load_policy(ctx)?;
     policy.git_key = Some(git_key.shown.clone());
     policy.domains = domains;
     let mut fresh: Option<Ctx> = None;
+    let mut manage: Option<(Signers, (Upstream, bool))> = None;
     if grant.mode() == Mode::Manage {
-        let signers = signers_file(ctx, &grant.keys, policy.signers.as_deref())?;
-        held = catch_up(ctx, git_key, &signers)?;
-        fresh = ctx.reread().ok();
-        if !top_is_signed(ctx, &signers)? {
-            held = true;
-            ui::warn("the top commit of this repository is not signed by an allowed key, so this Mac holds back until a signed commit arrives; heimr fleet add --mode manage on the Mac that sends requests makes one");
+        let wanted = Signers::with(ctx, commit_keys, policy.signers.as_deref())?;
+        let upstream = meet_upstream(ctx, git_key, &wanted)?;
+        if let Upstream::Signed(tip) = &upstream.0 {
+            fresh = with_incoming_config(ctx, tip);
         }
-        policy.signers = Some(signers);
+        policy.signers = Some(ui::tilde(&ctx.home, &wanted.path));
         policy.require_signed = true;
+        manage = Some((wanted, upstream));
     }
     let ctx = fresh.as_ref().unwrap_or(ctx);
-    let before = Earlier::take(ctx);
+    let signers = manage.as_ref().map(|(signers, _)| signers);
+    let before = Earlier::take(ctx, signers);
+    let worked_for = agent::owner_elsewhere(ctx, &agent::plist_path(ctx));
+    let earlier = remote::earlier_setups(ctx);
     let interval = ctx
         .config
         .root
@@ -417,60 +587,75 @@ fn switch_on(
         .interval
         .or_else(|| agent::installed_interval(ctx));
     let placed = remote::write_grant(ctx, grant, grant.mode())
+        .and_then(|_| signers.map_or(Ok(()), |s| s.write_early(ctx)))
         .and_then(|_| agent::put_in_place(ctx, interval, binary, policy));
     if placed.is_err() {
-        before.put_back(ctx, binary);
+        before.put_back(ctx);
     }
+    agent::tell_takeover(ctx, worked_for);
     let (_, every) = placed.with_context(|| {
         format!(
             "the agent could not start, so remote control stays as it was; the agent runs in the login session and needs someone logged in on {}",
             ctx.machine
         )
     })?;
+    remote::replace_earlier(ctx, &earlier)?;
+    let held = manage.map_or(Ok(false), |(signers, met)| {
+        take_upstream_and_list(ctx, commit_keys, signers, met)
+    })?;
     Ok((every, held))
 }
 
 struct Earlier {
     files: Vec<(PathBuf, Option<Vec<u8>>, u32)>,
+    poll: Option<Vec<u8>>,
 }
 
 impl Earlier {
-    fn take(ctx: &Ctx) -> Earlier {
-        let files = [
+    fn take(ctx: &Ctx, signers: Option<&Signers>) -> Earlier {
+        let trusted = signers.map(|s| {
+            let file = s.file().to_path_buf();
+            let mode = ctx.sys.mode_of(&file).unwrap_or(0o644);
+            (file, mode)
+        });
+        let own = [
             (remote::grant_path(ctx), 0o600),
             (agent::policy_path(ctx), 0o600),
             (agent::plist_path(ctx), 0o644),
-        ]
-        .into_iter()
-        .map(|(path, mode)| {
+            (agent::verified_path(ctx), 0o600),
+            (agent::upstream_path(ctx), 0o600),
+        ];
+        let files = trusted.into_iter().chain(own).map(|(path, mode)| {
             let held = ctx.sys.read(&path).ok().flatten();
             (path, held, mode)
-        })
-        .collect();
-        Earlier { files }
+        });
+        let files = files.collect();
+        let poll = ctx.sys.read(&remote::poll_plist(ctx)).ok().flatten();
+        Earlier { files, poll }
     }
 
     fn restore_files(&self, ctx: &Ctx) -> Result<()> {
+        let mut outcome = Ok(());
         for (path, held, mode) in &self.files {
-            match held {
-                Some(bytes) => ctx.sys.write(path, bytes, Some(*mode))?,
-                None if ctx.sys.exists(path) => {
-                    ctx.sys.remove(path)?;
-                }
-                None => {}
-            }
+            let restored = match held {
+                Some(bytes) => ctx.sys.write(path, bytes, Some(*mode)),
+                None => ctx.sys.remove(path).map(|_| ()),
+            };
+            outcome = outcome.and(restored);
         }
-        Ok(())
+        outcome
     }
 
-    fn put_back(&self, ctx: &Ctx, binary: &str) {
+    fn put_back(&self, ctx: &Ctx) {
+        remote::restore_poll(ctx, self.poll.as_deref());
         if let Err(e) = self.restore_files(ctx) {
             ui::warn(&format!(
                 "the earlier settings could not be put back: {e:#}; heimr remote off switches remote control off"
             ));
             return;
         }
-        if let Err(e) = agent::restart(ctx).and_then(|_| remote::sync_poll(ctx, binary)) {
+        remote::log(ctx, "setup failed, so the earlier settings are back");
+        if let Err(e) = agent::restart(ctx) {
             ui::warn(&format!(
                 "the earlier settings are back, but the agent did not restart: {e:#}; macOS starts it at the next login"
             ));
@@ -488,15 +673,52 @@ fn inherited_areas(old: Option<&Grant>, mode: Mode) -> Vec<String> {
         .iter()
         .cloned()
         .partition(|a| AreaKind::parse(a).is_some_and(|k| allowed.contains(&k)));
-    if !dropped.is_empty() && mode != Mode::Read {
-        ui::note(&format!(
-            "mode {} does not apply {}, so the grant no longer names {}; --areas sets the list",
-            mode.name(),
-            dropped.join(", "),
-            if dropped.len() == 1 { "it" } else { "them" }
-        ));
+    if !dropped.is_empty() {
+        let (name, listed) = (mode.name(), dropped.join(", "));
+        let them = if dropped.len() == 1 { "it" } else { "them" };
+        ui::note(&if mode == Mode::Read {
+            format!("this Mac allowed only {listed} so far, and mode {name} keeps no list of areas; when you raise the mode later, --areas sets the limit again")
+        } else if kept.is_empty() {
+            format!("this Mac allowed only {listed} so far, and mode {name} does not apply {them}; without --areas the grant covers every area of that mode")
+        } else {
+            format!("mode {name} does not apply {listed}, so the grant no longer names {them}; --areas sets the list")
+        });
     }
     kept
+}
+
+fn lifted_limits(old: Option<&Grant>, new: &Grant) -> Vec<&'static str> {
+    let Some(old) = old else {
+        return Vec::new();
+    };
+    let areas = !old.areas.is_empty() && new.areas.is_empty() && new.mode() != Mode::Read;
+    let time = old.has_run_out() && new.until.is_none();
+    if time {
+        ui::note(
+            "the time this Mac allowed requests for is over, and without --for the grant has no end",
+        );
+    }
+    let options = [(areas, "--areas <areas>"), (time, "--for <duration>")];
+    let lifted = options.into_iter().filter(|(lifted, _)| *lifted);
+    lifted.map(|(_, option)| option).collect()
+}
+
+fn not_agreed(args: &SetupArgs, grant: &Grant, lifted: &[&str]) -> i32 {
+    if !lifted.is_empty() {
+        let keys = args
+            .keys
+            .iter()
+            .map(|k| format!(" --key {}", shell_quote(k)));
+        let keys: String = keys.collect();
+        let mode = &grant.mode;
+        let command = format!(
+            "heimr remote setup{keys} --mode {mode} {}",
+            lifted.join(" ")
+        );
+        ui::hint(&command, "limits the grant");
+    }
+    ui::done(Mark::Skip, "Nothing changed.");
+    2
 }
 
 fn grant_for(
@@ -528,27 +750,43 @@ fn grant_for(
     Ok(grant)
 }
 
+fn sign_commits(ctx: &Ctx, policy: &agent::Policy, keys: &[String]) -> bool {
+    let path = policy.signers.as_deref().map(|p| ctx.expand_home(p));
+    let Some(text) = path.and_then(|path| ctx.sys.read(&path).ok().flatten()) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&text);
+    let listed = |key: remote::Key| !signer_lines(&text, &key.blob).is_empty();
+    keys.iter().all(|k| remote::parse_key(k).is_ok_and(listed))
+}
+
 fn nothing_to_change(
     ctx: &Ctx,
     args: &SetupArgs,
     old: Option<&Grant>,
-    keys: &[String],
+    (keys, chosen): (&[String], &[String]),
     mode: Mode,
 ) -> bool {
     let Some(grant) = old else {
         return false;
     };
     let policy = agent::load_policy(ctx).unwrap_or_default();
-    let same = grant.keys.len() == keys.len() && grant.mode() == mode;
+    let same = grant.mode() == mode
+        && keys.iter().all(|k| same_key_in(&grant.keys, k))
+        && grant.keys.iter().all(|k| same_key_in(keys, k));
     let plain = args.areas.is_empty()
         && args.domains.is_empty()
         && args.until.is_none()
         && args.poll.is_none();
     let live = remote::effective(ctx, Some(grant)) == mode;
-    let installed = ctx.sys.exists(&agent::plist_path(ctx))
-        && (grant.poll == 0 || ctx.sys.exists(&remote::poll_plist(ctx)));
-    let keyed = policy.git_key.is_some() && (mode != Mode::Manage || policy.signers.is_some());
-    let ours = agent::under_other_states(ctx).is_empty();
+    let installed = agent::works_here(ctx, &agent::plist_path(ctx))
+        && (grant.poll == 0 || agent::works_here(ctx, &remote::poll_plist(ctx)))
+        && agent::missing_program(ctx).is_none()
+        && (agent::loaded(ctx).unwrap_or(true)
+            || crate::background::session_here(ctx.sys) == Some(false));
+    let keyed =
+        policy.git_key.is_some() && (mode != Mode::Manage || sign_commits(ctx, &policy, chosen));
+    let ours = agent::under_other_states(ctx).is_empty() && !remote::started_ahead(ctx, grant);
     same && plain && live && installed && ours && keyed
 }
 
@@ -580,8 +818,8 @@ pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
         return Ok(2);
     };
     let keys = merged_keys(old.as_ref(), &chosen.keys);
-    if nothing_to_change(ctx, &args, old.as_ref(), &keys, mode) {
-        return already_on(ctx, &args, binary, mode);
+    if nothing_to_change(ctx, &args, old.as_ref(), (&keys, &chosen.keys), mode) {
+        return already_on(ctx, &args, &chosen, binary, mode);
     }
     let git_key = ensure_git_key(ctx)?;
     remote::report_key(ctx)?;
@@ -589,18 +827,20 @@ pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
     let grant = grant_for(ctx, &args, old.as_ref(), keys, mode)?;
     let domains = domains_for(ctx, &args, mode)?;
     show_terms(ctx, &grant, &domains);
+    let signing = commit_keys(ctx, old.as_ref(), &chosen.keys, &grant.keys);
+    let lifted = lifted_limits(old.as_ref(), &grant);
     if agreed_there(&args, mode, &chosen.keys)
-        && !gives_others_more(ctx, old.as_ref(), &grant, &chosen.keys)
+        && !changes_for_others(old.as_ref(), &grant, &chosen.keys, &signing)
+        && lifted.is_empty()
     {
         ui::mark(
             Mark::Ok,
             "Confirmed on the Mac that is setting this one up, for the same keys and mode",
         );
     } else if !yes(ctx, &consent_question(&grant), false)? {
-        ui::done(Mark::Skip, "Nothing changed.");
-        return Ok(2);
+        return Ok(not_agreed(&args, &grant, &lifted));
     }
-    let (every, held) = switch_on(ctx, &grant, &git_key, domains, binary)?;
+    let (every, held) = switch_on(ctx, (&grant, &signing), &git_key, domains, binary)?;
     let fresh = ctx.reread().ok();
     let ctx = fresh.as_ref().unwrap_or(ctx);
     let code = finish_setup(ctx, &args, &grant, &reached, every)?;
@@ -611,12 +851,10 @@ pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
 }
 
 fn wrap_up(ctx: &Ctx, args: &SetupArgs, binary: &str, held: bool) -> Result<i32> {
-    if args.background {
-        let installed = crate::background::install(ctx, binary)?;
-        if installed != 0 {
-            return Ok(installed);
-        }
+    if args.background && !background_on(ctx, binary) {
+        return Ok(NO_BACKGROUND);
     }
+    crate::background::tell_outdated(ctx);
     if held {
         ui::done(
             Mark::Warn,
@@ -624,32 +862,111 @@ fn wrap_up(ctx: &Ctx, args: &SetupArgs, binary: &str, held: bool) -> Result<i32>
         );
         return Ok(HELD_BACK);
     }
-    Ok(0)
+    Ok(without_session(ctx))
 }
 
 pub const HELD_BACK: i32 = 3;
+pub const NO_SESSION: i32 = 5;
+pub const NO_BACKGROUND: i32 = 6;
 
-fn already_on(ctx: &Ctx, args: &SetupArgs, binary: &str, mode: Mode) -> Result<i32> {
+fn background_on(ctx: &Ctx, binary: &str) -> bool {
+    let why = match crate::background::install(ctx, binary) {
+        Ok(0) => return true,
+        Ok(_) => String::new(),
+        Err(e) => format!(": {e:#}"),
+    };
+    ui::hint(crate::background::RENEW, "tries that step again");
     ui::done(
-        Mark::Ok,
-        &format!("Remote control was already on in mode {}.", mode.name()),
+        Mark::Warn,
+        &format!("Remote control is set up, and the background agent is not installed{why}."),
     );
-    if args.background && !crate::background::installed(ctx) {
-        let installed = crate::background::install(ctx, binary)?;
-        if installed != 0 {
-            return Ok(installed);
-        }
+    false
+}
+
+fn nobody_at_screen(ctx: &Ctx) -> bool {
+    crate::background::console_user(ctx.sys).as_deref() == Some("root")
+}
+
+fn no_agent_runs(ctx: &Ctx) -> bool {
+    if nobody_at_screen(ctx) {
+        return !crate::background::runs(ctx);
+    }
+    crate::background::session_here(ctx.sys) == Some(false)
+}
+
+fn without_session(ctx: &Ctx) -> i32 {
+    if !no_agent_runs(ctx) {
+        return 0;
+    }
+    if nobody_at_screen(ctx) {
+        ui::hint(
+            "heimr agent install --background",
+            "runs the agent until someone logs in",
+        );
+        ui::done(
+            Mark::Warn,
+            "Nobody is logged in to this account at the screen, so no agent runs here yet.",
+        );
+    } else {
+        ui::done(
+            Mark::Warn,
+            "Another account is logged in at the screen, so the agent runs only once this account logs in there.",
+        );
+    }
+    NO_SESSION
+}
+
+fn already_on(
+    ctx: &Ctx,
+    args: &SetupArgs,
+    chosen: &Chosen,
+    binary: &str,
+    mode: Mode,
+) -> Result<i32> {
+    let reached = match args.driven {
+        true => None,
+        false => Some(reach_again(ctx, args, chosen)?),
+    };
+    let refused = reached.filter(|reached| !reached.pushes);
+    if refused.is_none() {
+        ui::done(
+            Mark::Ok,
+            &format!("Remote control was already on in mode {}.", mode.name()),
+        );
+    }
+    let renew = !crate::background::runs(ctx) || crate::background::outdated(ctx);
+    if args.background && renew && !background_on(ctx, binary) {
+        return Ok(NO_BACKGROUND);
+    }
+    crate::background::tell_outdated(ctx);
+    if remote::load_memo(ctx).published.is_none() {
+        remote::wake_agent(ctx);
+    }
+    if let Some(refused) = refused {
+        return Ok(tell_refused(mode, &refused));
     }
     still_held(ctx, mode)
+}
+
+fn tell_refused(mode: Mode, refused: &Access) -> i32 {
+    ui::done(
+        Mark::Warn,
+        &format!(
+            "Remote control was already on in mode {}, but the agent {}.",
+            mode.name(),
+            refused.without_push()
+        ),
+    );
+    1
 }
 
 fn still_held(ctx: &Ctx, mode: Mode) -> Result<i32> {
     let signers = agent::load_policy(ctx).unwrap_or_default().signers;
     let Some(signers) = signers.filter(|_| mode == Mode::Manage) else {
-        return Ok(0);
+        return Ok(without_session(ctx));
     };
-    if top_is_signed(ctx, &signers)? {
-        return Ok(0);
+    if top_is_signed(ctx, &ctx.expand_home(&signers))? {
+        return Ok(without_session(ctx));
     }
     ui::done(
         Mark::Warn,
@@ -691,16 +1008,50 @@ fn agreed_there(args: &SetupArgs, mode: Mode, keys: &[String]) -> bool {
         && args.agreed.as_deref() == Some(agreement(mode, keys).as_str())
 }
 
-fn gives_others_more(ctx: &Ctx, old: Option<&Grant>, new: &Grant, chosen: &[String]) -> bool {
-    let covered = old.is_some_and(|old| old.covers(new));
-    let others: Vec<String> = new
-        .keys
-        .iter()
+fn unnamed(keys: &[String], chosen: &[String]) -> Vec<String> {
+    keys.iter()
         .filter(|k| !same_key_in(chosen, k))
         .filter_map(|k| remote::parse_key(k).ok())
-        .filter(|k| !covered || new.mode() == Mode::Manage && !signs_here(ctx, k))
         .map(|k| remote::describe(&k))
-        .collect();
+        .collect()
+}
+
+fn changes_for_others(
+    old: Option<&Grant>,
+    new: &Grant,
+    chosen: &[String],
+    signing: &[String],
+) -> bool {
+    let less = takes_from_others(old, new, chosen);
+    let more = gives_others_more(old, new, chosen, signing);
+    less || more
+}
+
+fn takes_from_others(old: Option<&Grant>, new: &Grant, chosen: &[String]) -> bool {
+    let Some(old) = old.filter(|old| !old.has_run_out() && !new.covers(old)) else {
+        return false;
+    };
+    let others = unnamed(&old.keys, chosen);
+    if others.is_empty() {
+        return false;
+    }
+    ui::note(&format!(
+        "the Mac that is setting this one up did not name {}, which would lose rights here",
+        others.join(", ")
+    ));
+    true
+}
+
+fn gives_others_more(
+    old: Option<&Grant>,
+    new: &Grant,
+    chosen: &[String],
+    signing: &[String],
+) -> bool {
+    let covered = old.is_some_and(|old| old.covers(new));
+    let get_more = |k: &&String| !covered || new.mode() == Mode::Manage && same_key_in(signing, k);
+    let keys: Vec<String> = new.keys.iter().filter(get_more).cloned().collect();
+    let others = unnamed(&keys, chosen);
     if others.is_empty() {
         return false;
     }
@@ -711,12 +1062,13 @@ fn gives_others_more(ctx: &Ctx, old: Option<&Grant>, new: &Grant, chosen: &[Stri
     true
 }
 
-fn signs_here(ctx: &Ctx, key: &remote::Key) -> bool {
-    agent::load_policy(ctx)
-        .ok()
-        .and_then(|policy| policy.signers)
-        .and_then(|file| ctx.sys.read(&ctx.expand_home(&file)).ok().flatten())
-        .is_some_and(|text| String::from_utf8_lossy(&text).contains(&key.blob))
+fn commit_keys(ctx: &Ctx, old: Option<&Grant>, chosen: &[String], all: &[String]) -> Vec<String> {
+    let signers = agent::load_policy(ctx).unwrap_or_default().signers;
+    let listed = signers.is_some_and(|file| ctx.sys.exists(&ctx.expand_home(&file)));
+    if listed && old.is_some_and(|g| g.mode() == Mode::Manage) {
+        return chosen.to_vec();
+    }
+    all.to_vec()
 }
 
 fn consent_question(grant: &Grant) -> String {
@@ -732,17 +1084,39 @@ fn consent_question(grant: &Grant) -> String {
 }
 
 fn reach_here(ctx: &Ctx, args: &SetupArgs, chosen: &Chosen, git_key: &GitKey) -> Result<Access> {
-    let spinner = ui::Spinner::start("Trying the repository with the agent's key");
-    let now = access(ctx, &git_key.path);
-    spinner.stop();
+    let now = try_here(ctx, args, git_key)?;
     if now.pushes || args.driven {
         return Ok(now);
     }
+    ask_for_access(ctx, chosen, git_key)
+}
+
+fn reach_again(ctx: &Ctx, args: &SetupArgs, chosen: &Chosen) -> Result<Access> {
+    let git_key = ensure_git_key(ctx)?;
+    let now = try_here(ctx, args, &git_key)?;
+    if now.pushes || crate::repo::no_connection(&now.why) {
+        return Ok(now);
+    }
+    ask_for_access(ctx, chosen, &git_key)
+}
+
+fn try_here(ctx: &Ctx, args: &SetupArgs, git_key: &GitKey) -> Result<Access> {
+    if let Some(given) = &args.web {
+        confirm_web(ctx, given)?;
+    }
+    let spinner = ui::Spinner::start("Trying the repository with the agent's key");
+    let now = access(ctx, &git_key.path);
+    spinner.stop();
+    Ok(now)
+}
+
+fn ask_for_access(ctx: &Ctx, chosen: &Chosen, git_key: &GitKey) -> Result<Access> {
     let check = || -> Result<Access> { Ok(access(ctx, &git_key.path)) };
     let need = Need {
         machine: &ctx.machine,
         line: &git_key.line,
         web: chosen.web.as_deref(),
+        reached: &|_| Ok(()),
     };
     get_access(ctx, &need, &check)
 }
@@ -754,25 +1128,31 @@ fn finish_setup(
     reached: &Access,
     every: u64,
 ) -> Result<i32> {
-    ui::mark(
-        Mark::Ok,
-        &if grant.poll == 0 {
-            format!("The agent runs every {every} s and looks for requests with each run")
-        } else {
-            format!(
-                "The agent runs every {every} s and looks for requests every {} s",
-                grant.poll
-            )
-        },
-    );
+    let rhythm = if grant.poll == 0 {
+        format!("The agent runs every {every} s and looks for requests with each run")
+    } else {
+        format!(
+            "The agent runs every {every} s and looks for requests every {} s",
+            grant.poll
+        )
+    };
+    if args.background || !no_agent_runs(ctx) {
+        ui::mark(Mark::Ok, &rhythm);
+    }
     let spinner = ui::Spinner::start("Checking remote control");
     let problems = doctor::remote_problems(ctx);
     spinner.stop();
-    for problem in &problems {
+    let later = |p: &str| {
+        p == crate::background::OUTDATED || (args.background && p == crate::background::NOT_LOADED)
+    };
+    for problem in problems.iter().filter(|p| !later(p)) {
         ui::warn(problem);
     }
     if !reached.pushes {
-        ui::note("requests wait until the agent's key reaches the repository; heimr doctor --remote shows the state");
+        ui::note(&format!(
+            "the agent {}; heimr doctor --remote shows the state",
+            reached.without_push()
+        ));
     }
     if !args.driven {
         let print = print_of(&remote::report_key(ctx)?);
@@ -783,24 +1163,10 @@ fn finish_setup(
         );
         ui::line(&command_line(&format!(
             "heimr fleet trust {}",
-            shell_quote(&ctx.machine)
+            quoted_names(&[&ctx.machine])
         )));
     }
-    let live = remote::effective(ctx, Some(grant));
-    if live == grant.mode() {
-        ui::done(
-            Mark::Ok,
-            &format!("Remote control is on in mode {}.", grant.mode),
-        );
-    } else {
-        ui::done(
-            Mark::Warn,
-            &format!(
-                "This Mac allows mode {}, and [automation] remote in {CONFIG_FILE} holds it at {}.",
-                grant.mode,
-                live.name()
-            ),
-        );
-    }
+    let (mark, said) = remote::allowed(ctx, grant);
+    ui::done(mark, &said);
     Ok(0)
 }

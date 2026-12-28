@@ -356,7 +356,7 @@ fn several_words_are_one_filter_and_wrong_use_ends_with_two() {
         ),
         (
             &["set", "dev.heimr.filtertest", "k", "1", "--type", "strng"],
-            "--type takes bool, int, float or string",
+            "--type takes bool, int, float, string, date, data, list or dict",
         ),
         (&["add", "thing", "--mas", "0"], "--mas"),
     ];

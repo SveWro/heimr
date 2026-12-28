@@ -66,6 +66,38 @@ fn the_same_value_changed_differently_is_a_conflict() {
 }
 
 #[test]
+fn a_long_login_in_a_conflict_is_hidden_before_it_is_cut() {
+    let side = |token: &str| {
+        let token = token.repeat(60);
+        format!("[tap]\nurl = \"https://me:{token}@git.example/x.git\"\n")
+    };
+    let m = merge3(&side("a"), &side("b"), &side("c")).unwrap();
+    let hidden = "\"https://***@git.example/x.git\"";
+    assert_eq!(m.conflicts[0].ours, hidden);
+    assert_eq!(
+        m.conflicts[0].theirs,
+        format!("{hidden}; the login in https://***@git.example/x.git differs")
+    );
+}
+
+#[test]
+fn a_list_entry_with_another_login_on_each_side_says_so() {
+    let side = |token: &str| {
+        format!("[packages]\ntaps = [{{ name = \"me/tap\", url = \"https://{token}@git.example/x.git\" }}]\n")
+    };
+    for base in [side("a"), String::new()] {
+        let m = merge3(&base, &side("b"), &side("c")).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        let theirs = &m.conflicts[0].theirs;
+        assert!(
+            theirs.ends_with("; the login in https://***@git.example/x.git differs"),
+            "{theirs}"
+        );
+        assert!(!m.conflicts[0].ours.contains("login"), "{:?}", m.conflicts);
+    }
+}
+
+#[test]
 fn a_change_on_one_side_wins_over_no_change() {
     let base = "[defaults.\"dev.test\"]\nk = 1\nj = 1\n";
     let ours = "[defaults.\"dev.test\"]\nk = 1\nj = 2\n";
@@ -542,6 +574,170 @@ fn a_comment_after_a_table_header_survives_a_change_on_the_other_side() {
         "the comment after the [dock] header is lost:\n{}",
         n.0
     );
+}
+
+fn loaded(base: &str, ours: &str, theirs: &str, prefer: Prefer) -> String {
+    let m = merge3_with(base, ours, theirs, prefer).unwrap();
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    heimr::config::Config::parse(&m.text).unwrap_or_else(|e| panic!("{e:#}\n{}", m.text));
+    m.text
+}
+
+const EVERY: [Prefer; 3] = [Prefer::Neither, Prefer::Ours, Prefer::Theirs];
+
+#[test]
+fn a_commented_inline_table_removed_here_takes_the_key_added_there() {
+    let gone = "[files]\ndir = \"files\"\n";
+    let base = format!("{gone}# private\nmode = {{ \".ssh/config\" = \"600\" }}\n");
+    let more = base.replace("\"600\" }", "\"600\", \".netrc\" = \"600\" }");
+    let want = format!("{gone}# private\nmode = {{ \".netrc\" = \"600\" }}\n");
+    for prefer in EVERY {
+        assert_eq!(loaded(&base, gone, &more, prefer), want);
+        assert_eq!(loaded(&base, &more, gone, prefer), want);
+    }
+}
+
+#[test]
+fn a_commented_inline_table_removed_here_can_be_taken_as_changed_there() {
+    let base = "[defaults]\n# Dock\n\"com.apple.dock\" = { autohide = true }\n";
+    let changed = base.replace("true", "false");
+    let asked = merge3(base, "", &changed).unwrap();
+    assert_eq!(asked.conflicts.len(), 1, "{:?}", asked.conflicts);
+    assert_eq!(loaded(base, "", &changed, Prefer::Theirs), changed);
+    assert_eq!(loaded(base, "", &changed, Prefer::Ours), "");
+}
+
+#[test]
+fn an_inline_table_becomes_a_section_when_the_other_side_has_comments_in_it() {
+    let base = "[machine.Air]\n\n[defaults]\n# Dock\n\"com.x\" = { k = 1, z = 2 }\n";
+    let changed = base.replace("z = 2", "z = 3");
+    let section =
+        "[machine.Air]\n\n[defaults]\n\n# Dock\n[defaults.\"com.x\"]\nk = 1 # why\nz = 2\n";
+    for prefer in EVERY {
+        let want = section.replace("z = 2", "z = 3");
+        assert_eq!(loaded(base, &changed, section, prefer), want);
+        assert_eq!(loaded(base, section, &changed, prefer), want);
+    }
+    let ours = "[defaults]\n\"com.x\" = { k = 1 } # mine\n";
+    let theirs = "[defaults.\"com.x\"]\n# bigger\nz = 2 # icons\n";
+    assert_eq!(
+        loaded("", ours, theirs, Prefer::Neither),
+        "[defaults]\n\n[defaults.\"com.x\"] # mine\nk = 1\n# bigger\nz = 2 # icons\n"
+    );
+}
+
+#[test]
+fn an_inline_table_stays_one_when_the_section_brings_no_comment_inside() {
+    let base = "[defaults]\n\"com.x\" = { k = 1, z = 2 }\n";
+    let ours = base.replace("z = 2", "z = 3");
+    let theirs = "# Dock\n[defaults.\"com.x\"]\nk = 1\nz = 2\na = 4\n";
+    assert_eq!(
+        loaded(base, &ours, theirs, Prefer::Neither),
+        "[defaults]\n# Dock\n\"com.x\" = { k = 1, z = 3, a = 4 }\n"
+    );
+}
+
+#[test]
+fn a_commented_value_that_became_a_section_still_loads() {
+    let base = "[defaults.\"com.x\"]\n# why\nk = 1\nz = 2\n";
+    let ours = base.replace("z = 2", "z = 3");
+    let theirs = "[defaults.\"com.x\"]\nz = 2\n\n[defaults.\"com.x\".k]\na = 1\n";
+    assert_eq!(
+        loaded(base, &ours, theirs, Prefer::Neither),
+        "[defaults.\"com.x\"]\nz = 3\n\n[defaults.\"com.x\".k]\na = 1\n"
+    );
+    let ours = base.replace("# why\nk = 1", "# why not\nk = 5");
+    loaded(base, &ours, theirs, Prefer::Theirs);
+}
+
+#[test]
+fn a_comment_on_a_value_stays_out_of_the_header_that_replaced_it() {
+    let base = "[defaults.\"com.x\"]\nk = 1\nz = 2\n";
+    let section = "[defaults.\"com.x\"]\nz = 2\n\n[defaults.\"com.x\".k]\na = 1\n";
+    let list = "[packages]\ncasks = [\"a\"]\n";
+    let tables = "[packages]\n\n[[packages.casks]]\nname = \"a\"\nappdir = \"/Apps\"\n";
+    for (plain, key, want) in [(base, "k = 1", section), (list, "casks = ", tables)] {
+        let above = |text: &str| plain.replace(key, &format!("{text}{key}"));
+        for (old, new) in [("", "# why\n"), ("# why\n", "# why not\n"), ("# why\n", "")] {
+            for prefer in EVERY {
+                assert_eq!(loaded(&above(old), want, &above(new), prefer), want);
+                assert_eq!(loaded(&above(old), &above(new), want, prefer), want);
+            }
+        }
+        let changed = above("# why\n")
+            .replace("k = 1", "k = 5")
+            .replace("\"a\"", "\"b\"");
+        let old = above("# old\n");
+        assert_eq!(merge3(&old, &changed, want).unwrap().conflicts.len(), 1);
+        assert_eq!(loaded(&old, &changed, want, Prefer::Theirs), want);
+        assert_eq!(loaded(&old, want, &changed, Prefer::Ours), want);
+        for text in [
+            loaded(&old, &changed, want, Prefer::Ours),
+            loaded(&old, want, &changed, Prefer::Theirs),
+        ] {
+            assert!(
+                ["# why\nk = 5\n", "# why\ncasks = [\"b\"]\n"]
+                    .iter()
+                    .any(|line| text.contains(line))
+                    && !text.contains("name ="),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_section_goes_below_the_dotted_keys_it_belongs_to() {
+    let base = "[machine.Mini]\nprofiles = []\n";
+    let ours = "[machine.Mini]\nprofiles = []\n\n[machine]\nAir.ssh = \"air.local\"\n";
+    let theirs = format!("{base}\n[machine.Air.packages]\ncasks = [\"x\"]\n");
+    assert_eq!(
+        loaded(base, ours, &theirs, Prefer::Neither),
+        format!("{ours}\n[machine.Air.packages]\ncasks = [\"x\"]\n")
+    );
+    loaded(base, &theirs, ours, Prefer::Neither);
+}
+
+#[test]
+fn comments_behind_a_header_or_an_opening_bracket_are_joined() {
+    for (line, below) in [
+        ("[files]", "early = [\"a\"]\n"),
+        ("[packages]\nformulae = [", "  \"git\",\n]\n"),
+    ] {
+        let with = |remark: &str| format!("{line}{remark}\n{below}");
+        for (base, ours, theirs, want) in [
+            (" # old", " # for all", " # two", " # for all # two"),
+            ("", " # for all", " # two", " # for all # two"),
+            (
+                " # old",
+                " # old, more",
+                " # old, more, too",
+                " # old, more, too",
+            ),
+            (" # old", "", " # two", " # two"),
+            (" # old", " # two", "", " # two"),
+            (" # old", "", " # old", ""),
+        ] {
+            let text = loaded(&with(base), &with(ours), &with(theirs), Prefer::Neither);
+            assert_eq!(text, with(want), "{base} {ours} {theirs}");
+        }
+    }
+}
+
+#[test]
+fn the_comment_of_a_removed_entry_goes_with_it() {
+    let list = |top: &str, entries: &str| {
+        format!("[machine.Air]\n\n[packages]\ncargo = [{top}\n{entries}]\n")
+    };
+    let bat = "  \"bat\", # needed on the old Mac\n";
+    for top in ["", " # from crates.io"] {
+        let base = list(top, bat);
+        let more = list(top, &format!("{bat}  \"hexyl\",\n"));
+        let want = list(top, "  \"hexyl\",\n");
+        let gone = "[machine.Air]\n";
+        assert_eq!(loaded(&base, gone, &more, Prefer::Neither), want);
+        assert_eq!(loaded(&base, &more, gone, Prefer::Neither), want);
+    }
 }
 
 #[test]
@@ -1256,6 +1452,28 @@ fn a_tap_removed_on_one_side_and_changed_on_the_other_keeps_its_name() {
     assert!(!dropped.text.contains("[tap]"), "{}", dropped.text);
 }
 
+#[test]
+fn a_wallpaper_removed_on_one_side_and_changed_on_the_other_is_decided_whole() {
+    for layer in ["", "machine.Air."] {
+        let gone = "[machine.Air]\nprofiles = []\n";
+        let base = format!(
+            "{gone}\n[{layer}wallpaper]\nsource = \"files/a.jpg\"\npath = \"Pictures/a.jpg\"\n"
+        );
+        let titled = format!("{base}title = \"Cyan\"\n");
+        for (ours, theirs, keeper, remover) in [
+            (gone, titled.as_str(), Prefer::Theirs, Prefer::Ours),
+            (titled.as_str(), gone, Prefer::Ours, Prefer::Theirs),
+        ] {
+            let asked = merge3(&base, ours, theirs).unwrap();
+            let paths: Vec<&str> = asked.conflicts.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, [format!("{layer}wallpaper")]);
+            assert_eq!(loaded(&base, ours, theirs, keeper), titled);
+            assert_eq!(loaded(&base, ours, theirs, remover), gone);
+        }
+        assert_eq!(loaded(&base, gone, &base, Prefer::Neither), gone);
+    }
+}
+
 const LIST_BASE: &str = "[dock]\nleft = [\"A\", \"B\", \"C\"]\n";
 
 const LIST_MOVED: &str = "[dock]\nleft = [\"C\", \"A\", \"B\"]\n";
@@ -1285,6 +1503,73 @@ fn a_preferred_order_keeps_what_the_other_side_added_and_removed() {
     assert_eq!(left_list(&m.text), ["C", "D", "A"]);
     let m = merge3(LIST_BASE, LIST_MOVED, added).unwrap();
     assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+}
+
+#[test]
+fn a_preferred_order_keeps_what_only_the_other_side_changed_in_an_entry() {
+    let base = "[packages]\ncasks = [\n  \"a\",\n  \"b\", # old\n  \"c\",\n]\n";
+    let moved = "[packages]\ncasks = [\n  \"b\", # old\n  \"a\", # mine\n  \"c\",\n]\n";
+    let edited = "[packages]\ncasks = [\n  \"a\",\n  # why\n  \"b\", # old\n  { name = \"c\", appdir = \"/C\" }, # moved\n  \"d\",\n]\n";
+    let wanted = "[packages]\ncasks = [\n  # why\n  \"b\", # old\n  \"a\", # mine\n  { name = \"c\", appdir = \"/C\" }, # moved\n  \"d\",\n]\n";
+    for (ours, theirs, prefer) in [
+        (moved, edited, Prefer::Ours),
+        (edited, moved, Prefer::Theirs),
+    ] {
+        let m = merge3_with(base, ours, theirs, prefer).unwrap();
+        assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+        assert_eq!(m.text, wanted, "{prefer:?}");
+    }
+    let both = moved.replace("\"c\"", "{ name = \"c\", appdir = \"/M\" }");
+    let m = merge3_with(base, &both, edited, Prefer::Ours).unwrap();
+    assert!(m.text.contains("appdir = \"/M\""), "{}", m.text);
+}
+
+#[test]
+fn a_conflict_over_the_order_names_the_side_that_moved_entries() {
+    let added = "[dock]\nleft = [\"A\", \"B\", \"C\", \"D\"]\n";
+    let turned = "[dock]\nleft = [\"B\", \"C\", \"A\"]\n";
+    let order = "the list in another order";
+    let other = "other changes to the same list";
+    for (ours, theirs, wanted) in [
+        (LIST_MOVED, added, [order, other]),
+        (added, LIST_MOVED, [other, order]),
+        (
+            "[dock]\nleft = [\"B\", \"A\", \"C\"]\n",
+            "[dock]\nleft = [\"A\", \"C\", \"B\"]\n",
+            [order, order],
+        ),
+        (LIST_MOVED, turned, [order, order]),
+    ] {
+        let m = merge3(LIST_BASE, ours, theirs).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{ours}{theirs}{:?}", m.conflicts);
+        let c = &m.conflicts[0];
+        assert_eq!(
+            [c.ours.as_str(), c.theirs.as_str()],
+            wanted,
+            "{ours}{theirs}"
+        );
+    }
+    let base = "[t]\nitems = [ { name = \"x\", v = 1 }, { name = \"x\", v = 2 } ]\n";
+    let one = base.replace("v = 1", "v = 3");
+    let two = base.replace("v = 2", "v = 4");
+    let m = merge3(base, &one, &two).unwrap();
+    assert_eq!(m.conflicts[0].ours, m.conflicts[0].theirs);
+}
+
+#[test]
+fn a_value_removed_on_one_side_is_called_removed() {
+    let base = "[defaults.\"dev.test\"]\na = 1\nb = 1\n";
+    let gone = "[defaults.\"dev.test\"]\nb = 1\n";
+    let changed = base.replace("a = 1", "a = 2");
+    let sides = |ours: &str, theirs: &str| {
+        let m = merge3(base, ours, theirs).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        (m.conflicts[0].ours.clone(), m.conflicts[0].theirs.clone())
+    };
+    assert_eq!(sides(gone, &changed), ("removed".into(), "2".into()));
+    assert_eq!(sides(&changed, gone), ("2".into(), "removed".into()));
+    let asked = merge3(APP_BASE, APP_GONE, APP_CHANGED).unwrap();
+    assert_eq!(asked.conflicts[0].ours, "removed");
 }
 
 #[test]
@@ -1360,6 +1645,633 @@ fn a_preferred_dock_order_counts_spacers_from_both_sides() {
 }
 
 #[test]
+fn a_preference_set_to_an_empty_list_conflicts_with_its_removal() {
+    let base = "[machine.Air]\n\n[defaults.\"dev.editor\"]\nrecent = [\"a\"]\nk = 1\n";
+    let empty = base.replace("[\"a\"]", "[]");
+    let gone = base.replace("recent = [\"a\"]\n", "");
+    for (ours, theirs) in [(&empty, &gone), (&gone, &empty)] {
+        let merged = merge3_with(base, ours, theirs, Prefer::Neither).unwrap();
+        assert_eq!(merged.conflicts.len(), 1, "{:?}", merged.conflicts);
+    }
+}
+
+const NONE_SET: &str = "[defaults.\"dev.test\"]\na = 1\n";
+const SET: &str = "[defaults.\"dev.test\"]\na = 1\nb = 9\n";
+const RESET: &str = "[defaults.\"dev.test\"]\na = 1\n\n[defaults_reset]\n\"dev.test\" = [\"b\"]\n";
+
+#[test]
+fn a_value_set_here_and_reset_there_is_a_conflict() {
+    for (ours, theirs) in [(SET, RESET), (RESET, SET)] {
+        let m = merge3(NONE_SET, ours, theirs).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        assert_eq!(m.conflicts[0].path, "defaults.dev.test.b");
+        let said = [m.conflicts[0].ours.as_str(), m.conflicts[0].theirs.as_str()];
+        assert_eq!(
+            said,
+            if ours == SET {
+                ["9", "reset"]
+            } else {
+                ["reset", "9"]
+            }
+        );
+        let kept = merge3_with(NONE_SET, ours, theirs, Prefer::Ours).unwrap();
+        assert_eq!(kept.text.trim_end(), ours.trim_end());
+        let kept = merge3_with(NONE_SET, ours, theirs, Prefer::Theirs).unwrap();
+        assert_eq!(kept.text.trim_end(), theirs.trim_end());
+    }
+}
+
+#[test]
+fn a_value_changed_here_and_reset_there_is_one_conflict() {
+    let host = |text: &str| {
+        text.replace("[defaults.", "[defaults_host.")
+            .replace("[defaults_reset]", "[defaults_host_reset]")
+    };
+    let (none, set, reset) = (host(NONE_SET), host(SET), host(RESET));
+    for (ours, theirs) in [(&set, &reset), (&reset, &set)] {
+        let m = merge3(&none, ours, theirs).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        assert_eq!(m.conflicts[0].path, "defaults_host.dev.test.b");
+        for (prefer, side) in [(Prefer::Ours, ours), (Prefer::Theirs, theirs)] {
+            let kept = merge3_with(&none, ours, theirs, prefer).unwrap();
+            assert_eq!(kept.text.trim_end(), side.trim_end());
+        }
+    }
+    let plain_beside_host = format!("{NONE_SET}\n[defaults_host_reset]\n\"dev.test\" = [\"b\"]\n");
+    let m = merge3(NONE_SET, SET, &plain_beside_host).unwrap();
+    assert!(m.conflicts.is_empty(), "{:?}", m.conflicts);
+    let changed = "[defaults.\"dev.test\"]\na = 1\nb = 10\n";
+    let m = merge3(SET, changed, RESET).unwrap();
+    assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+    let kept = merge3_with(SET, changed, RESET, Prefer::Ours).unwrap();
+    assert_eq!(kept.text.trim_end(), changed.trim_end());
+}
+
+const MACS: &str = "[machine.Air]\n\n[machine.Pro]\n";
+
+fn accent_reset(layer: &str) -> String {
+    format!("\n[{layer}defaults_reset]\nNSGlobalDomain = [\"AppleAccentColor\"]\n")
+}
+
+fn accent_set(layer: &str, color: &str) -> String {
+    format!("\n[{layer}appearance]\naccent = \"{color}\"\n")
+}
+
+fn clashing_pairs() -> Vec<[String; 5]> {
+    let app = "\n[apps.Foo]\ndomain = \"dev.foo\"\n\n[apps.Foo.values]\n";
+    let row = |more: &str, a: &str, b: &str, path: &str, said: &str| {
+        let base = format!("{MACS}{more}");
+        let sides = [a, b].map(|side| format!("{base}{side}"));
+        let [one, other] = sides;
+        [base, one, other, path.to_string(), said.to_string()]
+    };
+    let mut rows = Vec::new();
+    for (at, to) in [("", ""), ("", "machine.Pro."), ("machine.Air.", "")] {
+        rows.push(row(
+            "",
+            &accent_reset(at),
+            &accent_set(to, "blue"),
+            &format!("{to}appearance.accent"),
+            "reset",
+        ));
+    }
+    let reset = "\n[defaults_reset]\n\"dev.foo\" = [\"k\"]\n";
+    let value = "k = 7\n";
+    rows.push(row(
+        &format!("{app}j = 1\n"),
+        reset,
+        value,
+        "apps.Foo.values.k",
+        "reset",
+    ));
+    let [system, headless] = [
+        "\n[system]\nbattery_sleep = 10\n",
+        "\n[headless]\nsleep = 1\n",
+    ];
+    let said = "10 under system.battery_sleep";
+    rows.push(row("", system, headless, "headless.sleep", said));
+    rows
+}
+
+#[test]
+fn two_places_that_undo_each_other_are_a_conflict_of_the_two_macs() {
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    for [base, one, other, path, said] in clashing_pairs() {
+        for (ours, theirs) in [(&one, &other), (&other, &one)] {
+            let m = merge3(&base, ours, theirs).unwrap();
+            assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+            let c = &m.conflicts[0];
+            assert_eq!(c.path, path);
+            let shown = if *ours == one { &c.ours } else { &c.theirs };
+            assert_eq!(*shown, said, "{c:?}");
+            for (prefer, side) in [(Prefer::Ours, ours), (Prefer::Theirs, theirs)] {
+                let kept = loaded(&base, ours, theirs, prefer);
+                assert_eq!(value(&kept), value(side), "{kept}");
+            }
+        }
+        let both = format!("{other}{}", &one[base.len()..]);
+        let far = format!("{base}\n[machine.Mini]\n");
+        for prefer in EVERY {
+            let kept = loaded(&base, &both, &far, prefer);
+            assert!(kept.contains(&one[base.len()..]), "{kept}");
+            assert!(kept.contains(&other[base.len()..]), "{kept}");
+        }
+    }
+}
+
+#[test]
+fn a_pair_that_each_mac_settled_in_another_way_does_not_vanish() {
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    for [none, one, other, path, _] in clashing_pairs() {
+        let base = format!("{other}{}", &one[none.len()..]);
+        for (ours, theirs) in [(&one, &other), (&other, &one)] {
+            let (_, paths) = outcome(&base, ours, theirs);
+            assert_eq!(paths, [path.as_str()]);
+            for (prefer, side) in [(Prefer::Ours, ours), (Prefer::Theirs, theirs)] {
+                let kept = loaded(&base, ours, theirs, prefer);
+                assert_eq!(value(&kept), value(side), "{kept}");
+            }
+        }
+        for prefer in EVERY {
+            assert_eq!(value(&loaded(&base, &one, &one, prefer)), value(&one));
+            assert_eq!(value(&loaded(&base, &one, &none, prefer)), value(&none));
+        }
+    }
+}
+
+#[test]
+fn a_reset_and_a_look_that_do_not_meet_are_combined() {
+    let whole = |ours: &str, theirs: &str| {
+        for (ours, theirs) in [(ours, theirs), (theirs, ours)] {
+            for prefer in EVERY {
+                let text = loaded(
+                    MACS,
+                    &format!("{MACS}{ours}"),
+                    &format!("{MACS}{theirs}"),
+                    prefer,
+                );
+                assert!(text.contains(ours) && text.contains(theirs), "{text}");
+            }
+        }
+    };
+    whole(&accent_reset(""), &accent_set("", "multicolor"));
+    whole(
+        &accent_reset("machine.Air."),
+        &accent_set("machine.Pro.", "blue"),
+    );
+    let off = "\n[manage]\nappearance = false\n";
+    whole(
+        &format!("{off}{}", accent_reset("")),
+        &accent_set("", "blue"),
+    );
+}
+
+#[test]
+fn a_profile_given_here_that_undoes_a_value_from_there_is_a_conflict() {
+    let macs = |profiles: &str| {
+        let reset = accent_reset("profile.work.");
+        format!("[machine.Air]\n\n[machine.Pro]\nprofiles = [{profiles}]\n{reset}")
+    };
+    let base = macs("");
+    let given = macs("\"work\"");
+    let blue = format!("{base}{}", accent_set("machine.Pro.", "blue"));
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    let (_, paths) = outcome(&base, &given, &blue);
+    assert_eq!(
+        paths,
+        ["machine.Pro.profiles", "machine.Pro.appearance.accent"]
+    );
+    let kept = loaded(&base, &given, &blue, Prefer::Theirs);
+    assert_eq!(value(&kept), value(&blue), "{kept}");
+    let kept = loaded(&base, &given, &blue, Prefer::Ours);
+    assert_eq!(value(&kept), value(&given), "{kept}");
+}
+
+#[test]
+fn a_profile_that_two_macs_join_is_settled_for_both() {
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    let macs = |profiles: &str, work: &str| {
+        let mac = |name: &str| format!("[machine.{name}]\nprofiles = [{profiles}]\n\n");
+        format!("{}{}{work}", mac("Air"), mac("Pro"))
+    };
+    let battery = "\n[profile.work.system]\nbattery_sleep = 10\n";
+    let sleep = "\n[profile.work.headless]\nsleep = 2\n";
+    for (work, more, path, met) in [
+        (
+            &*accent_reset("profile.work."),
+            &*accent_set("", "blue"),
+            "appearance.accent",
+            "NSGlobalDomain AppleAccentColor is reset in profile:work and set by [appearance] accent in shared",
+        ),
+        (
+            sleep,
+            battery,
+            "profile.work.system.battery_sleep",
+            "[system] battery_sleep in profile:work and [headless] sleep in profile:work set the same battery value",
+        ),
+    ] {
+        let base = macs("", work);
+        let joined = macs("\"work\"", work);
+        let set = format!("{base}{more}");
+        for (ours, theirs) in [(&set, &joined), (&joined, &set)] {
+            let m = merge3(&base, ours, theirs).unwrap();
+            let paths: Vec<&str> = m.conflicts.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, ["machine.Air.profiles", "machine.Pro.profiles", path]);
+            let reasons = ["Air", "Pro"].map(|mac| format!("With both changes, {met} for {mac}."));
+            assert_eq!(m.reasons, reasons);
+            for (prefer, side) in [(Prefer::Ours, ours), (Prefer::Theirs, theirs)] {
+                let kept = loaded(&base, ours, theirs, prefer);
+                assert_eq!(value(&kept), value(side), "{kept}");
+                let m = merge3_with(&base, ours, theirs, prefer).unwrap();
+                let gone = if *side == joined { vec![path] } else { Vec::new() };
+                assert_eq!(m.taken_out, gone);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_set_in_two_layers_is_named_in_both() {
+    let base = "[profile.work]\n\n[machine.Air]\n\n[machine.Pro]\n";
+    let [shared, own] = [("", "blue"), ("machine.Pro.", "red")].map(|(l, c)| accent_set(l, c));
+    let set = format!("{base}{shared}{own}");
+    let joined = base.replace("Pro]\n", "Pro]\nprofiles = [\"work\"]\n");
+    let reset = format!("{joined}{}", accent_reset("profile.work."));
+    let layers = ["machine.Pro.appearance.accent", "appearance.accent"];
+    for (ours, theirs, prefer) in [(&set, &reset, Prefer::Theirs), (&reset, &set, Prefer::Ours)] {
+        let (_, paths) = outcome(base, ours, theirs);
+        assert_eq!(paths, layers);
+        let mut gone = merge3_with(base, ours, theirs, prefer).unwrap().taken_out;
+        gone.reverse();
+        assert_eq!(gone, layers);
+    }
+}
+
+#[test]
+fn a_third_place_that_lets_two_values_meet_is_a_conflict() {
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    let off = |area: &str| format!("\n[manage]\n{area} = false\n");
+    let battery = "\n[system]\nbattery_sleep = 10\n".to_string();
+    let sleep = "\n[headless]\nsleep = 1\n".to_string();
+    let own = accent_reset("machine.Air.");
+    let spared = own.replace("[\"", "[\"-");
+    let plain = accent_set("machine.Air.", "multicolor");
+    let own_reset = "machine.Air.defaults_reset.NSGlobalDomain.AppleAccentColor";
+    let blue = accent_set("", "blue");
+    for (kept, third, added, paths) in [
+        (
+            &battery,
+            off("system"),
+            &sleep,
+            ["manage.system", "headless.sleep"],
+        ),
+        (
+            &blue,
+            off("appearance"),
+            &own,
+            ["manage.appearance", own_reset],
+        ),
+        (&blue, off("defaults"), &own, ["manage.defaults", own_reset]),
+        (
+            &accent_reset(""),
+            spared,
+            &blue,
+            [own_reset, "appearance.accent"],
+        ),
+        (
+            &accent_reset(""),
+            plain,
+            &blue,
+            ["machine.Air.appearance.accent", "appearance.accent"],
+        ),
+    ] {
+        let taken_out = format!("{MACS}{kept}");
+        let base = format!("{taken_out}{third}");
+        let more = format!("{base}{added}");
+        for (ours, theirs) in [(&taken_out, &more), (&more, &taken_out)] {
+            let (_, mut found) = outcome(&base, ours, theirs);
+            found.sort();
+            let mut paths = paths;
+            paths.sort();
+            assert_eq!(found, paths, "{base}");
+            for (prefer, side) in [(Prefer::Ours, ours), (Prefer::Theirs, theirs)] {
+                let kept = loaded(&base, ours, theirs, prefer);
+                assert_eq!(value(&kept), value(side), "{kept}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_added_here_and_cancelled_there_is_a_conflict() {
+    for (list, name) in [
+        ("defaults_reset]\n\"com.apple.dock\"", "tilesize"),
+        ("defaults_host_reset]\n\"com.apple.dock\"", "tilesize"),
+        ("packages]\nformulae", "jq"),
+        ("menubar]\nhide_extras", "Siri"),
+        ("files]\nearly", "zshrc"),
+        ("files]\nsecrets", ".npmrc"),
+        ("files]\nnot_secret", "op://a/b/c"),
+    ] {
+        let with = |more: &str| format!("[profile.dev.{list} = [\"autohide\"{more}]\n");
+        let base = with("");
+        let on = with(&format!(", \"{name}\""));
+        let off = with(&format!(", \"-{name}\""));
+        for (ours, theirs) in [(&on, &off), (&off, &on)] {
+            let asked = merge3(&base, ours, theirs).unwrap();
+            assert_eq!(asked.conflicts.len(), 1, "{:?}", asked.conflicts);
+            let c = &asked.conflicts[0];
+            assert!(c.path.ends_with(&format!("[{name}]")), "{}", c.path);
+            assert!(
+                ours.contains(&c.ours) && theirs.contains(&c.theirs),
+                "{c:?}"
+            );
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Ours), ours);
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Theirs), theirs);
+        }
+        let both = with(&format!(", \"{name}\", \"-{name}\""));
+        assert_eq!(loaded(&on, &on, &both, Prefer::Neither), both);
+        assert_eq!(loaded(&base, &both, &on, Prefer::Neither), both);
+        let other = on.replace("autohide", "other");
+        assert!(loaded(&on, &off, &other, Prefer::Neither)
+            .contains(&format!("[\"-{name}\", \"other\"]")));
+    }
+}
+
+#[test]
+fn an_entry_and_its_cancellation_are_matched_as_the_layers_match_them() {
+    let slack = "{ name = \"Slack\", id = 803 }";
+    for (list, entry, off, name) in [
+        ("appstore", slack, "\"-803\"", "Slack"),
+        ("appstore", slack, "\"-Slack\"", "Slack"),
+        ("formulae", "\"jq\"", "\"-JQ\"", "jq"),
+        (
+            "formulae",
+            "\"homebrew/core/jq\"",
+            "\"-jq\"",
+            "homebrew/core/jq",
+        ),
+        (
+            "casks",
+            "{ name = \"Iina\", appdir = \"/Apps\" }",
+            "\"-iina\"",
+            "Iina",
+        ),
+        ("cargo", "\"cargo_edit\"", "\"-cargo-edit\"", "cargo_edit"),
+    ] {
+        let with = |more: &str| format!("[packages]\n{list} = [{more}]\n");
+        let (base, on, off) = (with(""), with(entry), with(off));
+        for (ours, theirs) in [(&on, &off), (&off, &on)] {
+            let asked = merge3(&base, ours, theirs).unwrap();
+            let paths: Vec<&str> = asked.conflicts.iter().map(|c| c.path.as_str()).collect();
+            assert_eq!(paths, [format!("packages.{list}[{name}]")]);
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Ours), ours);
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Theirs), theirs);
+        }
+    }
+    let one = "[packages]\nappstore = [{ name = \"Notes\", id = 7 }]\n";
+    let more = one.replace("7 }", "7 }, { name = \"Notes\", id = 8 }");
+    let off = one.replace("7 }", "7 }, \"-8\"");
+    assert_eq!(loaded(one, &more, &off, Prefer::Theirs), off);
+    let npm = "[packages]\nnpm = []\n";
+    let both = loaded(
+        npm,
+        &npm.replace("[]", "[\"a\"]"),
+        &npm.replace("[]", "[\"-A\"]"),
+        Prefer::Neither,
+    );
+    assert!(both.contains("\"a\"") && both.contains("\"-A\""), "{both}");
+}
+
+#[test]
+fn a_reset_in_another_layer_is_no_conflict() {
+    let base = "[machine.Air]\n\n[defaults.\"dev.test\"]\na = 1\n";
+    let ours = format!("{base}b = 9\n");
+    let theirs = "[machine.Air]\n\n[machine.Air.defaults_reset]\n\"dev.test\" = [\"b\"]\n\n[defaults.\"dev.test\"]\na = 1\n";
+    let text = merged(base, &ours, theirs);
+    assert!(text.contains("b = 9") && text.contains("[\"b\"]"), "{text}");
+}
+
+#[test]
+fn remarks_changed_on_both_sides_are_both_kept() {
+    for (base, ours, theirs, want) in [
+        (
+            "a = 1\n",
+            "a = 1 # wide\n",
+            "a = 1 # ask Kim\n",
+            "a = 1 # wide # ask Kim\n",
+        ),
+        (
+            "a = 1\n",
+            "a = 1 # wide\n",
+            "a = 2 # ask Kim\n",
+            "a = 2 # wide # ask Kim\n",
+        ),
+        (
+            "a = 1\n",
+            "a = 2 # wide\n",
+            "a = 1 # ask Kim\n",
+            "a = 2 # wide # ask Kim\n",
+        ),
+        (
+            "a = 1 # old\n",
+            "a = 1\n",
+            "a = 1 # ask Kim\n",
+            "a = 1 # ask Kim\n",
+        ),
+        (
+            "a = 1 # old\n",
+            "a = 1\n",
+            "a = 1 # old\nb = 2\n",
+            "a = 1\nb = 2\n",
+        ),
+        (
+            "a = 1\n",
+            "a = 1 # wide\n",
+            "a = 1 # wide # ask Kim\n",
+            "a = 1 # wide # ask Kim\n",
+        ),
+        (
+            "a = [1]\n",
+            "a = [1] # wide\n",
+            "a = [1, 2] # ask Kim\n",
+            "a = [1, 2] # wide # ask Kim\n",
+        ),
+    ] {
+        let text = merged(base, ours, theirs);
+        assert_eq!(text, want, "{base}{ours}{theirs}");
+        assert_eq!(merged(theirs, &text, theirs), text);
+        assert_eq!(merged(ours, &text, ours), text);
+    }
+    let list = |eol: &str| format!("a = [\n  \"x\",{eol}\n  \"y\",\n]\n");
+    let text = merged(&list(""), &list(" # wide"), &list(" # ask Kim"));
+    assert_eq!(text, list(" # wide # ask Kim"));
+}
+
+#[test]
+fn a_binary_value_is_merged_as_one_and_never_mixed_with_a_table() {
+    let doc = |value: &str| format!("[defaults.\"dev.t\"]\nk = {value}\nn = 1\n");
+    let one = |text: &str| format!("{{ base64 = \"{text}\" }}");
+    let base = doc(&one("AP8Q"));
+    let taken = merge3(&base, &base, &doc(&one("AQI="))).unwrap();
+    assert_eq!(taken.text, doc(&one("AQI=")));
+    let both = merge3(&base, &doc(&one("AQI=")), &doc(&one("Aw=="))).unwrap();
+    assert_eq!(both.conflicts.len(), 1);
+    assert_eq!(both.conflicts[0].path, "defaults.dev.t.k");
+    let table = doc("{ a = 1 }");
+    for (ours, theirs) in [
+        (doc(&one("AQI=")), doc("{ a = 1, b = 2 }")),
+        (doc("{ a = 1, b = 2 }"), doc(&one("AQI="))),
+    ] {
+        let mixed = merge3(&table, &ours, &theirs).unwrap();
+        assert_eq!(mixed.conflicts.len(), 1, "{}", mixed.text);
+        let theirs_only = merge3_with(&table, &ours, &theirs, Prefer::Theirs).unwrap();
+        assert_eq!(theirs_only.text, theirs);
+    }
+}
+
+#[test]
+fn a_domain_with_a_key_called_base64_is_merged_key_by_key() {
+    let base = "[defaults.\"dev.t\"]\nbase64 = \"a\"\n";
+    let ours = "[defaults.\"dev.t\"]\nbase64 = \"b\"\n";
+    let theirs = "[defaults.\"dev.t\"]\nbase64 = \"a\"\nmore = 1\n";
+    let m = merge3(base, ours, theirs).unwrap();
+    assert!(m.conflicts.is_empty());
+    assert_eq!(m.text, "[defaults.\"dev.t\"]\nbase64 = \"b\"\nmore = 1\n");
+}
+
+#[test]
+fn dates_from_both_sides_are_merged_and_keep_their_spelling() {
+    let base =
+        "[defaults.\"dev.t\"]\na = 1999-01-01 00:00:00Z # by hand\nb = 1999-01-01T00:00:00Z\n";
+    let ours = base.replace("b = 1999", "b = 2000");
+    let theirs = format!("{base}c = 2026-12-24T10:30:00+02:00\n");
+    let m = merge3(base, &ours, &theirs).unwrap();
+    assert!(m.conflicts.is_empty());
+    assert_eq!(m.text, format!("{ours}c = 2026-12-24T10:30:00+02:00\n"));
+    let other = base.replace("b = 1999", "b = 2001");
+    assert_eq!(merge3(base, &ours, &other).unwrap().conflicts.len(), 1);
+}
+
+#[test]
+fn a_dictionary_without_binary_data_is_still_merged_key_by_key() {
+    let doc = |value: &str| format!("[defaults.\"dev.t\"]\nk = {value}\n");
+    let m = merge3(
+        &doc("{ a = 1, b = 1 }"),
+        &doc("{ a = 2, b = 1 }"),
+        &doc("{ a = 1, b = 2 }"),
+    )
+    .unwrap();
+    assert!(m.conflicts.is_empty());
+    assert_eq!(m.text, doc("{ a = 2, b = 2 }"));
+}
+
+fn clash(base: &str, ours: &str, theirs: &str) -> (String, String) {
+    let doc = |value: &str| format!("[defaults.\"dev.t\"]\nk = {value}\n");
+    let mut m = merge3(&doc(base), &doc(ours), &doc(theirs)).unwrap();
+    assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+    let c = m.conflicts.remove(0);
+    (c.ours, c.theirs)
+}
+
+#[test]
+fn a_conflict_shows_binary_data_by_its_size_and_checksum() {
+    let archive = |last: u8| {
+        let mut bytes = b"bplist00\xd4\x01\x02\x03\x04X$versionY$archiver".to_vec();
+        bytes.resize(120, 0);
+        bytes.push(last);
+        format!("{{ base64 = \"{}\" }}", heimr::values::encode(&bytes))
+    };
+    let (ours, theirs) = clash("1", &archive(1), &archive(2));
+    assert!(ours.starts_with("<121 bytes, sha256 "), "{ours}");
+    assert!(theirs.starts_with("<121 bytes, sha256 "), "{theirs}");
+    assert_ne!(ours, theirs);
+    let inside = |last| format!("[1, {{ a = {} }}]", archive(last));
+    let (ours, theirs) = clash("1", &inside(1), &inside(2));
+    assert!(ours.starts_with("[1, { a = <121 bytes, sha256 "), "{ours}");
+    assert_ne!(ours, theirs);
+    let (ours, _) = clash("1", "{ base64 = \"%\" }", "2");
+    assert_eq!(ours, "{ base64 = \"%\" }");
+}
+
+#[test]
+fn a_date_next_to_binary_data_is_shown_as_it_is_written() {
+    let mix = |year: u32| {
+        format!("[{year}-01-01T08:30:00Z, {{ seen = {year}-01-01T08:30:00Z }}, {{ base64 = \"AP8Q\" }}]")
+    };
+    let (ours, theirs) = clash("1", &mix(2025), &mix(2027));
+    assert!(ours.starts_with("[2025-01-01T08:30:00Z, "), "{ours}");
+    assert!(theirs.starts_with("[2027-01-01T08:30:00Z, "), "{theirs}");
+    assert!(!format!("{ours}{theirs}").contains("private"), "{ours}");
+}
+
+#[test]
+fn a_conflict_shows_binary_data_written_as_its_own_section() {
+    let table = |text: &str| format!("[defaults.\"dev.t\".k]\nbase64 = \"{text}\"\n");
+    let m = merge3(&table("AP8Q"), &table("AQI="), &table("Aw==")).unwrap();
+    assert_eq!(m.conflicts[0].ours, "<2 bytes 0102>");
+    assert_eq!(m.conflicts[0].theirs, "<1 byte 03>");
+}
+
+#[test]
+fn a_conflict_between_long_values_shows_where_they_part() {
+    let long = |end: &str| format!("\"{}{end}\"", "x".repeat(80));
+    let (ours, theirs) = clash("1", &long("one"), &long("two"));
+    assert_eq!(ours, "…xxxxxxxxxxone\"");
+    assert_eq!(theirs, "…xxxxxxxxxxtwo\"");
+    let (ours, theirs) = clash("1", &long("one"), "\"short\"");
+    assert_eq!(ours, format!("\"{}…", "x".repeat(58)));
+    assert_eq!(theirs, "\"short\"");
+}
+
+#[test]
+fn services_merge_the_way_formulae_do() {
+    let sides = [
+        (
+            "[\"redis\"]",
+            "[\"nginx\", \"redis\"]",
+            "[\"Nginx\", \"redis\"]",
+        ),
+        ("[\"redis\"]", "[\"-redis\"]", "[\"redis\", \"tor\"]"),
+        ("[]", "[\"redis\"]", "[\"-redis\"]"),
+        ("[]", "[\"redis\"]", "[\"-Redis\"]"),
+    ];
+    let lines = |list: &str| format!("[packages]\nformulae = {list}\n");
+    for (base, ours, theirs) in sides {
+        let of = |text: String, services: bool| match services {
+            true => text.replace("[packages]\nformulae", "[services]\nbrew"),
+            false => text,
+        };
+        let run = |services: bool| {
+            let side = |list: &str| of(lines(list), services);
+            let m = merge3(&side(base), &side(ours), &side(theirs)).unwrap();
+            (m.text, m.conflicts.len())
+        };
+        let (packages, conflicts) = run(false);
+        assert_eq!(
+            run(true),
+            (of(packages, true), conflicts),
+            "{ours} {theirs}"
+        );
+    }
+}
+
+#[test]
+fn default_apps_of_two_macs_combine_per_kind() {
+    let base = "[default_apps]\nmail = \"Mail\"\n\".md\" = \"TextEdit\"\n";
+    let ours = "[default_apps]\nmail = \"Mail\"\n\".md\" = \"Nova\"\n\"ssh:\" = \"Terminal\"\n";
+    let theirs = "[default_apps]\nmail = \"Orion\"\n\".md\" = \"TextEdit\"\n";
+    let text = merged(base, ours, theirs);
+    for line in [
+        "mail = \"Orion\"",
+        "\".md\" = \"Nova\"",
+        "\"ssh:\" = \"Terminal\"",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+}
+
+#[test]
 fn a_dictionary_removed_on_one_side_and_changed_on_the_other_is_decided_whole() {
     let rest = "[machine.Air]\nprofiles = []\n\n[apps.demo]\nname = \"Demo\"\n";
     let small = "{ home = \"allow\", work = \"allow\" }";
@@ -1406,4 +2318,195 @@ fn a_dictionary_removed_on_one_side_and_changed_on_the_other_is_decided_whole() 
             }
         }
     }
+}
+
+const TEAL: &str = "{ source = \"system\", path = \"/System/Teal.png\" }";
+
+const BLACK: &str = "{ source = \"system\", path = \"/System/Black.png\" }";
+
+const HARBOR: &str = "{ source = \"file\", path = \"Pictures/harbor.png\" }";
+
+const LINKED: &str = "{ source = \"url\", url = \"https://example.com/p.jpg\", sha256 = \"0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f\" }";
+
+#[test]
+fn two_different_desktop_pictures_are_never_mixed() {
+    let inline = |layer: &str, value: &str| match layer {
+        "" => format!("wallpaper = {value}\n\n[machine.Air]\n"),
+        layer => format!("[{layer}]\nwallpaper = {value}\n"),
+    };
+    let header = |layer: &str, value: &str| {
+        let keys = value.trim_matches(['{', '}', ' ']).replace(", ", "\n");
+        let dot = if layer.is_empty() { "" } else { "." };
+        format!("[machine.Air]\n\n[{layer}{dot}wallpaper]\n{keys}\n")
+    };
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    for layer in ["", "machine.Air"] {
+        let dot = if layer.is_empty() { "" } else { "." };
+        let none = "[machine.Air]\n".to_string();
+        for base in [inline(layer, TEAL), none] {
+            for (here, there) in [(BLACK, HARBOR), (BLACK, LINKED), (LINKED, HARBOR)] {
+                for theirs in [inline(layer, there), header(layer, there)] {
+                    let ours = inline(layer, here);
+                    let (_, paths) = outcome(&base, &ours, &theirs);
+                    assert_eq!(paths, [format!("{layer}{dot}wallpaper")]);
+                    let local = loaded(&base, &ours, &theirs, Prefer::Ours);
+                    assert_eq!(value(&local), value(&ours));
+                    let remote = loaded(&base, &ours, &theirs, Prefer::Theirs);
+                    assert_eq!(value(&remote), value(&theirs));
+                }
+            }
+            for prefer in EVERY {
+                let (one, other) = (inline(layer, BLACK), inline(layer, HARBOR));
+                assert_eq!(loaded(&base, &one, &one, prefer), one);
+                let far = format!("{base}\n[machine.Pro]\n");
+                let taken = loaded(&base, &far, &other, prefer);
+                assert!(taken.contains(HARBOR), "{taken}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_same_picture_with_and_without_a_checksum_is_no_conflict() {
+    let sum = |digit: &str| format!(", sha256 = \"{}\"", digit.repeat(64));
+    let file = |name: &str| format!("source = \"file\", path = \"wallpaper/{name}.png\"");
+    let web = |name: &str| format!("source = \"url\", url = \"https://example.com/{name}.png\"");
+    let inline = |value: String| format!("wallpaper = {{ {value} }}\n\n[machine.Air]\n");
+    let header = |value: String| {
+        let keys = value.replace(", ", "\n");
+        format!("[machine.Air]\n\n[wallpaper]\n{keys}\n")
+    };
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    for picture in [&file as &dyn Fn(&str) -> String, &web] {
+        let (old, new) = (picture("a"), picture("b"));
+        let none = "[machine.Air]\n".to_string();
+        let summed = |digit: &str| inline(format!("{old}{}", sum(digit)));
+        let bases = [none, inline(old.clone()), summed("1"), summed("2")];
+        let shapes = [&inline as &dyn Fn(String) -> String, &header];
+        for (base, shape) in bases.iter().flat_map(|b| shapes.map(|s| (b, s))) {
+            let (plain, summed) = (inline(new.clone()), shape(format!("{new}{}", sum("2"))));
+            for (ours, theirs) in [(&plain, &summed), (&summed, &plain)] {
+                for prefer in EVERY {
+                    let text = loaded(base, ours, theirs, prefer);
+                    assert_eq!(value(&text), value(&summed), "{base}{text}");
+                    assert_eq!(loaded(ours, ours, &text, prefer), text);
+                }
+            }
+            let other = shape(format!("{new}{}", sum("3")));
+            let (_, paths) = outcome(base, &summed, &other);
+            assert_eq!(paths.len(), 1, "{paths:?}");
+            let apart = shape(format!("{}{}", picture("c"), sum("2")));
+            let (_, paths) = outcome(base, &plain, &apart);
+            assert_eq!(paths, ["wallpaper"]);
+        }
+    }
+}
+
+#[test]
+fn a_menu_extra_hidden_here_and_shown_there_is_a_conflict() {
+    let extras = |layer: &str, list: &str| {
+        format!("[machine.Air]\n\n[{layer}menubar]\nclock_seconds = true\n{list}")
+    };
+    let shown = "show_extras = [\"Bluetooth\"]\n";
+    let hidden = "hide_extras = [\"Bluetooth\"]\n";
+    let value = |text: &str| text.parse::<toml::Table>().unwrap();
+    for layer in ["", "machine.Air."] {
+        let base = extras(layer, "");
+        let (show, hide) = (extras(layer, shown), extras(layer, hidden));
+        for (ours, theirs) in [(&show, &hide), (&hide, &show)] {
+            let (_, paths) = outcome(&base, ours, theirs);
+            assert_eq!(paths, [format!("{layer}menubar.Bluetooth")]);
+            let local = merge3_with(&base, ours, theirs, Prefer::Ours).unwrap();
+            assert_eq!(value(&local.text), value(ours), "{}", local.text);
+            let remote = merge3_with(&base, ours, theirs, Prefer::Theirs).unwrap();
+            assert_eq!(value(&remote.text), value(theirs), "{}", remote.text);
+        }
+        let switched = merged(&show, &hide, &format!("{show}\n[machine.Pro]\n"));
+        assert!(!switched.contains("show_extras"), "{switched}");
+        let wifi = extras(layer, "show_extras = [\"WiFi\"]\n");
+        let both = merged(&base, &hide, &wifi);
+        assert!(both.contains("WiFi") && both.contains("Bluetooth"));
+    }
+    let base = extras("", "");
+    let here = extras("", shown);
+    let there = format!("{base}\n[machine.Air.menubar]\n{hidden}");
+    let apart = merged(&base, &here, &there);
+    assert!(apart.contains(shown) && apart.contains(hidden), "{apart}");
+}
+
+#[test]
+fn a_combined_file_keeps_line_ends_and_byte_order_mark() {
+    let base = "[defaults.\"dev.a\"]\nk = 1\n\n[defaults.\"dev.b\"]\nk = 1\n";
+    let ours = base.replacen("k = 1", "k = 2", 1);
+    let theirs = format!("{base}l = 3\n");
+    let want = format!("{ours}l = 3\n");
+    for mark in ["", "\u{feff}"] {
+        for end in ["\n", "\r\n"] {
+            let laid = |text: &str| format!("{mark}{}", text.replace('\n', end));
+            let text = merged(&laid(base), &laid(&ours), &laid(&theirs));
+            assert_eq!(text, laid(&want));
+        }
+    }
+}
+
+#[test]
+fn two_different_taps_are_never_mixed() {
+    let tap = |name: &str, url: &str| {
+        let url = if url.is_empty() {
+            String::new()
+        } else {
+            format!("url = \"https://{url}.example/mac.git\"\n")
+        };
+        format!("[tap]\nname = \"me/{name}\"\n{url}\n[machine.Air]\n")
+    };
+    let base = tap("mac", "a");
+    for (ours, theirs, path) in [
+        (tap("other", "a"), tap("mac", "c"), "tap"),
+        (tap("other", "a"), tap("third", "c"), "tap"),
+        (tap("other", ""), tap("mac", "c"), "tap"),
+        (tap("mac", "b"), tap("mac", "c"), "tap.url"),
+        (tap("other", "a"), tap("third", "a"), "tap.name"),
+    ] {
+        for (ours, theirs) in [(&ours, &theirs), (&theirs, &ours)] {
+            let (_, paths) = outcome(&base, ours, theirs);
+            assert_eq!(paths, [path], "{ours}{theirs}");
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Ours), ours);
+            assert_eq!(&loaded(&base, ours, theirs, Prefer::Theirs), theirs);
+        }
+    }
+    let far = format!("{base}\n[machine.Pro]\n");
+    let (text, paths) = outcome(&base, &far, &tap("mac", "c"));
+    assert!(paths.is_empty() && text.contains("https://c."), "{text}");
+}
+
+#[test]
+fn a_conflict_over_a_section_shows_its_values() {
+    let shown = |base: &str, ours: &str, theirs: &str| {
+        let m = merge3(base, ours, theirs).unwrap();
+        assert_eq!(m.conflicts.len(), 1, "{:?}", m.conflicts);
+        let c = &m.conflicts[0];
+        format!("{}: {} against {}", c.path, c.ours, c.theirs)
+    };
+    let header = |path: &str| format!("[wallpaper]\nsource = \"system\"\npath = \"{path}\"\n");
+    let inline = |path: &str| format!("wallpaper = {{ source = \"system\", path = \"{path}\" }}\n");
+    for picture in [&header as &dyn Fn(&str) -> String, &inline] {
+        let said = shown(&picture("/Teal"), &picture("/Black"), &picture("/Cyan"));
+        assert_eq!(said, "wallpaper.path: \"/Black\" against \"/Cyan\"");
+    }
+    let linked =
+        "[wallpaper]\n# from the web\nsource = \"url\"\nurl = \"https://a.example\" # mine\n";
+    assert_eq!(
+        shown(&header("/Teal"), &header("/Black"), linked),
+        "wallpaper: { source = \"system\", path = \"/Black\" } against { source = \"url\", url = \"https://a.example\" }"
+    );
+    let rules = |n: u8| format!("[defaults.\"com.x\".Rules]\n# why\na = {n}\nb = 2 # two\n");
+    assert_eq!(
+        shown(&rules(1), "", &rules(3)),
+        "defaults.com.x.Rules: removed against { a = 3, b = 2 }"
+    );
+    let air = |list: &str| format!("[machine.Pro]\n\n[machine.Air]\nprofiles = [{list}]\n");
+    assert_eq!(
+        shown(&air(""), "[machine.Pro]\n", &air("\"work\"")),
+        "machine.Air: removed against a table"
+    );
 }

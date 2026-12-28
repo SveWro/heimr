@@ -243,3 +243,64 @@ fn naming_an_entry_still_decides_it() {
         1
     );
 }
+
+#[test]
+fn a_file_saved_after_the_question_stays() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let file = Path::new("/Users/test/.zshrc");
+    sys.add_file(Path::new("/repo/files/home/.zshrc"), b"repo\n");
+    sys.add_file(file, b"old\n");
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("files"), None).unwrap();
+    let sel: Vec<&commands::Row> = rows.iter().collect();
+    sys.add_file(file, b"saved in the meantime\n");
+    let applied = commands::apply_selected(&ctx, &mut state, &sel, true).unwrap();
+    assert_eq!(
+        sys.file(file).as_deref(),
+        Some(&b"saved in the meantime\n"[..])
+    );
+    assert!(applied.keys.is_empty());
+    assert!(
+        applied
+            .notes
+            .iter()
+            .any(|n| n.contains("~/.zshrc: changed")),
+        "{:?}",
+        applied.notes
+    );
+    sys.add_file(file, b"old\n");
+    let applied = commands::apply_selected(&ctx, &mut state, &sel, true).unwrap();
+    assert_eq!(applied.keys.len(), 1, "{:?}", applied.notes);
+    assert_eq!(sys.file(file).as_deref(), Some(&b"repo\n"[..]));
+}
+
+#[test]
+fn a_file_nobody_can_read_after_the_question_stays() {
+    let sys = setup_as("Air", "[machine.Air]\n");
+    let file = Path::new("/Users/test/.zshrc");
+    sys.add_file(Path::new("/repo/files/home/.zshrc"), b"repo\n");
+    sys.add_file(file, b"old\n");
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("files"), None).unwrap();
+    let sel: Vec<&commands::Row> = rows.iter().collect();
+    sys.set_unreadable(file);
+    let applied = commands::apply_selected(&ctx, &mut state, &sel, true).unwrap();
+    assert!(applied.keys.is_empty(), "{:?}", applied.keys);
+    assert_eq!(sys.file(file).as_deref(), Some(&b"old\n"[..]));
+    let missed = applied.missed.unwrap_or_default();
+    assert!(missed.contains("~/.zshrc"), "{missed}");
+}
+
+#[test]
+fn a_setting_changed_after_the_question_stays() {
+    let sys = setup_as("Air", "[machine.Air]\n\n[defaults.\"dev.t\"]\nk = 1\n");
+    let export = "defaults export dev.t -";
+    sys.set_plist(export, &dict(&[("k", int(2))]));
+    let (ctx, mut state) = load(&sys);
+    let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
+    let sel: Vec<&commands::Row> = rows.iter().collect();
+    sys.set_plist(export, &dict(&[("k", int(3))]));
+    let applied = commands::apply_selected(&ctx, &mut state, &sel, true).unwrap();
+    assert!(applied.keys.is_empty());
+    assert!(!sys.called("defaults write"), "{:?}", sys.calls());
+}

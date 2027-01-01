@@ -129,7 +129,7 @@ fn without_a_person_nothing_is_asked_and_the_flag_opens_nothing() {
             let options = FileOptions::default().allow_text(allow);
             let done = edit::files_add(&ctx, &mut state, "~/.toolrc", options, None);
             let why = format!("{:#}", done.unwrap_err());
-            assert!(why.contains("only for a person at a terminal"), "{why}");
+            assert!(why.contains("only for a user at a terminal"), "{why}");
             assert_eq!(copy_of(&sys, ".toolrc"), COPY);
             assert!(sys.questions().is_empty());
         }
@@ -222,14 +222,14 @@ fn the_question_shows_the_lines_and_hides_known_values() {
     }
     let out = printed!("the_question_shows_the_lines_and_hides_known_values");
     let why =
-        "~/.toolrc: lines 3, 4 and 5 are new, and heimr cannot tell whether a secret is in there";
+        "~/.toolrc: lines 3, 4 and 5 are new, and heimr cannot determine whether a secret is in there";
     assert!(out.replace("\n  ", " ").contains(why), "{out}");
     assert!(out.contains("winter@b.c/x\n"), "{out}");
     let shown = "  4  password=?[8mwin ter # {{secret op://v/i/a}}\n";
     assert!(out.contains(shown), "{out}");
     assert!(!out.contains(VALUE) && !out.contains("x=1"), "{out}");
     let said = out.replace("\n  ", " ");
-    assert!(said.contains("you left the text out"), "{out}");
+    assert!(said.contains("the text was left out"), "{out}");
     assert!(said.contains(WAY), "{out}");
 }
 

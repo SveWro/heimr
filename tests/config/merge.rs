@@ -753,7 +753,7 @@ fn a_profile_named_defaults_merges_additions_without_a_conflict() {
 fn the_same_move_on_both_sides_plus_a_closing_comment_is_not_a_conflict() {
     let b = "[dock]\nleft = [\n  \"/Applications/Safari.app\",\n  \"/Applications/Mail.app\",\n  \"/Applications/Notes.app\"\n]\n";
     let o = "[dock]\nleft = [\n  \"/Applications/Mail.app\",\n  \"/Applications/Safari.app\",\n  \"/Applications/Notes.app\"\n]\n";
-    let t = "[dock]\nleft = [\n  \"/Applications/Mail.app\",\n  \"/Applications/Safari.app\",\n  \"/Applications/Notes.app\"\n  # Notes stays last\n]\n";
+    let t = "[dock]\nleft = [\n  \"/Applications/Mail.app\",\n  \"/Applications/Safari.app\",\n  \"/Applications/Notes.app\"\n  # Notes remains last\n]\n";
     let n = outcome(b, o, t);
     let n2 = outcome(b, t, o);
     assert!(
@@ -768,10 +768,10 @@ fn the_same_move_on_both_sides_plus_a_closing_comment_is_not_a_conflict() {
 fn the_same_move_with_a_trailing_comma_keeps_the_comments() {
     let b = "[dock]\nleft = [\n  \"/S\",\n  \"/M\",\n  \"/N\",\n]\n";
     let o = "[dock]\nleft = [\n  \"/M\",\n  \"/S\",\n  \"/N\",\n]\n";
-    let t = "[dock]\nleft = [\n  \"/M\",\n  \"/S\",\n  \"/N\",\n  # Notes stays last\n]\n";
+    let t = "[dock]\nleft = [\n  \"/M\",\n  \"/S\",\n  \"/N\",\n  # Notes remains last\n]\n";
     for n in [outcome(b, o, t), outcome(b, t, o)] {
         assert!(n.1.is_empty(), "{:?}", n.1);
-        assert!(n.0.contains("# Notes stays last"), "{}", n.0);
+        assert!(n.0.contains("# Notes remains last"), "{}", n.0);
     }
     let t2 = "[dock]\nleft = [\n  \"/M\",\n  \"/S\", # mail first\n  \"/N\",\n]\n";
     for n in [outcome(b, o, t2), outcome(b, t2, o)] {
@@ -1048,7 +1048,7 @@ fn prefer_never_writes_the_same_cask_twice() {
     let m = merge3(b, moved, changed).unwrap();
     assert!(
         !m.conflicts.iter().any(|c| c.ours == "removed"),
-        "ours only moved element, conflict says removed: {:?}",
+        "ours only moved element, conflict shows removed: {:?}",
         m.conflicts
     );
 }

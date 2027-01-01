@@ -339,7 +339,7 @@ fn capture_refuses_when_a_copy_that_would_go_lies_behind_a_link() {
         ),
         "{out}"
     );
-    assert!(!out.contains("is gone"), "{out}");
+    assert!(!out.contains("has been removed"), "{out}");
     assert!(
         out.contains("shared Some(\"everyone\\n\") air Some(\"air\\n\")"),
         "{out}"

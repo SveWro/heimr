@@ -595,7 +595,7 @@ fn the_preview_names_lines_taps_and_what_is_left_out() {
         "line 1: heimr stores the address of b/t without the login in it",
         "line 4: python is called python@3.14 today",
         "line 5: old is deprecated in Homebrew",
-        "line 6: the repo installs firefox into ~/Apps, and that stays",
+        "line 6: the repo installs firefox into ~/Apps, and that remains",
         "line 7: the repo takes the tap acme/own from https://git.example.com/own.git",
         "line 2: heimr has no setting for \"link\"",
         "line 9: heimr has no setting for \"args\"",
@@ -605,7 +605,7 @@ fn the_preview_names_lines_taps_and_what_is_left_out() {
         "Homebrew runs code from the tap b/t when it installs from there",
         "a heimr older than",
         "a layer above shared leaves out on this Mac: wget",
-        "Homebrew installs nothing from the tap b/t until you trust it on this Mac",
+        "Homebrew installs nothing from the tap b/t until it is trusted on this Mac",
         "Wrote 8 entries to shared in heimr.toml; 2 lines are left out.",
     ] {
         assert!(text.contains(part), "{part} is not in\n{text}");
@@ -649,7 +649,7 @@ fn a_tap_the_repo_takes_over_https_is_named_when_the_file_has_ssh() {
         std::process::exit(said(&sys));
     }
     let text = printed!("a_tap_the_repo_takes_over_https_is_named_when_the_file_has_ssh");
-    let told = "line 1: the repo takes the tap a/b from its usual address on GitHub, and that stays; the file has git@github.com:a/homebrew-b.git";
+    let told = "line 1: the repo takes the tap a/b from its usual address on GitHub, and that remains; the file has git@github.com:a/homebrew-b.git";
     assert!(text.contains(told), "{text}");
     assert!(!text.contains("takes the tap c/d"), "{text}");
 }

@@ -13,7 +13,7 @@ use crate::ui;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 
-pub(super) const BEFORE_HEADLESS: &str = "what heimr headless off brings back";
+pub(super) const BEFORE_HEADLESS: &str = "what heimr headless off restores";
 
 pub type Names<'a> = (&'a str, &'a str);
 
@@ -248,7 +248,7 @@ impl Local {
 
 fn renew_background(ctx: &Ctx, new: &str, install: &str) -> Result<Option<String>> {
     let again = format!(
-        "the background agent still has the old name, so it does nothing while nobody is logged in; `{install} --background` in a terminal gives it the new one"
+        "the background agent still has the old name, so it does nothing while no user is logged in; `{install} --background` in a terminal gives it the new one"
     );
     if !ctx.terminal {
         return Ok(Some(again));

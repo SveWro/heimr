@@ -88,7 +88,7 @@ pub(super) fn waits_for_commit(ctx: &Ctx, upstream: &str) -> Option<String> {
 }
 
 const BY_THIS_MAC: &str = "by this Mac's commits";
-const AS_IT_WAS: &str = "so heimr left everything as it was, your commits included";
+const AS_IT_WAS: &str = "so heimr left everything unchanged, including the local commits";
 
 fn git_here(ctx: &Ctx) -> String {
     let repo = crate::output::shell_quote(&ctx.repo.to_string_lossy());
@@ -100,7 +100,7 @@ fn by_hand(ctx: &Ctx, [base, orig, upstream]: [&str; 3]) -> String {
     let short = |rev: &str| rev.chars().take(10).collect::<String>();
     let kept = format!("heimr-kept-{}", short(orig));
     format!(
-        "To combine by hand, run these one after the other: `{git} branch {kept}` keeps your commits, `{git} reset --keep {upstream}` takes the other side, and `{git} diff {} {kept}` shows what yours changed.\nPut that in under the right name, and `heimr commit --push` publishes it.",
+        "To combine by hand, run these one after the other: `{git} branch {kept}` keeps the local commits, `{git} reset --keep {upstream}` takes the other side, and `{git} diff {} {kept}` shows what the local commits changed.\nPut that in under the right name, and `heimr commit --push` publishes it.",
         short(base)
     )
 }
@@ -380,7 +380,7 @@ pub(super) fn needed(ctx: &Ctx, revs: [&str; 3], prefer: Prefer) -> Result<Optio
         };
         if any_changes(other, steps)? {
             bail!(
-                "{}, so heimr cannot tell where the changes on the other side belong and left everything as it was, your commits included\n{way}",
+                "{}, so heimr cannot determine where the changes on the other side belong and left everything unchanged, including the local commits\n{way}",
                 since::told(&doubt, by)
             );
         }
@@ -428,12 +428,12 @@ pub(super) fn refuse_to_join(ctx: &Ctx, revs: [&str; 3], moves: bool) -> Result<
     let way = match moves {
         true => by_hand(ctx, revs),
         false => format!(
-            "`{git} merge --no-edit {upstream}` keeps your commits as they are; if it ends in a conflict, edit what Git marked and run `{git} add --update` first, and `heimr commit --push` publishes them",
+            "`{git} merge --no-edit {upstream}` keeps the local commits as they are; if it ends in a conflict, edit what Git marked and run `{git} add --update` first, and `heimr commit --push` publishes them",
             git = git_here(ctx)
         ),
     };
     bail!(
-        "{}. Combining with {upstream} would make one commit of both, and no other Mac could tell them apart then, {AS_IT_WAS}\n{way}",
+        "{}. Combining with {upstream} would make one commit of both, and no other Mac could distinguish them then, {AS_IT_WAS}\n{way}",
         since::told(&one, BY_THIS_MAC)
     )
 }

@@ -303,7 +303,7 @@ fn output_that_cannot_be_used_is_an_error_with_its_reason() {
     }
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("does not know this form of sfltool's output"),
+        flat.contains("does not support this form of sfltool's output"),
         "{out}"
     );
     assert!(

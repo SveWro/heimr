@@ -135,7 +135,7 @@ fn remove_suggests_prune_only_for_what_is_installed_here() {
     }
     let needed = part("Air xz");
     assert!(
-        needed.contains("what is installed stays installed"),
+        needed.contains("what is installed remains installed"),
         "{needed}"
     );
     assert!(!needed.contains("heimr status shows"), "{needed}");
@@ -191,7 +191,7 @@ fn remove_takes_every_layer_of_this_mac_or_the_one_named() {
     );
     assert!(
         now.contains("\"-wget\""),
-        "Mini's \"-wget\" is gone although shared still lists wget: {now}"
+        "Mini's \"-wget\" has been removed although shared still lists wget: {now}"
     );
     assert_eq!(now.matches("wget").count(), 2, "{now}");
     let sys = setup_as("Air", config);

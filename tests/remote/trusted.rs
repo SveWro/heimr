@@ -331,9 +331,9 @@ fn the_reason_does_not_decide_whether_the_keys_stay_scenario() {
 fn keys_that_stay_come_with_the_command_that_deletes_them() {
     let out = printed!("the_reason_does_not_decide_whether_the_keys_stay_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "the keys stay, because the last report of this Mac is not in the repository; the same command tries that again, and `heimr remote off --forget-keys --without-report --yes` deletes the keys all the same; the old report stays there until `heimr fleet remove` runs on the Mac that controls this one";
+    let way = "the keys remain, because the last report of this Mac is not in the repository; the same command tries that again, and `heimr remote off --forget-keys --without-report --yes` deletes the keys anyway; the old report remains there until `heimr fleet remove` runs on the Mac that controls this one";
     assert_eq!(flat.matches(way).count(), REASONS.len(), "{out}");
-    let why = "the last report stays in the repository for now: ";
+    let why = "the last report remains in the repository for now: ";
     assert_eq!(flat.matches(why).count(), REASONS.len(), "{out}");
     assert!(!flat.contains("refuses the deploy key"), "{out}");
 }
@@ -429,7 +429,7 @@ fn an_agent_key_that_signs_commits_goes_once_git_has_another_scenario() {
 fn an_agent_key_that_signs_commits_says_how_it_can_go() {
     let out = printed!("an_agent_key_that_signs_commits_goes_once_git_has_another_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "/agent-git-key stays, because Git signs the commits of a repository here with it; once user.signingkey names another key, the same command deletes this one";
+    let way = "/agent-git-key remains, because Git signs the commits of a repository here with it; once user.signingkey names another key, the same command deletes this one";
     assert_eq!(flat.matches(way).count(), 1, "{out}");
 }
 
@@ -449,7 +449,7 @@ fn agent_keeps_its_key_scenario() {
 fn a_key_that_stays_for_the_agent_is_named() {
     let out = printed!("agent_keeps_its_key_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let stays = "/agent-git-key stays, because the agent on this Mac uses it; for a new one, run `heimr agent uninstall` first";
+    let stays = "/agent-git-key remains, because the agent on this Mac uses it; for a new one, run `heimr agent uninstall` first";
     assert_eq!(flat.matches(stays).count(), 2, "{out}");
     assert!(!flat.contains("no key or line of heimr"), "{out}");
 }
@@ -516,10 +516,10 @@ fn signing_scenario() {
 #[test]
 fn a_key_that_stays_for_git_is_named() {
     let out = printed!("signing_scenario");
-    let stays = "stays, because Git signs the commits";
+    let stays = "remains, because Git signs the commits";
     assert_eq!(out.matches(stays).count(), 2, "{out}");
     assert!(
-        out.contains("its public half may still be a deploy key on your Git host"),
+        out.contains("its public half may still be a deploy key on the Git host"),
         "{out}"
     );
     assert!(!out.contains("no key or line of heimr"), "{out}");

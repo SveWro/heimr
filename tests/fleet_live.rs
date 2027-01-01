@@ -83,7 +83,7 @@ fn fleet_reaches_another_mac_through_a_real_shell() {
     let (code, out) = run(&["fleet", "status", "--all-projects", "--profile", "lab"]);
     assert_eq!(code, 2, "{out}");
     let (code, out) = run(&["fleet", "plan", "--machines", "B", "--ssh"]);
-    assert_eq!(code, 2, "the new entry on B waits for a person: {out}");
+    assert_eq!(code, 2, "the new entry on B waits for a user: {out}");
     let planned = out
         .lines()
         .find(|l| l.starts_with("B "))

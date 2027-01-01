@@ -147,7 +147,7 @@ pub fn last_report(ctx: &Ctx, machine: &str) -> Result<LastReport> {
 
 pub fn unread(machine: &str, why: &str) -> String {
     format!(
-        "heimr could not read the last report of {machine}, so it cannot tell whether remote control is off there or which heimr runs there: {why}"
+        "heimr could not read the last report of {machine}, so it cannot determine whether remote control is off there or which heimr runs there: {why}"
     )
 }
 
@@ -557,7 +557,7 @@ pub fn tell_open_key(ctx: &Ctx, machine: &str) {
 pub fn open_keys_words<N: AsRef<str>>(names: &[N]) -> String {
     let listed: Vec<&str> = names.iter().map(AsRef::as_ref).collect();
     format!(
-        "heimr notes a deploy key for {}, and it may still be on your Git host; `heimr fleet remove {}` takes it away",
+        "heimr notes a deploy key for {}, and it may still be on the Git host; `heimr fleet remove {}` removes it",
         listed.join(", "),
         crate::output::quoted_names(names)
     )

@@ -106,7 +106,7 @@ pub fn interpolate(url: &str, version: &str) -> Result<String> {
         out = out.replace(pat, &val);
     }
     if out.contains("#{") {
-        bail!("the cask's url uses an interpolation heimr does not know: {out}; pin it by hand");
+        bail!("the cask's url uses an interpolation heimr does not support: {out}; pin it by hand");
     }
     Ok(out)
 }
@@ -501,7 +501,7 @@ fn warn_unverified(cf: &CaskFile, name: &str, version: &str) {
     let fixed = |address: &str| interpolate(address, version).is_ok_and(|d| d == address);
     if cf.url.as_deref().is_some_and(fixed) {
         ui::warn(&format!(
-            "{}; heimr cannot tell whether that is {version}",
+            "{}; heimr cannot determine whether that is {version}",
             always_current(name)
         ));
     }
@@ -519,7 +519,7 @@ fn pinned_download(cf: &CaskFile, name: &str, version: &str) -> Result<String> {
     let download = interpolate(address, version)?;
     if download == address {
         ui::warn(&format!(
-            "{}; heimr cannot tell whether that is {version}, and the checksum only matches the file served today",
+            "{}; heimr cannot determine whether that is {version}, and the checksum only matches the file served today",
             always_current(name)
         ));
     }
@@ -601,7 +601,7 @@ fn same_app_hints(ctx: &Ctx, full: &str) -> Vec<(String, String)> {
         next.extend(
             removals(ctx, &old, &layers)
                 .into_iter()
-                .map(|command| (command, format!("takes {old} out of the repo"))),
+                .map(|command| (command, format!("removes {old} from the repo"))),
         );
         let token = old.rsplit('/').next().unwrap_or(&old);
         let listing = ctx.sys.run("brew", &["list", "--cask", token]);
@@ -621,9 +621,9 @@ fn way_to_macs(ctx: &Ctx, full: &str, added: bool) -> String {
     let before = ctx.config.layers_with_package(PackageKind::Cask, full);
     if before.is_empty() {
         return if own {
-            "the other Macs get it with heimr sync and heimr apply".into()
+            "the other Macs receive it with heimr sync and heimr apply".into()
         } else {
-            "the other Macs get it from the tap on brew update".into()
+            "the other Macs receive it from the tap on brew update".into()
         };
     }
     let (upgrade, install) = if own {
@@ -631,9 +631,9 @@ fn way_to_macs(ctx: &Ctx, full: &str, added: bool) -> String {
     } else {
         ("heimr upgrade", "heimr sync, brew update and heimr apply")
     };
-    let has_it = format!("Macs that have the cask get the new version with {upgrade}");
+    let has_it = format!("Macs that have the cask receive the new version with {upgrade}");
     if added {
-        format!("{has_it}, Macs without it get it with {install}")
+        format!("{has_it}, Macs without it receive it with {install}")
     } else {
         has_it
     }
@@ -648,7 +648,7 @@ fn pin_hints(ctx: &Ctx, name: &str, file: &str, (full, added): (&str, bool)) {
             moving.join(", ")
         ));
         next.extend(removals(ctx, name, &moving).into_iter().map(|command| {
-            let what = "takes the official cask out of the repo".to_string();
+            let what = "removes the official cask from the repo".to_string();
             (command, what)
         }));
     }

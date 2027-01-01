@@ -70,7 +70,7 @@ fn defaults_only_here() {
     );
     assert!(
         t.contains("[defaults.\"com.apple.dock\"]\ntilesize = 40"),
-        "shared stays: {t}"
+        "shared remains: {t}"
     );
     all_in_sync(&sys, "defaults");
     let mini = desired(&sys, "Mini");
@@ -95,10 +95,13 @@ fn defaults_for_all_clears_own_override() {
         t.contains("[defaults.\"com.apple.dock\"]\ntilesize = 36"),
         "{t}"
     );
-    assert!(!t.contains("tilesize = 48"), "own override is gone: {t}");
+    assert!(
+        !t.contains("tilesize = 48"),
+        "own override has been removed: {t}"
+    );
     assert!(
         t.contains("[machine.Air]"),
-        "the machine section stays: {t}"
+        "the machine section remains: {t}"
     );
     assert!(t.contains("tilesize = 64"), "other Macs keep theirs: {t}");
     all_in_sync(&sys, "defaults");
@@ -151,7 +154,7 @@ fn defaults_absent_only_here_becomes_reset() {
         t.contains("[machine.Air.defaults_reset]\n\"com.apple.finder\" = [\"ShowPathbar\"]"),
         "{t}"
     );
-    assert!(t.contains("ShowPathbar = true"), "shared stays: {t}");
+    assert!(t.contains("ShowPathbar = true"), "shared remains: {t}");
     all_in_sync(&sys, "defaults");
     let air = desired(&sys, "Air");
     assert!(!air
@@ -196,7 +199,7 @@ fn packages_add_and_remove_only_here() {
     assert!(t.contains("formulae = [\"-wget\", \"rust\"]"), "{t}");
     assert!(
         t.contains("[packages]\nformulae = [\"gh\", \"wget\"]"),
-        "shared stays: {t}"
+        "shared remains: {t}"
     );
     all_in_sync(&sys, "packages");
     assert!(desired(&sys, "Mini").formulae.contains(&"wget".to_string()));
@@ -873,7 +876,7 @@ fn a_package_move_into_a_profile_names_the_macs_that_lose_it() {
     assert!(res.is_ok(), "{res:?}");
     assert!(!air.contains(&"jq".to_string()) && !pro.contains(&"jq".to_string()));
     assert!(
-        notes.contains("Air, Pro no longer get it"),
+        notes.contains("Air, Pro no longer receive it"),
         "the note has to name the Macs that lose jq:\n{notes}"
     );
 }
@@ -901,7 +904,7 @@ fn moving_an_absolute_home_path_does_not_count_as_a_change() {
     );
     assert!(
         res.is_ok(),
-        "the value on this Mac stays /Users/test/Desktop; only its spelling in the repo changes: {:#}",
+        "the value on this Mac remains /Users/test/Desktop; only its spelling in the repo changes: {:#}",
         res.unwrap_err()
     );
 }
@@ -1411,7 +1414,7 @@ fn one_capture_reaches_what_a_second_one_would() {
     assert_eq!(
         seen[0].0,
         vec![("files/home/.gitconfig".to_string(), "Air v2\n".to_string())],
-        "Pro uses the shared layer, so once the hidden copy in profile:dev is gone, profile:work can go too"
+        "Pro uses the shared layer, so once the hidden copy in profile:dev has been removed, profile:work can go too"
     );
 }
 
@@ -1527,7 +1530,7 @@ fn an_app_capture_into_a_profile_goes_through_when_another_mac_has_its_own_domai
     );
     assert!(
         res.is_ok(),
-        "Pro and Mini use profile:work; each gets k = 2 in the domain it already has, yet: {}",
+        "Pro and Mini use profile:work; each receives k = 2 in the domain it already has, yet: {}",
         res.unwrap_err()
     );
     assert_eq!(
@@ -1570,7 +1573,7 @@ fn a_mode_captured_into_its_own_layer_is_not_refused() {
     let res = capture_as(&sys, "Air", Some("files"), None, CaptureOptions::default());
     assert!(
         res.is_ok(),
-        "the mode came from profile:dev and goes back there; Mini uses profile:dev and gets this Mac's 644, yet: {}",
+        "the mode came from profile:dev and goes back there; Mini uses profile:dev and receives this Mac's 644, yet: {}",
         res.unwrap_err()
     );
 }
@@ -2455,7 +2458,7 @@ fn a_mac_keeps_its_value_when_a_kept_profile_sits_between() {
         .unwrap();
     let notes = done.notes.join("\n");
     assert!(
-        notes.contains("machine:Air above it stays as well"),
+        notes.contains("machine:Air above it remains as well"),
         "{notes}"
     );
 }
@@ -2682,7 +2685,7 @@ fn a_refused_capture_writes_no_repo_files() {
     assert_eq!(
         sys.file_text(Path::new("/repo/files/home/.zshrc")).unwrap(),
         "repo version\n",
-        "the error says nothing was saved, but the repo copy was already overwritten: {err:#}"
+        "the error shows nothing was saved, but the repo copy was already overwritten: {err:#}"
     );
 }
 

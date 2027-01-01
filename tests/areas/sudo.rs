@@ -431,7 +431,7 @@ fn touch_id_questions_scenario() {
 #[test]
 fn turning_touch_id_off_shows_what_goes_and_asks() {
     let out = printed!("touch_id_questions_scenario");
-    assert!(out.contains("sudo_local goes"), "{out}");
+    assert!(out.contains("sudo_local is deleted"), "{out}");
     assert!(
         out.contains("touch_id = false in machine:TestMac of heimr.toml"),
         "{out}"
@@ -452,7 +452,7 @@ fn half_done(on: bool, step: &str) {
         false => "# mine\n".to_string(),
     };
     sys.set_file_after(TEE, Path::new(LOCAL), new.as_bytes());
-    sys.set_output_full(step, 1, "", "chown: disk says no\n");
+    sys.set_output_full(step, 1, "", "chown: disk shows no\n");
     assert_eq!(switch(&sys, on, true), 1);
     let kept = config(&sys);
     if on {
@@ -504,11 +504,11 @@ fn heimr_says_before_macos_asks_what_a_later_yes_does() {
     let start = out.find("if macOS asks").unwrap();
     let parts: Vec<&str> = out[start..].split("====").collect();
     let later =
-        "if you stop heimr before that and allow it later, macOS makes the change all the same";
+        "if heimr is stopped before the answer and the permission is given later, macOS still makes the change";
     for (part, back) in [(parts[0], true), (parts[1], false)] {
         let (before, _) = part.split_once("MACOS ASKS").unwrap();
         assert!(before.contains(later), "{part}");
-        let way = "and `heimr sudo off` takes it back";
+        let way = "and `heimr sudo off` reverts it";
         assert_eq!(before.contains(way), back, "{part}");
     }
 }
@@ -537,7 +537,7 @@ fn a_failed_owner_or_mode_does_not_turn_the_answer_around() {
     ] {
         assert!(off.contains(part), "{part}: {off}");
     }
-    assert!(!off.contains("stays on"), "{off}");
+    assert!(!off.contains("remains on"), "{off}");
     assert!(!off.contains("chown root"), "{off}");
 }
 
@@ -579,14 +579,14 @@ fn a_refusal_macos_remembers_names_the_command_that_brings_the_question_back() {
         format!("`{reset} com.apple.Terminal`"),
         format!("`{reset} com.googlecode.iterm2`"),
         format!("`{reset}` makes it ask again, for every app"),
-        "removing /etc/pam.d/sudo_local failed (exit 1): tee: /etc/pam.d/sudo_local: Operation not permitted; macOS may have been told not to let".into(),
+        "removing /etc/pam.d/sudo_local failed (exit 1): tee: /etc/pam.d/sudo_local: Operation not permitted; macOS may be configured not to let".into(),
         "once nothing is in the way, `heimr sudo on` tries again".into(),
-        "the file changed all the same".into(),
+        "the file was changed anyway".into(),
     ] {
         assert!(out.contains(&part), "{part}: {out}");
     }
     assert_eq!(
-        out.matches("Touch ID for sudo stays on").count(),
+        out.matches("Touch ID for sudo remains on").count(),
         2,
         "{out}"
     );

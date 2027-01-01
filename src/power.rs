@@ -391,7 +391,7 @@ fn tell(mac: &Mac, seen: &str) {
     let o = ui::out();
     let text = match (console, background) {
         ("root" | "", true) => "up at the login window; the background agent runs there".to_string(),
-        ("root" | "", false) => "up at the login window; no heimr agent runs there until someone logs in or heimr agent install --background sets one up".to_string(),
+        ("root" | "", false) => "up at the login window; no heimr agent runs there until a user logs in or heimr agent install --background sets one up".to_string(),
         (user, _) => format!("up, {user} is logged in at the screen"),
     };
     ui::mark(Mark::Ok, &format!("{}  {}", mac.name, o.dim(&text)));
@@ -421,14 +421,14 @@ impl Asked {
         let again = format!("`heimr fleet unlock --machines {}`", shell_quote(&mac.name));
         Some(match self {
             Asked::NoPassword => format!(
-                "let nobody in with a password; after several wrong ones a Mac takes none for a while, so wait a few minutes before {again} asks once more"
+                "accepted no password; after several wrong ones a Mac accepts none for a while, so wait a few minutes before {again} asks again"
             ),
             Asked::OtherHostKey => format!(
-                "shows another host key than the one in ~/{UNLOCK_HOSTS}, so ssh asked for no password; only if you know why it changed, `ssh-keygen -R {} -f ~/{UNLOCK_HOSTS}` drops the old one, and {again} asks about the new one",
+                "shows another host key than the one in ~/{UNLOCK_HOSTS}, so ssh asked for no password; only if the reason for the change is known, `ssh-keygen -R {} -f ~/{UNLOCK_HOSTS}` drops the old one, and {again} asks about the new one",
                 unlock_alias(&mac.name)
             ),
             Asked::NoHostKey => format!(
-                "has a host key nobody confirmed, so ssh asked for no password; {again} shows it again"
+                "has a host key that was not confirmed, so ssh asked for no password; {again} shows it again"
             ),
             Asked::Runs | Asked::Opened | Asked::Unclear => return None,
         })
@@ -671,7 +671,7 @@ fn restart_one(ctx: &Ctx, mac: &Mac, wait: u64) -> Result<Restarted> {
         ui::mark(
             Mark::Warn,
             &format!(
-                "{}  the connection ended before the restart was confirmed; `heimr fleet unlock --machines {}` says whether the Mac is up, and opens it if it waits for FileVault",
+                "{}  the connection ended before the restart was confirmed; `heimr fleet unlock --machines {}` shows whether the Mac is up, and opens it if it waits for FileVault",
                 mac.name,
                 shell_quote(&mac.name)
             ),
@@ -754,8 +754,8 @@ pub fn restart(ctx: &Ctx, only: Option<&str>, yes: bool, wait: u64) -> Result<i3
     let what = match (unclear, one) {
         (0, true) => format!("{away} {of} restarted but is not back yet"),
         (0, false) => format!("{away} {of} restarted but are not back yet"),
-        (_, true) => format!("heimr cannot tell whether {unclear} {of} restarts"),
-        (_, false) => format!("heimr cannot tell whether {unclear} {of} restart"),
+        (_, true) => format!("heimr cannot determine whether {unclear} {of} restarts"),
+        (_, false) => format!("heimr cannot determine whether {unclear} {of} restart"),
     };
     let not = if failed > 0 {
         format!("; {failed} not restarted")

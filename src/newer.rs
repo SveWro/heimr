@@ -451,7 +451,7 @@ fn npm_unknown(p: &Package, newer: Option<String>) -> String {
             "{newer} is out, but {unknown}, so {version} was withdrawn or came from somewhere else; `npm install -g {name}@{newer}` replaces it"
         ),
         None => format!(
-            "{unknown}, so {version} was withdrawn, came from somewhere else, or the registry wants a login"
+            "{unknown}, so {version} was withdrawn, came from somewhere else, or the registry requires a login"
         ),
     }
 }

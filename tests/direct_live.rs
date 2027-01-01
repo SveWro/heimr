@@ -798,7 +798,7 @@ fn a_second_connection_waits_for_nobody() {
     drop(leaving.stdout.take());
     let end = Instant::now() + Duration::from_secs(30);
     while world.dir.join("t-state/direct-request.json").exists() {
-        assert!(Instant::now() < end, "the request of a gone caller stays");
+        assert!(Instant::now() < end, "the request of a gone caller remains");
         std::thread::sleep(Duration::from_millis(100));
     }
     let _ = leaving.wait();
@@ -831,7 +831,7 @@ fn a_mac_the_canary_held_back_cannot_be_handed_the_request() {
     };
     let (code, out) = apply("Gone,T");
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("got no request"), "{out}");
+    assert!(out.contains("received no request"), "{out}");
     let flat = |out: &str| out.split_whitespace().collect::<Vec<_>>().join(" ");
     let same =
         format!("fleet apply --machines Gone --yes --new --areas dock --wait 60 --key {control}");
@@ -870,7 +870,7 @@ fn a_mac_the_canary_held_back_cannot_be_handed_the_request() {
     assert!(first["seq"].as_u64() < second["seq"].as_u64());
     assert_eq!(first["at"], second["at"]);
     let (code, out) = apply("T");
-    assert_eq!(code, 0, "the numbers go on where they were: {out}");
+    assert_eq!(code, 0, "the numbers continue where they were: {out}");
 }
 
 #[test]
@@ -1141,7 +1141,7 @@ fn a_renamed_mac_that_has_not_followed_answers_with_the_way_to_the_new_name() {
     ];
     let (code, out) = world.heimr("c", &fleet);
     assert_eq!(code, 1, "{out}");
-    let told = "it is meant for New, and that Mac goes by T; if New is its new name, run heimr sync and heimr machine rename T New --follow there";
+    let told = "it is meant for New, and that Mac uses the name T; if New is its new name, run heimr sync and heimr machine rename T New --follow there";
     assert!(flat(&out).contains(told), "{out}");
 }
 
@@ -1190,7 +1190,7 @@ fn undo_with_direct_looks_first_and_takes_back_the_run_it_showed() {
     assert_eq!(world.setting(), 1);
     let (code, out) = world.direct("undo");
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("took back 1"), "{out}");
+    assert!(out.contains("reverted 1"), "{out}");
     assert_eq!(world.setting(), 7);
 }
 
@@ -1221,7 +1221,10 @@ fn a_forged_or_stale_undo_changes_nothing() {
     let other = undo(serde_json::json!({ "T": 5 }));
     let answer = world.deliver(&world.signed(&other));
     let report = answer["report"].as_str().unwrap();
-    assert!(report.contains("look again before you undo"), "{report}");
+    assert!(
+        report.contains("check the recorded runs before undoing"),
+        "{report}"
+    );
     assert_eq!(world.setting(), 1);
 }
 
@@ -1322,7 +1325,7 @@ fn a_rollout_through_the_repository_goes_on_only_after_a_real_success() {
     world.heimr("t", &["agent", "run"]);
     let (code, out) = world.rollout(&["continue", "--yes"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("T applied 1, taken back since"), "{out}");
+    assert!(out.contains("T applied 1, reverted since"), "{out}");
 
     let later = world.wants(3);
     assert_ne!(later, commit);
@@ -1374,7 +1377,7 @@ fn a_rollout_with_direct_reaches_one_wave_at_a_time() {
     let (code, out) = world.rollout(&start);
     assert_eq!(code, 0, "{out}");
     assert_eq!(world.setting(), 2);
-    assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+    assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
     assert!(!world.dir.join("got-gone").exists());
     let (code, out) = world.rollout(&["continue", "--yes"]);
     assert_eq!(code, 1, "{out}");
@@ -1429,8 +1432,8 @@ fn a_request_in_doubt_says_what_lies_in_its_place() {
     let world = World::with_a_setting("in-place");
     world.wants(2);
     let unread = "the branch with the requests could not be read again afterwards";
-    let other = "another request for T lies there by now";
-    let gone = "the request that lay there for T before is gone";
+    let other = "another request for T is now stored there";
+    let gone = "the request that lay there for T before has been removed";
     for (how, shown) in [("other", other), ("empty", gone), ("unread", unread)] {
         world.breaks("");
         world.through_the_repository("plan");
@@ -1438,7 +1441,7 @@ fn a_request_in_doubt_says_what_lies_in_its_place() {
         let (code, out) = world.through_the_repository("plan");
         assert_eq!(code, 1, "{how}: {out}");
         assert!(
-            out.contains("cannot tell whether the plan request"),
+            out.contains("cannot determine whether the plan request"),
             "{out}"
         );
         for why in [unread, other, gone] {
@@ -1448,7 +1451,10 @@ fn a_request_in_doubt_says_what_lies_in_its_place() {
     world.breaks("other");
     let (code, out) = world.begins();
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("cannot tell whether the request"), "{out}");
+    assert!(
+        out.contains("cannot determine whether the request"),
+        "{out}"
+    );
     assert!(out.contains(other), "{out}");
 }
 
@@ -1487,7 +1493,7 @@ fn a_request_that_never_landed_leaves_no_rollout_behind() {
     assert!(out.contains("No rollout has been started here"), "{out}");
     let (code, out) = world.through_the_repository("apply");
     assert_eq!(code, 1, "{out}");
-    assert!(!out.contains("cannot tell"), "{out}");
+    assert!(!out.contains("cannot determine"), "{out}");
     world.heimr("t", &["agent", "run"]);
     assert_eq!(world.setting(), 1, "{}", world.log());
 }
@@ -1499,12 +1505,15 @@ fn a_request_nobody_can_look_up_stays_in_the_rollout_and_can_be_asked_again() {
     world.breaks("unread");
     let (code, out) = world.through_the_repository("apply");
     assert_eq!(code, 1, "{out}");
-    let said = "cannot tell whether the apply request was sent";
+    let said = "cannot determine whether the apply request was sent";
     assert!(out.contains(said), "{out}");
     let _ = std::fs::remove_file(world.dir.join("pushed"));
     let (code, out) = world.begins();
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("cannot tell whether the request"), "{out}");
+    assert!(
+        out.contains("cannot determine whether the request"),
+        "{out}"
+    );
     let (code, out) = world.rollout(&["status"]);
     assert_eq!(code, 1, "{out}");
     assert!(out.contains("T no answer; the connection broke"), "{out}");
@@ -1536,7 +1545,7 @@ fn asking_again_after_a_break_applies_once() {
     world.heimr("t", &["agent", "run"]);
     let (code, out) = world.rollout(&["status"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+    assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
     let (code, out) = world.through_the_repository("apply");
     assert_eq!(code, 0, "{out}");
     world.heimr("t", &["agent", "run"]);
@@ -1600,14 +1609,14 @@ fn an_undo_after_a_second_request_for_the_same_commit_stops_the_rollout() {
         let (code, out) = world.rollout(&["status"]);
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("T applied 1 in an earlier run"), "{out}");
-        assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+        assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
         let (code, out) = world.heimr("t", &["undo", "--yes"]);
         assert_eq!((code, world.setting()), (0, 1), "{out}");
         world.heimr("t", &["agent", "run"]);
         for args in [&["status"][..], &["continue", "--yes"]] {
             let (code, out) = world.rollout(args);
             assert_eq!(code, 1, "{out}");
-            let back = "T applied 1 in an earlier run, taken back since";
+            let back = "T applied 1 in an earlier run, reverted since";
             assert!(out.contains(back), "{out}");
         }
     }
@@ -1636,7 +1645,7 @@ fn a_second_request_that_finds_only_what_was_left_does_not_fail_the_wave() {
     assert_eq!(code, 0, "{out}");
     let state = "T applied 1 in an earlier run, 1 left there";
     assert!(out.contains(state), "{out}");
-    assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+    assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
 }
 
 #[test]
@@ -1659,7 +1668,7 @@ fn a_commit_the_agent_applied_by_itself_can_be_taken_back_too() {
     world.heimr("t", &["agent", "run"]);
     let (code, out) = world.rollout(&["status"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("taken back since"), "{out}");
+    assert!(out.contains("reverted since"), "{out}");
 }
 
 #[test]
@@ -1690,9 +1699,9 @@ fn a_commit_taken_back_before_remote_control_ended_goes_no_further() {
         assert!(flat(&out).contains("stopped reporting"), "{out}");
         let (code, out) = world.rollout(&["status"]);
         assert_eq!(code, i32::from(undo), "{out}");
-        assert_eq!(out.contains("taken back since"), undo, "{out}");
+        assert_eq!(out.contains("reverted since"), undo, "{out}");
         let (_, out) = world.rollout(&["continue", "--yes"]);
-        assert_eq!(out.contains("wave 2 of 2 gets commit"), !undo, "{out}");
+        assert_eq!(out.contains("wave 2 of 2 receives commit"), !undo, "{out}");
     }
 }
 
@@ -1719,7 +1728,7 @@ fn a_commit_taken_back_before_the_second_request_does_not_count_as_applied() {
     world.asks_again(false);
     let (code, out) = world.rollout(&["status"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+    assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
 }
 
 #[test]
@@ -1746,7 +1755,7 @@ fn a_wave_that_applied_nothing_because_of_a_conflict_goes_no_further() {
     let (code, out) = world.rollout(&["status"]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("T nothing to apply"), "{out}");
-    assert!(out.contains("Wave 1 of 2 went through"), "{out}");
+    assert!(out.contains("Wave 1 of 2 was completed"), "{out}");
 }
 
 #[test]
@@ -1886,7 +1895,11 @@ fn the_agent_waits_while_a_rebase_or_a_bisect_is_not_finished() {
     }
     git(&["checkout", "--quiet", &seed]);
     world.heimr("t", &["agent", "run"]);
-    assert_eq!(world.setting(), 1, "a commit checked out on purpose counts");
+    assert_eq!(
+        world.setting(),
+        1,
+        "a commit checked out intentionally counts"
+    );
 }
 
 impl World {
@@ -1945,7 +1958,7 @@ fn a_foreign_report_is_replaced_even_after_a_push_that_failed() {
     let tip = || world.git("origin.git", &["rev-parse", REPORTS_OF_T]);
     let ours = tip();
     world.heimr("t", &["agent", "run"]);
-    assert_eq!(tip(), ours, "an unchanged report stays");
+    assert_eq!(tip(), ours, "an unchanged report remains");
     world.plants("heimr/reports/T", &["foreign"]);
     let foreign = tip();
     world.breaks("offline");
@@ -2364,7 +2377,7 @@ fn a_secret_on_the_other_mac_stays_out_of_answers_reports_and_commits() {
     ask(
         "changed in the repository",
         &["apply"],
-        "while a person is at this Mac",
+        "while a user is at this Mac",
     );
     let there = world.dir.join("t-state/home/.npmrc");
     std::fs::write(&there, format!("{}copy={VALUE}\n", world.npmrc())).unwrap();

@@ -293,10 +293,10 @@ fn files_remove_refuses_a_linked_machine_folder() {
     let _ = std::fs::remove_dir_all(&root);
     assert!(
         removed.is_err(),
-        "files_remove went through the link: {removed:?}"
+        "files_remove was completed the link: {removed:?}"
     );
     let Err(err) = named else {
-        panic!("files_remove --to machine:Air went through the link");
+        panic!("files_remove --to machine:Air was completed the link");
     };
     assert!(format!("{err:#}").contains("symbolic link"), "{err:#}");
     assert!(survived, "the file outside the repository was deleted");
@@ -555,7 +555,10 @@ fn a_linked_machine_folder_is_left_out_and_no_copy_is_said_to_be_gone() {
         out.contains("so heimr skips the files of machine:Air"),
         "{out}"
     );
-    assert!(!out.contains("the copy in machine:Air is gone"), "{out}");
+    assert!(
+        !out.contains("the copy in machine:Air has been removed"),
+        "{out}"
+    );
 }
 
 #[test]

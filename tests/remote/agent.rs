@@ -825,7 +825,10 @@ fn the_agent_names_the_section_the_repo_does_not_list() {
         Some("Pro".into()),
         Some(PathBuf::from("/state.json")),
     );
-    assert!(explicit.is_err(), "an explicit unknown name stays an error");
+    assert!(
+        explicit.is_err(),
+        "an explicit unknown name remains an error"
+    );
 }
 
 #[test]
@@ -1455,7 +1458,7 @@ fn a_head_behind_the_last_checked_commit_stops_the_agent() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n.as_str().unwrap_or("").contains("went back behind")),
+            .any(|n| n.as_str().unwrap_or("").contains("is now behind")),
         "{r}"
     );
 }
@@ -1500,7 +1503,7 @@ fn a_rewritten_history_passes_only_with_a_newer_signed_head() {
         agent::save_policy(&ctx, &signed_policy()).unwrap();
         agent::run(&ctx, &mut state, true).unwrap();
         let notes = report(&sys)["notes"].to_string();
-        assert_eq!(notes.contains("went back behind"), !passes, "{notes}");
+        assert_eq!(notes.contains("is now behind"), !passes, "{notes}");
     }
 }
 
@@ -1700,8 +1703,11 @@ fn repo_targets_scenario() {
 fn notification_targets_from_the_repo_need_a_person() {
     let out = printed!("repo_targets_scenario");
     assert!(out.contains("https://ntfy.example/topic"), "{out}");
-    assert!(out.contains("reports go nowhere for now"), "{out}");
-    assert!(out.contains("no flag answers that"), "{out}");
+    assert!(
+        out.contains("reports are not sent anywhere at present"),
+        "{out}"
+    );
+    assert!(out.contains("no option answers that question"), "{out}");
     assert!(out.contains("targets 0"), "{out}");
 }
 
@@ -2026,7 +2032,7 @@ fn overdue_status_scenario() {
 fn agent_status_says_when_the_agent_seems_to_have_stopped() {
     let out = printed!("overdue_status_scenario");
     assert!(out.contains("the agent has stopped"), "{out}");
-    assert!(!out.contains("went through"), "{out}");
+    assert!(!out.contains("was completed"), "{out}");
 }
 
 #[test]
@@ -2070,7 +2076,7 @@ fn held_status_scenario() {
 fn agent_status_names_the_entries_it_holds_back_and_the_way_to_allow_them() {
     let out = printed!("held_status_scenario");
     let runs: Vec<&str> = out.split("NEXT").collect();
-    let held = "held for a person: com.googlecode.iterm2 k, Stats update";
+    let held = "held for a user: com.googlecode.iterm2 k, Stats update";
     assert!(runs[0].contains(held), "{out}");
     let way = "heimr agent install --domains 'com.apple.*,NSGlobalDomain,com.googlecode.iterm2,eu.exelban.Stats'";
     assert!(out.contains(way), "{out}");
@@ -2078,10 +2084,10 @@ fn agent_status_names_the_entries_it_holds_back_and_the_way_to_allow_them() {
     assert!(out.contains(way), "{out}");
     assert_eq!(out.matches("install --domains").count(), 2, "{out}");
     assert!(
-        runs[2].contains("held for a person: desktop picture"),
+        runs[2].contains("held for a user: desktop picture"),
         "{out}"
     );
-    assert!(!runs[3].contains("held for a person:"), "{out}");
+    assert!(!runs[3].contains("held for a user:"), "{out}");
 }
 
 #[test]
@@ -2118,12 +2124,12 @@ fn agent_status_names_what_the_last_run_could_not_read() {
         "{out}"
     );
     assert!(
-        with.contains("went through, but not everything could be read."),
+        with.contains("was completed, but not everything could be read."),
         "{out}"
     );
     assert!(!with.contains("[ok]"), "{out}");
     assert!(!without.contains("could not be read"), "{out}");
-    assert!(without.contains("went through."), "{out}");
+    assert!(without.contains("was completed."), "{out}");
 }
 
 #[test]
@@ -2352,7 +2358,10 @@ fn the_agent_reports_an_upstream_branch_that_went_back() {
     agent::run(&ctx, &mut state, true).unwrap();
     let r = report(&sys);
     let notes = r["notes"].to_string();
-    assert!(notes.contains("went back from 9f9f9f9f to 0a1b2c3d"), "{r}");
+    assert!(
+        notes.contains("moved back from 9f9f9f9f to 0a1b2c3d"),
+        "{r}"
+    );
     assert_eq!(
         sys.file_text(Path::new("/state.upstream")).as_deref(),
         Some("9f9f9f9f9f9f\n0a1b2c3d4e5f\n")
@@ -2365,7 +2374,7 @@ fn the_agent_reports_an_upstream_branch_that_went_back() {
     agent::run(&ctx, &mut state, true).unwrap();
     let again = report(&sys)["notes"].to_string();
     assert!(
-        again.contains("went back from 9f9f9f9f to 0a1b2c3d"),
+        again.contains("moved back from 9f9f9f9f to 0a1b2c3d"),
         "{again}"
     );
     sys.set_output(
@@ -2547,7 +2556,7 @@ fn an_agent_switched_off_in_system_settings_scenario() {
 #[test]
 fn an_agent_switched_off_in_system_settings_is_named() {
     let out = printed!("an_agent_switched_off_in_system_settings_scenario");
-    assert!(!out.contains("went through"), "{out}");
+    assert!(!out.contains("was completed"), "{out}");
     assert_eq!(out.matches("Login Items").count(), 2, "{out}");
 }
 
@@ -2836,7 +2845,7 @@ fn agent_status_says_that_no_agent_runs_whether_it_has_a_report_or_not() {
         let said = part(name);
         assert!(said.contains("No agent is installed on this Mac."), "{out}");
         assert!(said.contains("exit 0"), "{out}");
-        assert!(!said.contains("went through"), "{out}");
+        assert!(!said.contains("was completed"), "{out}");
     }
     for name in ["off false", "off true"] {
         assert!(part(name).contains("macOS does not run it"), "{out}");

@@ -150,7 +150,7 @@ impl Note {
         };
         let plans: Vec<String> = plans.iter().map(|p| shell_quote(p)).collect();
         anyhow::anyhow!(
-            "heimr had staged files for a commit that did not go through, and Git no longer knows what was staged before that, so nothing was committed; `git -C {} {how} -- {}` takes {} back out and leaves the files as they are, and then `heimr commit` goes on",
+            "heimr had staged files for a commit that failed, and Git no longer knows what was staged before that, so nothing was committed; `git -C {} {how} -- {}` unstages {} and leaves the files unchanged, and then `heimr commit` continues",
             toplevel(ctx),
             plans.join(" "),
             crate::agent::listing(files)
@@ -172,7 +172,7 @@ impl Note {
             _ => ("are", "them"),
         };
         ui::warn(&format!(
-            "{} {are} in the last commit, although heimr had refused {them} because of a value that looks secret; the history keeps that value even if a later commit takes it out, so replace it where it came from",
+            "{} {are} in the last commit, although heimr had refused {them} because of a value that looks secret; the history keeps that value even if a later commit removes it, so replace it where it came from",
             held.join(", ")
         ));
     }
@@ -203,7 +203,7 @@ fn take_out(ctx: &Ctx, to: &str, files: &[String]) -> Result<()> {
     let out = fed(ctx, &[&["reset", "-q", to][..], &from].concat(), &specs)?;
     if !out.ok() {
         bail!(
-            "heimr had staged {} for a commit that did not go through, and Git did not take that back out, so nothing was committed: {}",
+            "heimr had staged {} for a commit that failed, and Git did not unstage the files, so nothing was committed: {}",
             files.join(", "),
             said(&out)
         );
@@ -244,7 +244,7 @@ pub(super) fn tell(ctx: &Ctx, mut taken: Vec<String>) {
     taken.retain(|file| !again.contains(file));
     if !taken.is_empty() {
         ui::note(&format!(
-            "heimr had staged {} for a commit that did not go through and took {} back out",
+            "heimr had staged {} for a commit that failed and unstaged {}",
             taken.join(", "),
             if taken.len() == 1 { "it" } else { "them" }
         ));

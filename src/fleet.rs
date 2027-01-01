@@ -198,7 +198,7 @@ pub fn host_key_why(target: &str, stderr: &str) -> Option<String> {
 const FOREIGN_LINE: usize = 300;
 
 const UNLOCKS: &str =
-    "a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it";
+    "a Mac that waits for its FileVault password gives the same answer, and heimr fleet unlock opens it";
 
 fn unreachable_why(target: &str, stderr: &str) -> String {
     if let Some(why) = host_key_why(target, stderr) {
@@ -413,7 +413,10 @@ fn asked_summary(answered: &[&Counts], unaddressed: usize, plan: bool) -> (Mark,
 
 fn elsewhere_text(count: usize) -> String {
     let get = if count == 1 { "does" } else { "do" };
-    format!("{} {get} not get the commits of this Mac.", machines(count))
+    format!(
+        "{} {get} not receive the commits of this Mac.",
+        machines(count)
+    )
 }
 
 fn machines(k: usize) -> String {
@@ -557,7 +560,7 @@ fn unpushed_text(unpushed: &Unpushed) -> (String, &'static str, &'static str) {
         Unpushed::BranchGone(gone) => (
             format!("{commits}, and its branch {gone}, {end}"),
             "heimr sync",
-            "says how to follow a renamed branch",
+            "shows how to follow a renamed branch",
         ),
     }
 }
@@ -604,7 +607,7 @@ impl Stuck {
 
     fn or_left_out(mut self, machine: &str, there: &str) -> Self {
         let out = format!(
-            "; if it should stay on {there}, --except {} leaves it out",
+            "; if it should remain on {there}, --except {} leaves it out",
             shell_quote(machine)
         );
         self.way.iter_mut().for_each(|way| way.push_str(&out));
@@ -636,7 +639,7 @@ enum Synced {
 }
 
 const NO_COMMITS: &str =
-    "has no Git working copy, so heimr cannot tell whether the commits of this Mac are there";
+    "has no Git working copy, so heimr cannot determine whether the commits of this Mac are there";
 
 fn sync_failed(why: &str) -> String {
     format!("works with the commit it has, because heimr sync failed there: {why}")
@@ -1413,7 +1416,9 @@ fn run_named(answer: &Output) -> Option<Option<u64>> {
 
 fn left_unread(answer: &Output) -> Option<String> {
     if answer.code == commands::ONLY_UNREADABLE {
-        return Some("applied; some entries were left out, heimr status there says why".into());
+        return Some(
+            "applied; some entries were left out, heimr status there shows the reason".into(),
+        );
     }
     let last = told(answer);
     let reasons = commands::REASONS_ABOVE.iter();
@@ -1421,7 +1426,7 @@ fn left_unread(answer: &Output) -> Option<String> {
         .copied()
         .find_map(|end| last.strip_suffix('.')?.strip_suffix(end));
     let here = match start {
-        Some(start) => format!("{start}, and heimr status on that Mac says why."),
+        Some(start) => format!("{start}, and heimr status on that Mac shows the reason."),
         None => last.clone(),
     };
     if last.starts_with("Nothing to apply; ")
@@ -1480,8 +1485,8 @@ fn left_undone(rights: Option<String>, answer: &Output) -> Option<String> {
     let asks = areas::headless::ASKS_FOR_A_PASSWORD;
     let for_a_password = asks.split_once(';').map_or(asks, |(said, _)| said);
     let at_the_screen = [
-        (for_a_password, "automatic login asks for the password of its account, so somebody has to run heimr apply headless --all in a terminal at the screen of that Mac, outside tmux"),
-        (areas::default_apps::OVER_SSH, "macOS asks at the screen before it changes a default app, so somebody has to run heimr apply default_apps at that Mac"),
+        (for_a_password, "automatic login asks for the password of its account, so a user has to run heimr apply headless --all in a terminal at the screen of that Mac, outside tmux"),
+        (areas::default_apps::OVER_SSH, "macOS asks at the screen before it changes a default app, so a user has to run heimr apply default_apps at that Mac"),
     ];
     let times = at_the_screen.map(|(said, why)| (stdout.matches(said).count(), why));
     let asked: usize = times.iter().map(|(count, _)| count).sum();
@@ -1515,7 +1520,7 @@ fn undone_besides(answer: &Output, asked: Option<usize>) -> Option<String> {
     let others = missed.unwrap_or(0).saturating_sub(asked?) + differ;
     (others > 0).then(|| {
         format!(
-            "{} did not go through there either, and heimr status on that Mac says why",
+            "{} could not be applied there either, and heimr status on that Mac shows the reason",
             n(others, "other entry", "other entries")
         )
     })
@@ -1526,7 +1531,9 @@ fn missing_rights(root: &Root, answer: &Output) -> Option<&'static str> {
     let said = |text: &str| stdout.contains(text) || answer.stderr.contains(text);
     let asks = said("needs administrator rights; heimr apply in a terminal asks for them");
     if said("rights, and none were given") || (asks && matches!(root, Root::Once(_))) {
-        return Some("that Mac got no administrator rights, so the password was missing or wrong");
+        return Some(
+            "administrator rights were not granted on that Mac, so the password was missing or wrong",
+        );
     }
     if said("sudo needs root; run") {
         return Some(
@@ -1640,19 +1647,20 @@ fn refresh_copy(ctx: &Ctx, job: &Job, binary: Option<&[u8]>) -> Option<Note> {
     let had = probe.version.clone().unwrap_or_else(|| "none".into());
     if let Some(system) = probe.other_system() {
         return Some(Note::plain(format!(
-            "the heimr copy there stays at {had}, because that machine runs {system}"
+            "the heimr copy there remains at {had}, because that machine runs {system}"
         )));
     }
     if !probe.fits() {
         return Some(Note::plain(format!(
-            "the heimr copy on that Mac stays at {had}, because that Mac is {} and this heimr is built for {}",
+            "the heimr copy on that Mac remains at {had}, because that Mac is {} and this heimr is built for {}",
             probe.arch,
             setup::own_arch()
         )));
     }
     let Some(binary) = binary else {
         return Some(Note::failed(
-            "this heimr could not read its own executable, so the copy there stays as it is".into(),
+            "this heimr could not read its own executable, so the copy there remains unchanged"
+                .into(),
         ));
     };
     let command = setup::copy_command(&ctx.machine);
@@ -2020,7 +2028,10 @@ pub(crate) fn stuck_in_overview(m: &str, r: &agent::Report) -> Option<String> {
 
 fn works_apart(m: &str, stuck: Stuck) -> String {
     if stuck.why.starts_with(agent::FETCH_FAILS) {
-        return stuck.with_way(format!("{m} gets no new commits, because {}", stuck.why));
+        return stuck.with_way(format!(
+            "{m} receives no new commits, because {}",
+            stuck.why
+        ));
     }
     stuck.with_way(format!(
         "{m} works with other commits than the repository, because {}",
@@ -2058,7 +2069,7 @@ pub(crate) fn secrets_note(m: &str, r: &Report) -> Option<String> {
 
 pub(crate) fn over_ssh_note(m: &str, r: &Report) -> Option<String> {
     r.over_ssh.then(|| {
-        format!("{m}: this is its last answer over SSH, because its report in the repository is older or missing; if that stays, {m} cannot push its reports or someone put an old one back")
+        format!("{m}: this is its last answer over SSH, because its report in the repository is older or missing; if this persists, {m} cannot push its reports or an old one was put back")
     })
 }
 
@@ -2094,11 +2105,11 @@ fn stuck_done(count: usize, unfetched: usize) -> i32 {
     ui::done(
         Mark::Warn,
         &if unfetched == count {
-            let get = if count == 1 { "gets" } else { "get" };
+            let get = if count == 1 { "receives" } else { "receive" };
             format!("{} {get} no new commits.", machines(count))
         } else if unfetched > 0 {
             format!(
-                "{count} machines work with other commits than the repository or get no new ones."
+                "{count} machines work with other commits than the repository or receive no new ones."
             )
         } else if count == 1 {
             "1 machine works with other commits than the repository.".to_string()
@@ -2232,7 +2243,7 @@ fn pull_problem(asked: usize, doubtful: usize, failed: usize, stale: usize) -> O
         ui::done(
             Mark::Fail,
             &format!(
-                "{} of {} last reported a failed run; the last column says why.",
+                "{} of {} last reported a failed run; the last column shows the reason.",
                 failed,
                 machines(asked)
             ),
@@ -2243,7 +2254,7 @@ fn pull_problem(asked: usize, doubtful: usize, failed: usize, stale: usize) -> O
         ui::done(
             Mark::Warn,
             &format!(
-                "{} not updated for too long; it may be offline, or a client is holding an old report back. A Mac that was replaced or got a new logic board needs `heimr agent install` there once.",
+                "{} not updated for too long; it may be offline, or a client is holding an old report back. A Mac that was replaced or has a new logic board needs `heimr agent install` there once.",
                 if stale == 1 {
                     "1 report was".to_string()
                 } else {
@@ -2338,7 +2349,7 @@ pub fn ask_pull(
     ui::mark(
         Mark::Step,
         &format!(
-            "Asked {} for {command}; the request stays valid until {}.",
+            "Asked {} for {command}; the request remains valid until {}.",
             machines.join(", "),
             agent::local_time(sent.req.expires)
         ),
@@ -2372,7 +2383,7 @@ fn may_have_arrived(machines: &[String], sent: &Sent, why: &remote::Doubt) -> i3
         machine_readable::no_answer(m, &why.broke);
     }
     ui::failure(&ui::Failure {
-        what: format!("heimr cannot tell whether the {command} request was sent"),
+        what: format!("heimr cannot determine whether the {command} request was sent"),
         why: vec![
             why.broke.clone(),
             why.after.clone(),
@@ -2410,7 +2421,9 @@ fn no_request_note(ctx: &Ctx, m: &str, why: &str) {
     if switched_off_for_all(ctx) {
         ui::mark(
             Mark::Warn,
-            &format!("{OFF_FOR_ALL} keeps remote control off on every Mac, so {m} gets no request"),
+            &format!(
+                "{OFF_FOR_ALL} keeps remote control off on every Mac, so {m} receives no request"
+            ),
         );
     } else {
         ui::mark(Mark::Warn, why);
@@ -2430,7 +2443,7 @@ fn without_stopped(
     let (stopped, rest): (Vec<String>, Vec<String>) = machines.into_iter().partition(off);
     for m in &stopped {
         let why = format!(
-            "remote control is off on {m}, so it gets no request; heimr remote setup on that Mac switches it on"
+            "remote control is off on {m}, so it receives no request; heimr remote setup on that Mac switches it on"
         );
         no_request_note(ctx, m, &why);
     }
@@ -2444,7 +2457,7 @@ fn without_stopped(
     let (never, rest): (Vec<String>, Vec<String>) = rest.into_iter().partition(unknown);
     for m in &never {
         let why = format!(
-            "{m} has never reported through the repository, so it gets no request; `{} {}` sets it up",
+            "{m} has never reported through the repository, so it receives no request; `{} {}` sets it up",
             ui::with_prefix("heimr fleet add"),
             quoted_names(&[m])
         );
@@ -2462,7 +2475,7 @@ fn without_renamed(machines: Vec<String>, look: &remote::Look) -> Vec<String> {
         _ => None,
     };
     for (m, why) in machines.iter().filter_map(|m| Some((m, old(m)?))) {
-        let why = format!("{m} gets no request: {why}");
+        let why = format!("{m} receives no request: {why}");
         machine_readable::not_asked(m, &why);
         ui::mark(Mark::Warn, &why);
     }
@@ -2482,7 +2495,7 @@ fn note_apart(machines: &[String], look: &remote::Look) {
 
 fn without_held(machines: Vec<String>, sent: &Sent, command: &str) -> Vec<String> {
     for (m, waiting) in &sent.held {
-        let why = format!("{m} may not have taken its {waiting} request yet, so it gets no {command} request; try again after it has answered the {waiting}");
+        let why = format!("{m} may not have taken its {waiting} request yet, so it receives no {command} request; try again after it has answered the {waiting}");
         machine_readable::not_asked(m, &why);
         ui::mark(Mark::Warn, &why);
     }
@@ -2526,11 +2539,11 @@ fn silence(look: &remote::Look, machine: &str, wait: u64) -> String {
 fn asleep_note(req: &Request) {
     ui::blank();
     ui::note(&format!(
-        "a Mac that is asleep picks the request up when it wakes, until {}; {} shows its answer",
+        "a Mac that is asleep processes the request when it wakes, until {}; {} shows its answer",
         agent::local_time(req.expires),
         ui::with_prefix("heimr fleet status")
     ));
-    ui::note("a Mac that does not allow the key this Mac signs with, or whose permission ran out, says so only at its next regular agent run; heimr remote status on that Mac shows both");
+    ui::note("a Mac that does not allow the key this Mac signs with, or whose permission ran out, reports this only at its next regular agent run; heimr remote status on that Mac shows both");
 }
 
 struct Replies<'a> {
@@ -2563,7 +2576,7 @@ fn concluded((mark, mut text, code): (Mark, String, i32), left_out: usize) -> i3
         ui::done(mark, &text);
         return code;
     }
-    text.push_str(&format!(" {} got no request.", machines(left_out)));
+    text.push_str(&format!(" {} received no request.", machines(left_out)));
     ui::done(Mark::Warn, &text);
     1
 }
@@ -2741,7 +2754,7 @@ fn too_old_for(a: &Answer) -> Option<String> {
     let why = a.reason.as_deref()?;
     let unknown = why.contains("is not a request heimr knows") || why.contains("unknown field");
     (a.outcome == "refused" && unknown).then(|| {
-        "refused: the heimr there is older and does not know this request; update it there first"
+        "refused: the heimr there is older and does not support this request; update it there first"
             .into()
     })
 }
@@ -2761,7 +2774,7 @@ fn answer_line(a: &Answer) -> String {
         "apply" if a.applied.is_empty() => NOTHING_TO_APPLY.into(),
         "apply" => format!("applied {}", a.applied.len()),
         "undo" if a.applied.is_empty() => remote::NOTHING_TO_UNDO.into(),
-        "undo" => format!("took back {}", a.applied.len()),
+        "undo" => format!("reverted {}", a.applied.len()),
         "upgrade" if a.applied.is_empty() => "nothing upgraded".into(),
         "upgrade" => format!("upgraded {}", a.applied.len()),
         _ => a.lines.first().cloned().unwrap_or_default(),
@@ -2823,7 +2836,7 @@ fn show_answers(replies: &Replies) -> i32 {
         let text = if request.command == "doctor" {
             format!("Problems on {bad} of {}{later}.", machines(asked))
         } else {
-            format!("{bad} of {} did not go through{later}.", machines(asked))
+            format!("{bad} of {} did not succeed{later}.", machines(asked))
         };
         ui::done(Mark::Fail, &text);
         return 1;
@@ -2834,7 +2847,7 @@ fn show_answers(replies: &Replies) -> i32 {
     }
     let text = match request.command.as_str() {
         "apply" => format!("Done on {}: {changed} applied", machines(good)),
-        "undo" => format!("Done on {}: {changed} taken back", machines(good)),
+        "undo" => format!("Done on {}: {changed} reverted", machines(good)),
         "upgrade" => format!("Done on {}: {changed} upgraded", machines(good)),
         _ => format!("No problem on {}", machines(good)),
     };
@@ -2951,7 +2964,7 @@ pub fn confirm_needed(only: Option<&str>, command: &str, extra: &str, why: &str)
     ui::failure(&ui::Failure {
         what: match command {
             "upgrade" => "Nothing upgraded".into(),
-            "undo" => "Nothing taken back".into(),
+            "undo" => "Nothing reverted".into(),
             _ => "Nothing applied".into(),
         },
         why: vec![why.to_string()],

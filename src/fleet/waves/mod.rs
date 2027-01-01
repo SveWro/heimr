@@ -88,7 +88,7 @@ fn show_waves(ctx: &Ctx, book: &Book) {
     }
     ui::table(&table);
     ui::note(&format!(
-        "every wave gets commit {}, {}",
+        "every wave receives commit {}, {}",
         book.short(),
         by(book.terms.way)
     ));
@@ -192,7 +192,7 @@ pub fn start(ctx: &Ctx, only: Option<&str>, plan: &Plan, mut terms: Terms) -> Re
         sent?;
         ui::done(
             Mark::Warn,
-            "No Mac of the first wave got a request, so no rollout is open.",
+            "No Mac of the first wave received a request, so no rollout is open.",
         );
         return Ok(1);
     }
@@ -248,7 +248,7 @@ fn conclude(book: &Book) -> i32 {
             count => format!(", {count} skipped"),
         };
         let place = book.place().replacen('w', "W", 1);
-        ui::done(Mark::Ok, &format!("{place} went through{without}."));
+        ui::done(Mark::Ok, &format!("{place} was completed{without}."));
         next_hint(book);
         return 0;
     }
@@ -284,9 +284,13 @@ fn taken_back(book: &Book, waiting: &[String]) -> Option<String> {
     let unsure = back.iter().any(|m| book.macs[*m].unsure);
     (!back.is_empty()).then(|| {
         format!(
-            "{} {} commit {} back, so the rollout stays at {}.",
+            "{} {} commit {}, so the rollout remains at {}.",
             back.join(", "),
-            if unsure { "may have taken" } else { "took" },
+            if unsure {
+                "may have reverted"
+            } else {
+                "reverted"
+            },
             book.short(),
             book.place()
         )
@@ -302,13 +306,13 @@ fn blocked(book: &Book, waiting: &[String]) {
                 STOP.to_string(),
                 "ends it, so that another commit can go out".to_string(),
             ),
-            (skip, "goes on without them".to_string()),
+            (skip, "continues without them".to_string()),
         ]);
     }
     ui::done(
         Mark::Warn,
         &format!(
-            "{} of {} in {} did not report success, so the rollout stays there.",
+            "{} of {} in {} did not report success, so the rollout remains there.",
             waiting.len(),
             machines(book.wave().len()),
             book.place()
@@ -316,7 +320,7 @@ fn blocked(book: &Book, waiting: &[String]) {
     );
     ui::hints(&[
         (format!("{CONTINUE} --retry"), "asks them again".to_string()),
-        (skip, "goes on without them".to_string()),
+        (skip, "continues without them".to_string()),
         (STOP.to_string(), "ends it".to_string()),
     ]);
 }
@@ -330,7 +334,7 @@ fn moved_on(ctx: &Ctx, book: &Book) -> Result<bool> {
     ui::failure(&ui::Failure {
         what: "Nothing sent".into(),
         why: vec![format!(
-            "the repository is at commit {there} now, and this rollout is for {}; a Mac applies only the commit its repository is at, so the next wave would not get what the first one got",
+            "the repository is at commit {there} now, and this rollout is for {}; a Mac applies only the commit its repository is at, so the next wave would not receive what the first one received",
             book.short()
         )],
         commands: vec![STOP.into(), "heimr fleet rollout start --first 1".into()],
@@ -357,7 +361,7 @@ fn skip(book: &mut Book, names: &[String]) -> Result<()> {
         };
         if mac.may_still_run(now) && book.terms.way == Way::Repository {
             ui::note(&format!(
-                "{m} may still apply when it wakes, because its request stays valid until {}",
+                "{m} may still apply when it wakes, because its request remains valid until {}",
                 agent::local_time(mac.expires)
             ));
         }
@@ -439,12 +443,12 @@ fn go_to(ctx: &Ctx, mut book: Book, to: &[String], next: &Next) -> Result<i32> {
         return Ok(1);
     }
     ui::note(&format!(
-        "{} gets commit {}, {}",
+        "{} receives commit {}, {}",
         book.place(),
         book.short(),
         by(book.terms.way)
     ));
-    let question = format!("Go on with {}?", to.join(", "));
+    let question = format!("Continue with {}?", to.join(", "));
     let again = format!("{CONTINUE}{}", next.again);
     if let Some(code) = agreed(ctx, (next.yes, &again), &question)? {
         return Ok(code);
@@ -524,7 +528,7 @@ pub fn status(ctx: &Ctx) -> Result<i32> {
         )
     });
     ui::done(Mark::Warn, &text);
-    ui::hint(CONTINUE, "says how to go on");
+    ui::hint(CONTINUE, "shows how to continue");
     Ok(1)
 }
 
@@ -547,7 +551,7 @@ pub fn stop(ctx: &Ctx) -> Result<i32> {
     let still: Vec<&str> = book.macs.keys().filter(open).map(String::as_str).collect();
     if !still.is_empty() && book.terms.way == Way::Repository {
         ui::note(&format!(
-            "stopping takes no request back, so {} may still apply this commit",
+            "stopping withdraws no request, so {} may still apply this commit",
             still.join(", ")
         ));
     }
@@ -555,7 +559,7 @@ pub fn stop(ctx: &Ctx) -> Result<i32> {
     if book.macs.values().any(|m| m.turn == Turn::Done) {
         ui::hint(
             "heimr fleet undo",
-            "takes the last apply back on the Macs you name",
+            "reverts the last apply on the Macs given with --machines",
         );
     }
     Ok(0)

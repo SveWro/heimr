@@ -12,7 +12,7 @@ pub(super) struct Setup<'a, 'b> {
 }
 
 const OLD_REPORT: &str =
-    "the old report stays there until `heimr fleet remove` runs on the Mac that controls this one";
+    "the old report remains there until `heimr fleet remove` runs on the Mac that controls this one";
 const OURS: &str = "heimr namespaces=\"git\" ";
 
 pub(crate) fn granted_keys(ctx: &Ctx) -> Vec<Key> {
@@ -107,7 +107,11 @@ impl<'a, 'b> Setup<'a, 'b> {
                     "{} heimr wrote to {} {}",
                     n(self.lines, "line", "lines"),
                     ui::tilde(&ctx.home, path),
-                    if self.lines == 1 { "goes" } else { "go" }
+                    if self.lines == 1 {
+                        "is removed"
+                    } else {
+                        "are removed"
+                    }
                 ),
             ));
         }
@@ -120,7 +124,7 @@ impl<'a, 'b> Setup<'a, 'b> {
     fn tell_what_stays(&self) {
         if let Some(key) = &self.in_use {
             ui::note(&format!(
-                "{} stays, because the agent on this Mac uses it; for a new one, run `heimr agent uninstall` first and then the same command again",
+                "{} remains, because the agent on this Mac uses it; for a new one, run `heimr agent uninstall` first and then the same command again",
                 ui::tilde(&self.ctx.home, &key.path)
             ));
         }
@@ -173,7 +177,7 @@ impl<'a, 'b> Setup<'a, 'b> {
                 return Ok(true);
             }
         }
-        ui::warn(&format!("the keys stay, because the last report of this Mac is not in the repository; the same command tries that again, and `{}` deletes the keys all the same; {OLD_REPORT}", all_the_same(ctx, asked)));
+        ui::warn(&format!("the keys remain, because the last report of this Mac is not in the repository; the same command tries that again, and `{}` deletes the keys anyway; {OLD_REPORT}", all_the_same(ctx, asked)));
         Ok(false)
     }
 
@@ -267,7 +271,7 @@ fn all_the_same(ctx: &Ctx, asked: Forget) -> String {
 fn wanted(ctx: &Ctx, asked: Forget) -> Result<bool> {
     if !ctx.sys.person(ctx.interactive) {
         ui::failure(&ui::Failure {
-            what: "The keys and lines stay".into(),
+            what: "The keys and lines remain".into(),
             why: vec![
                 "heimr asks before it deletes them, and there is no terminal to ask in".into(),
             ],
@@ -278,7 +282,7 @@ fn wanted(ctx: &Ctx, asked: Forget) -> Result<bool> {
     let answer = ctx.sys.ask("Delete them? y yes, n no", "no")?;
     let yes = answer.is_some_and(|a| ui::is_yes(&a));
     if !yes {
-        ui::note("the keys and lines stay");
+        ui::note("the keys and lines remain");
     }
     Ok(yes)
 }

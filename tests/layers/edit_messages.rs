@@ -136,7 +136,7 @@ fn add_says_when_this_mac_excludes_the_package() {
     let out = printed!("add_excluded_scenario");
     let parts: Vec<&str> = out.split("THIRD").collect();
     assert_eq!(
-        out.matches("machine:Air excludes it, so this Mac does not get it")
+        out.matches("machine:Air excludes it, so this Mac does not receive it")
             .count(),
         3,
         "{out}"

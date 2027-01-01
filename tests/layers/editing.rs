@@ -550,7 +550,7 @@ fn a_refused_capture_says_when_only_the_login_would_change() {
         .yes(true);
     let (area, key) = (Some("defaults"), Some("dev.t/k"));
     let err = commands::capture_to(&ctx, &mut state, area, key, options)
-        .expect_err("Pro would get another login");
+        .expect_err("Pro would receive another login");
     let text = format!("{err:#}");
     assert!(
         text.contains("; the login in https://***@reg.example/x differs"),
@@ -581,7 +581,7 @@ fn a_reset_that_another_mac_would_undo_is_refused() {
             .to(Some("profile:dev"))
             .yes(true),
     )
-    .expect_err("Pro would get a third value");
+    .expect_err("Pro would receive a third value");
     assert!(err.to_string().contains("Pro would get 1"), "{err:#}");
     assert_eq!(text(&sys), before, "nothing was saved");
     assert_eq!(

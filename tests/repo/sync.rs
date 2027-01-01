@@ -1030,7 +1030,7 @@ fn a_setting_this_mac_had_removed_itself_is_not_named_as_taken_out() {
         w.git(&pro, &["commit", "-qam", "more"]);
         let out = ok(w.heimr(&pro, "Pro", &["sync", "--prefer", "remote"]));
         assert_eq!(w.file("Pro", "heimr.toml"), w.remote_config(), "{out}");
-        let told = "--prefer remote took appearance.accent out of heimr.toml";
+        let told = "--prefer remote removed appearance.accent from heimr.toml";
         assert_eq!(out.contains(told), !removed, "{out}");
     }
 }
@@ -1060,7 +1060,7 @@ fn a_profile_that_undoes_a_setting_names_both_and_what_the_choice_took_out() {
         let o = w.heimr(&pro, "Pro", &[way, vec!["--prefer", side]].concat());
         let out = text(&o);
         assert!(o.status.success(), "{out}");
-        let went = format!("--prefer {side} took {gone} out of heimr.toml");
+        let went = format!("--prefer {side} removed {gone} from heimr.toml");
         assert!(out.contains(&went) && out.contains("2 entries"), "{out}");
     }
 }
@@ -1079,7 +1079,7 @@ fn what_a_choice_takes_out_is_named_with_the_new_name_of_a_mac() {
     ok(w.heimr(&pro, "Pro", &["profile", "assign", "work", "Mini"]));
     ok(w.heimr(&pro, "Pro", &["commit"]));
     let out = ok(w.heimr(&pro, "Pro", &["sync", "--prefer", "remote"]));
-    let went = "--prefer remote took machine.Studio.profiles out of heimr.toml";
+    let went = "--prefer remote removed machine.Studio.profiles from heimr.toml";
     assert!(out.contains(went), "{out}");
 }
 
@@ -2096,7 +2096,7 @@ fn prefer_remote_names_values_that_gave_way_even_when_other_commits_remain() {
     assert!(now.contains("a = 3") && now.contains("b = 2"), "{now}");
     assert!(
         out.contains("--prefer remote kept"),
-        "a = 2 was dropped for origin/main's a = 3, sync does not say so:\n{out}\n{}",
+        "a = 2 was dropped for origin/main's a = 3, sync does not report so:\n{out}\n{}",
         log(&w, &pro)
     );
 }
@@ -3241,7 +3241,7 @@ fn a_heimr_toml_that_cannot_be_written_ends_the_rebase() {
         if stuck {
             assert!(status.contains("rebase in progress"), "{status}");
             assert!(!said.contains("nothing was changed"), "{said}");
-            assert!(said.contains("rebase --abort` goes back"), "{said}");
+            assert!(said.contains("rebase --abort` returns"), "{said}");
         } else {
             assert!(!status.contains("rebase in progress"), "{status}");
             assert!(said.contains("nothing was changed"), "{said}");
@@ -3300,7 +3300,7 @@ fn a_merge_resolved_by_hand_survives_the_next_push() {
 
 #[test]
 fn a_merge_that_cannot_go_on_top_stays_as_it_was() {
-    let w = World::new("hand-merge-stays");
+    let w = World::new("hand-merge-remains");
     let (air, pro) = (w.mac("Air"), w.mac("Pro"));
     merged_by_hand(&w);
     w.edit("Pro", "a = 1\n", "a = 3\n");
@@ -3512,7 +3512,7 @@ fn a_mac_that_requires_signed_commits_does_not_follow_the_remote_back() {
     let o = w.heimr(&pro, "Pro", &["sync"]);
     let said = text(&o);
     assert!(!o.status.success(), "{said}");
-    assert!(said.contains("went back"), "{said}");
+    assert!(said.contains("moved back"), "{said}");
     assert_eq!(w.git(&pro, &["rev-parse", "HEAD"]).trim(), tip);
 }
 
@@ -3562,7 +3562,7 @@ fn a_newer_signed_commit_leads_out_of_a_rewritten_branch() {
     let o = w.heimr(&pro, "Pro", &["sync"]);
     let said = text(&o);
     assert!(!o.status.success(), "{said}");
-    assert!(said.contains("went back"), "{said}");
+    assert!(said.contains("moved back"), "{said}");
     assert_eq!(w.git(&pro, &["rev-parse", "HEAD"]), now);
 }
 
@@ -3707,7 +3707,7 @@ fn a_tap_follows_the_top_of_a_repository_with_a_subfolder() {
 #[test]
 fn own_commits_stay_when_the_remote_took_one_back() {
     for replacement in [true, false] {
-        let w = World::new(&format!("own-stay-{replacement}"));
+        let w = World::new(&format!("own-remain-{replacement}"));
         let (air, pro) = (w.mac("Air"), w.mac("Pro"));
         w.put("Pro", "mine.txt", "0\n");
         taken_back(&w, replacement);

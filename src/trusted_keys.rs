@@ -134,7 +134,7 @@ fn rows(held: &[Held], blobs: &[String], left: &str) -> Vec<(String, String)> {
         none if none.is_empty() => left.to_string(),
         some => some,
     };
-    vec![("goes".into(), shown(true)), ("stays".into(), stays)]
+    vec![("removed".into(), shown(true)), ("remaining".into(), stays)]
 }
 
 fn write_kept(ctx: &Ctx, path: &Path, held: &[Held], blobs: &[String]) -> Result<bool> {
@@ -290,7 +290,7 @@ pub fn remove_commits(ctx: &Ctx, remove: &Remove) -> Result<i32> {
     shown.push(("file".into(), ui::tilde(&ctx.home, &path)));
     ui::facts(&shown);
     ui::blank();
-    ui::note("if the newest commit is signed by it, the agent applies nothing until one signed by a key that stays arrives");
+    ui::note("if the newest commit is signed by it, the agent applies nothing until one signed by a key that remains arrives");
     still_sends(ctx, &held, &blobs);
     let command = again("heimr agent signers", remove.keys);
     if !remove.yes && !crate::machines::agreed(ctx, "Stop taking commits signed by it?", &command)?

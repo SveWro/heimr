@@ -798,11 +798,11 @@ fn the_remembered_state_belongs_to_one_mac() {
     assert!(written_as(&sys, "Air", true, false));
     assert!(
         !written_as(&sys, "Mini", false, true),
-        "a command that writes under another name leaves it alone"
+        "a command that writes under another name leaves it unchanged"
     );
     assert!(
         written_as(&sys, "Mini", false, false),
-        "a Mac that got a new name goes on with it"
+        "a Mac that received a new name continues with it"
     );
     assert!(!written_as(&sys, "Air", true, false));
     let state = State::load(&sys, Path::new("/state.json")).unwrap();
@@ -848,7 +848,7 @@ fn a_whole_status_forgets_what_the_repo_no_longer_lists() {
     commands::status(&ctx, &mut state, Some("defaults"), None, options).unwrap();
     assert!(
         state.get("defaults/dev.test/gone").is_some(),
-        "a status of one area leaves the rest alone"
+        "a status of one area leaves the rest unchanged"
     );
     commands::status(&ctx, &mut state, None, None, options).unwrap();
     assert_eq!(state.get("defaults/dev.test/gone"), None);
@@ -997,7 +997,7 @@ fn an_unreadable_state_file_says_that_it_can_go() {
         panic!("the file is not JSON");
     };
     assert!(
-        format!("{err:#}").contains("so you can delete it"),
+        format!("{err:#}").contains("so it can be deleted"),
         "{err:#}"
     );
 }
@@ -1022,7 +1022,7 @@ fn a_command_that_only_reads_goes_on_when_the_state_file_cannot_be_written() {
     let (_, mut state) = load(&sys);
     sys.add_symlink(Path::new("/state.json.tmp"), b"elsewhere");
     state.set("defaults/dev.test/a", "i:2".into());
-    assert!(state.save(&sys).is_err(), "a command that writes says so");
+    assert!(state.save(&sys).is_err(), "a command that writes shows so");
     let mut reading = State::load_unlocked(&sys, Path::new("/state.json")).unwrap();
     reading.set("defaults/dev.test/a", "i:2".into());
     reading.save(&sys).unwrap();

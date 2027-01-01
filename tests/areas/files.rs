@@ -1520,7 +1520,7 @@ fn a_login_file_with_a_variable_asks_for_a_new_heimr() {
             let from = flat.split_once(&format!("{command} {rel} ")).unwrap().1;
             let (told, config) = from.split_once("wrote ").unwrap();
             let raised = config.starts_with("[heimr] requires = \"0.4.0\"");
-            let why = format!("heimr.toml now says requires = \"0.4.0\", because an older heimr takes the variable or command in ~/{rel} for a login and refuses the file");
+            let why = format!("heimr.toml now contains requires = \"0.4.0\", because an older heimr takes the variable or command in ~/{rel} for a login and refuses the file");
             let login = rel != ".zshrc";
             assert_eq!((raised, told.contains(&why)), (login, login), "{out}");
         }
@@ -1789,7 +1789,7 @@ fn a_quiet_capture_says_which_files_it_did_not_take() {
         "{out}"
     );
     assert!(out.contains("warning: ~/.netrc"), "{out}");
-    assert!(out.contains("the notes above say why"), "{out}");
+    assert!(out.contains("the notes above show the reason"), "{out}");
 }
 
 #[test]
@@ -2432,7 +2432,7 @@ fn a_refusal_of_the_trash_is_told_with_its_reason_only() {
         let told = heimr::trash::put_copy(&ctx, mac, b"x\n").unwrap_err();
         assert_eq!(
             format!("{told:#}"),
-            format!("a copy of ~/.oldrc did not go to the Trash{why}")
+            format!("a copy of ~/.oldrc was not moved to the Trash{why}")
         );
     }
 }
@@ -2448,7 +2448,7 @@ fn a_file_that_does_not_reach_the_trash_keeps_its_copy() {
         ..Default::default()
     };
     let why = edit::files_remove_and(&ctx, &mut state, "~/.oldrc", wish);
-    assert!(format!("{:#}", why.unwrap_err()).contains("did not go to the Trash"));
+    assert!(format!("{:#}", why.unwrap_err()).contains("was not moved to the Trash"));
     assert_eq!(oldrc(&sys), (true, true));
 }
 

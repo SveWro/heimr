@@ -94,7 +94,7 @@ fn the_rollout_stops_starting_machines_after_enough_failures() {
 
     let (_, results, halted) = shown_in_order(&jobs, rollout(1, 0, Some(3)), &[2, 3]);
     assert!(results.iter().all(Option::is_some));
-    assert_eq!(halted, None, "two failures stay under a limit of three");
+    assert_eq!(halted, None, "two failures remain under a limit of three");
 
     let (_, results, halted) = shown_in_order(&jobs, rollout(1, 0, None), &[1, 2, 3, 4, 5]);
     assert!(
@@ -154,7 +154,7 @@ fn a_canary_that_fails_over_ssh_leaves_the_other_macs_alone() {
         &ssh(&ctx, "B", "me@b", "apply --yes"),
         1,
         "applying\n",
-        "FAIL brew is gone\n",
+        "FAIL brew has been removed\n",
     );
     for (m, t) in [("C", "me@c"), ("D", "me@d")] {
         sys.set_output(&ssh(&ctx, m, t, "apply --yes"), 0, "Applied 1 change.\n");
@@ -173,7 +173,7 @@ fn a_canary_that_fails_over_ssh_leaves_the_other_macs_alone() {
         .file_text(&fleet::log_path(&ctx, "B"))
         .expect("the whole answer of B is kept");
     assert!(log.contains("exit 1"), "{log}");
-    assert!(log.contains("FAIL brew is gone"), "{log}");
+    assert!(log.contains("FAIL brew has been removed"), "{log}");
     assert!(log.contains("ssh me@b -- heimr apply --yes"), "{log}");
     assert!(log.ends_with('\n'));
     assert_eq!(
@@ -296,8 +296,8 @@ fn a_mac_that_leaves_entries_alone_does_not_stop_the_rollout() {
     let said =
         crate::support::printed!("a_mac_that_leaves_entries_alone_does_not_stop_the_rollout");
     for line in [
-        "warning: B  Applied 1 of 1. 1 entry was left out, and heimr status on that Mac says why.\n",
-        "warning: C  Nothing to apply; 2 entries were left out, and heimr status on that Mac says why.\n",
+        "warning: B  Applied 1 of 1. 1 entry was left out, and heimr status on that Mac shows the reason.\n",
+        "warning: C  Nothing to apply; 2 entries were left out, and heimr status on that Mac shows the reason.\n",
         "exit 0\n",
     ] {
         assert!(said.contains(line), "{line} in\n{said}");
@@ -383,7 +383,8 @@ fn entries_a_mac_cannot_read_do_not_stop_the_rollout_in_a_terminal_either() {
     let ends: Vec<&str> = out.lines().filter(|l| l.starts_with("exit ")).collect();
     let (good, bad) = ("exit 0, C true", "exit 1, C false");
     assert_eq!(ends, [good, good, bad], "{out}");
-    let line = "warning: B  applied; some entries were left out, heimr status there says why\n";
+    let line =
+        "warning: B  applied; some entries were left out, heimr status there shows the reason\n";
     assert_eq!(out.matches(line).count(), 1, "{out}");
     assert!(out.contains("B  exit 1\n"), "{out}");
 }
@@ -645,7 +646,7 @@ fn an_upgrade_over_ssh_first_replaces_a_copy_of_heimr_that_is_behind() {
     );
     assert!(
         !sys.called(&feed("me@c")),
-        "a heimr that was not copied stays"
+        "a heimr that was not copied remains"
     );
     assert!(
         !sys.called(&feed("me@d")),
@@ -910,7 +911,7 @@ fn over_ssh_a_mac_without_a_branch_is_named_and_apply_leaves_it_alone() {
     let out = crate::support::printed!("no_branch_over_ssh_scenario");
     let squeezed = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let apply = squeezed.split_once("--- apply").unwrap().1;
-    let way = "`git switch <branch>` in the repository on that Mac goes back to one";
+    let way = "`git switch <branch>` in the repository on that Mac returns to one";
     for m in ["B", "C"] {
         let told = format!(
             "{m} works with the commit it has, because no branch is checked out there; {way}"
@@ -969,7 +970,7 @@ fn an_apply_over_ssh_names_what_else_did_not_go_through() {
     let out = crate::support::printed!("asked_for_a_password_scenario");
     let why = "exit 1: automatic login asks for the password of its account";
     assert!(out.contains(why), "{out}");
-    let one = "outside tmux; 1 other entry did not go through there either";
+    let one = "outside tmux; 1 other entry could not be applied there either";
     assert!(out.contains(one), "{out}");
 }
 
@@ -983,7 +984,8 @@ const TOUCH_ID_RIGHTS: &str =
 #[test]
 fn a_wrong_password_over_ssh_is_named_as_the_reason() {
     let out = crate::support::printed!("wrong_password_scenario");
-    let why = "exit 1: that Mac got no administrator rights, so the password was missing or wrong";
+    let why =
+        "exit 1: administrator rights were not granted on that Mac, so the password was missing or wrong";
     assert_eq!(out.matches(why).count(), 3, "{out}");
     assert!(!out.contains("--sudo"), "{out}");
 }

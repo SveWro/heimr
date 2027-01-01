@@ -245,7 +245,7 @@ fn terminal_capture_hands_the_target_this_macs_set() {
     assert_eq!(
         names,
         vec!["Basic".to_string()],
-        "the target gets this Mac's Terminal set, which Pro follows; {pro}\n{}",
+        "the target receives this Mac's Terminal set, which Pro follows; {pro}\n{}",
         text(&sys)
     );
     let (ctx, state) = load_as(&sys, "Air");
@@ -591,7 +591,7 @@ fn terminal_profiles() {
     );
     assert!(
         d.contains_key("NSWindow Frame TTWindow"),
-        "window state is left alone"
+        "window state is left unchanged"
     );
     let (ctx, mut state) = load(&sys);
     commands::capture(&ctx, &mut state, Some("terminal"), None, false).unwrap();

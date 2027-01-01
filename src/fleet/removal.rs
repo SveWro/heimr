@@ -145,30 +145,30 @@ impl Deploy {
         Some(match self {
             Deploy::Nothing => return None,
             Deploy::Listed(found, key) => format!(
-                "{:?}, {}, goes from the Git host",
+                "{:?}, {}, is deleted from the Git host",
                 found.title,
                 remote::fingerprint(key)
             ),
-            Deploy::ByHand { what, why, .. } => format!("{what} stays, because {why}"),
+            Deploy::ByHand { what, why, .. } => format!("{what} remains, because {why}"),
             Deploy::Later { what, why }
             | Deploy::Unlisted { what, why }
             | Deploy::StillListed { what, why }
             | Deploy::Unclear { what, why, .. } => {
-                format!("{what} stays for now, because {why}")
+                format!("{what} remains for now, because {why}")
             }
-            Deploy::Told { what, why } => format!("{what} counts as deleted, because you say so; heimr cannot check that itself, because {why}"),
+            Deploy::Told { what, why } => format!("{what} counts as deleted, because the user confirmed it; heimr cannot check this itself, because {why}"),
             Deploy::Unconfirmed { what, why, web } => {
                 let names = [name];
                 let command = command(&names, how, Some(web));
-                format!("{what} stays for now, because {why}; `{command}` confirms one")
+                format!("{what} remains for now, because {why}; `{command}` confirms one")
             }
-            Deploy::Shared(other) if how.key_deleted => format!("counts as deleted, because you say so, and heimr did not check that itself; {other} uses the same one and loses its access with it"),
-            Deploy::Shared(other) => format!("stays, because {other} uses the same one, so {name} can still read and write the repository"),
+            Deploy::Shared(other) if how.key_deleted => format!("counts as deleted, because the user confirmed it, and heimr did not check that itself; {other} uses the same one and loses its access with it"),
+            Deploy::Shared(other) => format!("remains, because {other} uses the same one, so {name} can still read and write the repository"),
             Deploy::Together(other) => format!("is the same one as for {other}"),
             Deploy::Unnoted { other, .. } => format!("heimr noted none for {name}, whose last report is signed with the key of {other}; if both are one Mac, there is no other one"),
             Deploy::GoesOn(other) => {
                 let both = command(&[name, other.name.as_str()], how, None);
-                format!("stays, because {}; `{both}` removes both names together", other.uses())
+                format!("remains, because {}; `{both}` removes both names together", other.uses())
             }
         })
     }
@@ -179,7 +179,7 @@ impl Name {
         let name = &self.name;
         match self.heard {
             true => format!("the same Mac also reports as {name} and uses it, so it can still read and write the repository"),
-            false => format!("{name} is the same Mac, and no report shows whether it still goes by that name and uses the key to read and write the repository"),
+            false => format!("{name} is the same Mac, and no report shows whether it still has that name and uses the key to read and write the repository"),
         }
     }
 }
@@ -244,11 +244,11 @@ impl Leaving<'_> {
         if self.keeps_its_key(how) {
             None
         } else if self.there.is_err() {
-            Some("heimr can look into the repository")
+            Some("heimr can access the repository")
         } else {
             self.keys()
                 .any(Deploy::stays_for_now)
-                .then_some("the deploy key is gone")
+                .then_some("the deploy key has been removed")
         }
     }
 
@@ -260,9 +260,9 @@ impl Leaving<'_> {
                 format!("reports signed with {print} still count until {until}")
             }
             (None, _) if !self.known || self.unfinished => return None,
-            (None, None) => "what this Mac noted about its reports goes".into(),
+            (None, None) => "what this Mac noted about its reports is deleted".into(),
             (None, Some(until)) => {
-                format!("what this Mac noted about its reports stays until {until}")
+                format!("what this Mac noted about its reports remains until {until}")
             }
         })
     }
@@ -415,7 +415,7 @@ impl Search<'_> {
             return Deploy::Later {
                 what: key_words(name, key),
                 why: format!(
-                    "heimr cannot tell whether that Mac uses it under another name: {why}"
+                    "heimr cannot determine whether that Mac uses it under another name: {why}"
                 ),
             };
         }
@@ -473,10 +473,10 @@ impl Search<'_> {
             return Some(Deploy::Unclear {
                 what,
                 why: format!(
-                    "the last report of {who} is dated {}, ahead of the clock of this Mac, so heimr cannot tell which of {name} and {other} that Mac goes by now",
+                    "the last report of {who} is dated {}, ahead of the clock of this Mac, so heimr cannot determine which of the names {name} and {other} that Mac uses now",
                     agent::local_time(at)
                 ),
-                way: format!("check the clocks of both Macs; `{both}` removes both names and the key, and `{cut}` deletes the key whatever the reports say"),
+                way: format!("check the clocks of both Macs; `{both}` removes both names and the key, and `{cut}` deletes the key regardless of the reports"),
             });
         }
         let other = first(Standing::TwoMacs)?;
@@ -521,7 +521,7 @@ fn on_the_host(name: &str, key: Option<&Key>, host: Option<DeployKeys>) -> Deplo
         return Deploy::Unconfirmed {
             what: key_words(name, Some(key)),
             why: format!(
-                "heimr sends the token only over HTTPS and only to a web address you confirmed for {}",
+                "heimr sends the token only over HTTPS and only to a web address that was confirmed for {}",
                 open.servers
             ),
             web: web.unwrap_or_else(|| "<URL>".into()),
@@ -670,18 +670,21 @@ impl Leaving<'_> {
                 let branch = remote::report_branch(self.name);
                 row(
                     "report",
-                    format!("the branch {branch} on {} goes", remote::remote_name(ctx)),
+                    format!(
+                        "the branch {branch} on {} is deleted",
+                        remote::remote_name(ctx)
+                    ),
                 );
             }
             match &there.waits {
                 Some((command, until)) => row(
                     "request",
                     format!(
-                        "the {command} request, valid until {}, goes",
+                        "the {command} request, valid until {}, is deleted",
                         agent::local_time(*until)
                     ),
                 ),
-                None if there.request => row("request", "the last request goes".into()),
+                None if there.request => row("request", "the last request is deleted".into()),
                 None => {}
             }
         }
@@ -697,11 +700,14 @@ impl Leaving<'_> {
         if let Some(log) = &self.log {
             row(
                 "log",
-                format!("{} goes to the Trash", ui::tilde(&ctx.home, log)),
+                format!("{} is moved to the Trash", ui::tilde(&ctx.home, log)),
             );
         }
         if power::knows_unlock_host(ctx, self.name).unwrap_or(false) {
-            row("unlock", "the host key for heimr fleet unlock goes".into());
+            row(
+                "unlock",
+                "the host key for heimr fleet unlock is deleted".into(),
+            );
         }
         rows
     }
@@ -709,7 +715,7 @@ impl Leaving<'_> {
     fn tell(&self, how: How) {
         if let Err(why) = &self.there {
             ui::warn(&format!(
-                "heimr could not look into the repository, so the report branch and requests of {} may stay: {why}",
+                "heimr could not access the repository, so the report branch and requests of {} may remain: {why}",
                 self.name
             ));
         }
@@ -722,7 +728,7 @@ impl Leaving<'_> {
         }
         if let Deploy::GoesOn(other) = &self.deploy {
             ui::note(&format!(
-                "{} is the same Mac under another name, so its agent and remote control stay as they are; if its reports are not trusted here yet, heimr fleet status names the command",
+                "{} is the same Mac under another name, so its agent and remote control remain unchanged; if its reports are not trusted here yet, heimr fleet status names the command",
                 other.name
             ));
             return;
@@ -748,7 +754,7 @@ impl Leaving<'_> {
             return;
         }
         ui::note(&format!(
-            "{} has not said that remote control is off there; {}",
+            "{} has not reported that remote control is off there; {}",
             self.name,
             if self.answers {
                 "it answers over SSH, so run heimr remote off on it first if no other Mac controls it, or its agent writes the report again"
@@ -814,7 +820,7 @@ impl Leaving<'_> {
     fn tell_what_stays(&self) {
         let name = self.name;
         ui::note(&format!(
-            "the setup of {name} was never finished here, so this touches only the deploy key heimr offered for it; its section and its reports stay"
+            "the setup of {name} was never finished here, so this touches only the deploy key heimr offered for it; its section and its reports remain"
         ));
         let seen = match self.reports {
             Some(false) => return,
@@ -855,7 +861,9 @@ fn still_let_in(leaving: &Leaving, why: &str, noted: bool) -> anyhow::Error {
         true => ", and heimr keeps its note of the key",
         false => "",
     };
-    anyhow::anyhow!("{why}; {there}{name} can read and write the repository until it is gone{kept}")
+    anyhow::anyhow!(
+        "{why}; {there}{name} can read and write the repository until that key has been deleted{kept}"
+    )
 }
 
 fn end_key(ctx: &Ctx, leaving: &Leaving, how: How, rest: &mut Rest) -> Vec<Step> {
@@ -950,7 +958,7 @@ fn carry(ctx: &Ctx, leaving: &Leaving, how: How, rest: &mut Rest) -> Result<()> 
             leaving::forget_all_but_the_key(ctx, name)?;
         } else if leaving.trusted.is_some() && leaving.notes_wait_until(how).is_none() {
             rest.said.push(format!(
-                "{name}: its reports still count here until the rest is gone"
+                "{name}: its reports still count here until the rest has been removed"
             ));
         }
     } else if leaving.known {
@@ -976,7 +984,7 @@ fn not_controlled(ctx: &Ctx, leaving: &Leaving) -> Result<Option<i32>> {
     let name = leaving.name;
     if let Err(why) = &leaving.there {
         return refused(ui::Failure {
-            what: format!("heimr cannot tell whether {name} is controlled from here"),
+            what: format!("heimr cannot determine whether {name} is controlled from here"),
             why: vec![
                 format!("this Mac knows nothing of it, and {why}"),
                 "nothing was changed".into(),
@@ -1072,20 +1080,20 @@ fn signs_elsewhere(ctx: &Ctx, found: &[Leaving], how: How) -> Result<Option<i32>
         .iter()
         .map(|(name, strangers)| {
             format!(
-                "reports signed with the key of {name}, {}, also came in as {}, and nothing this Mac noted says that {name} goes by another name",
+                "reports signed with the key of {name}, {}, also came in as {}, and no record on this Mac shows that {name} uses another name",
                 strangers.print,
                 agent::listing(&strangers.names)
             )
         })
         .collect();
-    why.push("if it is a Mac of yours with a new name, sync brings its section; compare the key with `heimr remote status` there and trust the new name, or remove the names together".into());
+    why.push("if it is one of the user's own Macs under a new name, sync brings its section; compare the key with `heimr remote status` there and trust the new name, or remove the names together".into());
     let who: Vec<String> = open.iter().map(|(name, _)| name.to_string()).collect();
     let who = agent::listing(&who);
-    why.push(format!("if {who} is to lose its access, --delete-key deletes its deploy key whatever the reports say"));
+    why.push(format!("if {who} is to lose its access, --delete-key deletes its deploy key regardless of the reports"));
     why.push("nothing was changed".into());
     let going: Vec<&str> = found.iter().map(|leaving| leaving.name).collect();
     refused(ui::Failure {
-        what: format!("heimr cannot tell whether {who} goes on under another name"),
+        what: format!("heimr cannot determine whether {who} continues under another name"),
         why,
         commands: ways_on(ctx, &open, &going, how),
     })
@@ -1103,8 +1111,8 @@ fn has_a_new_name(ctx: &Ctx, found: &[Leaving], how: How) -> Result<Option<i32>>
     };
     let going: Vec<&str> = found.iter().map(|leaving| leaving.name).collect();
     let mut why = vec![
-        format!("its last report says that macOS calls it {called} now; it still uses its deploy key and waits until somebody settles there which section it has"),
-        format!("`heimr fleet status` names the command for that; if {name} is to lose its access, --delete-key deletes its deploy key whatever the reports say"),
+        format!("its last report shows that macOS calls it {called} now; it still uses its deploy key and waits until its section has been settled there"),
+        format!("`heimr fleet status` names the command for that; if {name} is to lose its access, --delete-key deletes its deploy key regardless of the reports"),
         "nothing was changed".into(),
     ];
     let mut commands = vec![
@@ -1149,7 +1157,7 @@ fn show(ctx: &Ctx, found: &[Leaving], how: How) -> Result<Option<i32>> {
     let names: Vec<&str> = goes.map(|leaving| leaving.name).collect();
     if let Some(commit) = waves::open_without(ctx, &names).filter(|_| !how.keep_section) {
         ui::warn(&format!(
-            "the rollout of commit {commit} is still open, and it cannot go on once this removal is pushed; finish it first, or --keep-section leaves the section in place"
+            "the rollout of commit {commit} is still open, and it cannot continue once this removal is pushed; finish it first, or --keep-section leaves the section in place"
         ));
     }
     Ok(None)
@@ -1165,13 +1173,13 @@ impl Leaving<'_> {
             Deploy::Later { what, .. } if how.delete_key => what,
             Deploy::Unnoted { what, other } => {
                 return ui::note(&format!(
-                    "if {name} is another Mac than {other}, delete its deploy key {}; its title is {what}, unless you chose another",
+                    "if {name} is another Mac than {other}, delete its deploy key {}; its title is {what}, unless another was chosen",
                     place.words
                 ));
             }
             Deploy::Told { .. } => {
                 return ui::note(&format!(
-                    "heimr took your word that the deploy key of {name} is deleted; if it is still there, that Mac can read and write the repository"
+                    "the deploy key of {name} counts as deleted, because the user confirmed it; if it is still there, that Mac can read and write the repository"
                 ));
             }
             _ => return,
@@ -1186,7 +1194,7 @@ impl Leaving<'_> {
         let kept = self.keeps_its_key(how) || !matches!(key, Deploy::ByHand { .. });
         let say = if kept { ui::warn } else { ui::note };
         say(&format!(
-            "delete the deploy key of {name} {}, or that Mac can still read and write the repository; its title is {what}, unless you chose another{shared}",
+            "delete the deploy key of {name} {}, or that Mac can still read and write the repository; its title is {what}, unless another was chosen{shared}",
             place.words
         ));
         place.tell_doubt();
@@ -1199,16 +1207,16 @@ impl Leaving<'_> {
         };
         match key {
             Deploy::Unconfirmed { .. } | Deploy::Unlisted { .. } => ui::note(&format!(
-                "if you delete it yourself, heimr keeps its note of the key until a confirmed web address no longer lists it; `{told}` {ends} without that"
+                "if it is deleted by hand, heimr keeps its note of the key until a confirmed web address no longer lists it; `{told}` {ends} without that"
             )),
             Deploy::ByHand { no_host: true, .. } if self.unfinished => ui::note(&format!(
-                "if you delete it yourself, heimr cannot see that it is gone; `{told}` drops its note of the key then"
+                "if it is deleted by hand, heimr cannot see that it has been removed; `{told}` drops its note of the key then"
             )),
             by_hand if self.waits_for(by_hand) => ui::note(&format!(
-                "if you delete it yourself, heimr keeps its note of the key until it can see that it is gone; `{last}` looks again once gh or glab has a login or a token is set, and `{told}` {ends} without a look"
+                "if it is deleted by hand, heimr keeps its note of the key until it can see that it has been removed; `{last}` checks again once gh or glab has a login or a token is set, and `{told}` {ends} without a check"
             )),
             Deploy::ByHand { .. } if how.delete_key => ui::note(&format!(
-                "if you delete it yourself, heimr cannot see that it is gone; `{last}` {ends} then"
+                "if it is deleted by hand, heimr cannot see that it has been removed; `{last}` {ends} then"
             )),
             _ => {}
         }
@@ -1274,7 +1282,7 @@ fn tell_the_rest(ctx: &Ctx, found: &[Leaving], how: How, web: Option<&str>) {
         ui::line("  heimr uninstall");
         if leaving.heimr == Heimr::Unsaid {
             ui::line(&format!(
-                "A heimr there that is older than {} does not know the second one; heimr agent uninstall takes its agent away.",
+                "A heimr there that is older than {} does not support the second one; heimr agent uninstall removes its agent.",
                 crate::projects::SINCE
             ));
         }
@@ -1286,7 +1294,7 @@ fn wanted_names<'a>(ctx: &Ctx, names: &'a [String]) -> Result<Vec<&'a str>> {
     for name in names {
         if *name == ctx.machine {
             return Err(ui::wrong_use(format!(
-                "{name} is the Mac you are on; heimr remote off ends its remote control, and heimr uninstall takes heimr off it"
+                "{name} is this Mac; heimr remote off ends its remote control, and heimr uninstall removes heimr from it"
             )));
         }
         let option = name.starts_with('-') && !remote::trusts(ctx, name)?;
@@ -1443,7 +1451,8 @@ fn ended(done: &[&Leaving], found: &[Leaving]) -> String {
     let said = [
         named(&|l| l.known && !l.unfinished)
             .map(|names| format!("This Mac no longer controls {names}")),
-        named(&|l| !l.known).map(|names| format!("Reports and requests of {names} are gone")),
+        named(&|l| !l.known)
+            .map(|names| format!("Reports and requests of {names} have been removed")),
         named(&|l| l.unfinished && l.leaves_no_key(found))
             .map(|names| format!("No deploy key heimr offered for {names} is left")),
         named(&|l| l.unfinished && !l.leaves_no_key(found))
@@ -1478,7 +1487,7 @@ fn finish(found: &[Leaving], rest: &Rest, how: How) -> i32 {
     let files = rest.files.join(", ");
     ui::done(
         Mark::Warn,
-        &format!("{said}, but the files of {files} stay in the repository."),
+        &format!("{said}, but the files of {files} remain in the repository."),
     );
     1
 }

@@ -1463,12 +1463,16 @@ pub fn no_longer(others: &[String], losing: &[String]) -> String {
         return String::new();
     }
     if losing.len() == others.len() {
-        return "; the other Macs no longer get it".into();
+        return "; the other Macs no longer receive it".into();
     }
     format!(
         "; {} no longer {} it",
         losing.join(", "),
-        if losing.len() == 1 { "gets" } else { "get" }
+        if losing.len() == 1 {
+            "receives"
+        } else {
+            "receive"
+        }
     )
 }
 
@@ -2201,7 +2205,7 @@ pub fn ignoring_file(ctx: &Ctx, ignored: &dyn Fn(&Desired) -> bool) -> &'static 
 
 pub fn off_the_list(file: &str) -> &'static str {
     if file == crate::base::BASE_FILE {
-        "; the same entry with a - in front, under [packages] ignore in heimr.toml, takes it off that list"
+        "; the same entry with a - in front, under [packages] ignore in heimr.toml, removes it from that list"
     } else {
         ""
     }
@@ -3023,7 +3027,7 @@ fn deciding_above(
 fn blocked_note(label: &str, decider: Option<(String, bool)>) -> String {
     match decider {
         Some((layer, lists)) => format!(
-            "{label}: {layer} still {} it and wins on this Mac; removing that would change what other Macs get. `--to here` changes what this Mac uses",
+            "{label}: {layer} still {} it and wins on this Mac; removing that would change what other Macs receive. `--to here` changes what this Mac uses",
             if lists { "lists" } else { "excludes" }
         ),
         None => format!("{label}: a layer above still decides it on this Mac. `--to here` changes what this Mac uses"),
@@ -3746,7 +3750,7 @@ impl Area for Packages {
             };
             if let Some(real) = namesakes.get(&e.id) {
                 run.done.notes.push(format!(
-                    "{}: {real} is installed instead, so the entry stays in the repo; `heimr remove {name} --type {kind}` takes it out",
+                    "{}: {real} is installed instead, so the entry remains in the repo; `heimr remove {name} --type {kind}` removes it",
                     e.label
                 ));
                 run.done.left_out.push(e.key());
@@ -3755,7 +3759,7 @@ impl Area for Packages {
             if kind == PackageKind::Cargo && e.repo.is_none() {
                 if let Some(source) = foreign.get(name) {
                     run.done.notes.push(format!(
-                        "{name} stays out of the repo: {}",
+                        "{name} is not added to the repo: {}",
                         foreign_note(source)
                     ));
                     run.done.left_out.push(e.key());
@@ -4206,7 +4210,7 @@ fn new_taps_of(ctx: &Ctx, casks: &HashSet<EntryId>) -> Vec<EntryId> {
 
 pub fn needs_trust(names: &str, (tap, steps): (&str, &TrustSteps), again: &str) -> String {
     format!(
-        "{names}: Homebrew installs nothing from the tap {tap} until you trust it on this Mac; {}, then run `{}` and {again} again",
+        "{names}: Homebrew installs nothing from the tap {tap} until it is trusted on this Mac; {}, then run `{}` and {again} again",
         steps.look, steps.command
     )
 }
@@ -4278,7 +4282,7 @@ fn go_is_missing(ctx: &Ctx, names: &[&str]) -> Option<String> {
             let id = crate::output::shell_quote(&format!("formula/{go}"));
             format!("`heimr apply packages {id}` installs it first, then apply again")
         }
-        None => "`heimr add go --type formula` puts it on the list, and the next apply installs it first".into(),
+        None => "`heimr add go --type formula` adds it to the list, and the next apply installs it first".into(),
     };
     Some(format!(
         "{tools}: Go is not installed on this Mac, and only Go itself installs a tool in a certain version; {way}"
@@ -4380,14 +4384,14 @@ impl TakeoverCheck<'_> {
         if !by_hand && self.idx.is_none() {
             self.blocked.push(e.id.clone());
             return Some(format!(
-                "{tok}: {} is already there, and heimr cannot tell where it came from until brew update fetches Homebrew's index; run brew update, then apply again",
+                "{tok}: {} is already there, and heimr cannot determine where it came from until brew update fetches Homebrew's index; run brew update, then apply again",
                 at.display()
             ));
         }
         if !by_hand {
             self.blocked.push(e.id.clone());
             return Some(format!(
-                "{tok}: {} belongs to another installed package, the App Store or JetBrains Toolbox, so heimr leaves it alone",
+                "{tok}: {} belongs to another installed package, the App Store or JetBrains Toolbox, so heimr leaves it unchanged",
                 at.display()
             ));
         }
@@ -4749,14 +4753,14 @@ fn takeover_results(ctx: &Ctx, takeovers: &[Takeover], installed: &BundleRun, do
             .join(", ");
         if download_cached(ctx, &r.tok) {
             done.notes.push(format!(
-                "{}: Homebrew left {apps} as it is, {}; it takes over only the same version or an app that updates itself. Homebrew's copy is already downloaded, so `heimr apply --replace` can move the installed copy to the Trash and install Homebrew's in its place; you can also update the app by hand",
+                "{}: Homebrew left {apps} unchanged, {}; it takes over only the same version or an app that updates itself. Homebrew's copy is already downloaded, so `heimr apply --replace` can move the installed copy to the Trash and install Homebrew's in its place; the app can also be updated by hand",
                 r.tok,
                 r.summary()
             ));
             done.refused.push(r);
         } else {
             done.notes.push(format!(
-                "{}: Homebrew did not take over {apps}; {} says why",
+                "{}: Homebrew did not take over {apps}; {} shows the reason",
                 r.tok, installed.log
             ));
         }
@@ -4794,12 +4798,12 @@ fn wait_for_pushed_casks(ctx: &Ctx, keys: &mut HashSet<EntryId>, done: &mut Done
         };
         done.notes.push(if local {
             match open() {
-                Some(false) => format!("{behind}: Homebrew's copy of your tap holds another version of this cask than the last commit here, so it waits; heimr names the reason above"),
-                Some(true) => format!("{behind}: Homebrew takes your own casks from the commits in this repository, and this cask is not committed; run `heimr commit`, then apply again"),
-                None => format!("{behind}: Homebrew's copy of your tap holds another version of this cask, and git could not say whether the one here is committed; see what `git status` says in {}, then apply again", ctx.repo.display()),
+                Some(false) => format!("{behind}: Homebrew's copy of the tap holds another version of this cask than the last commit here, so it waits; heimr names the reason above"),
+                Some(true) => format!("{behind}: Homebrew reads the casks of this repository only from commits, and this cask is not committed; run `heimr commit`, then apply again"),
+                None => format!("{behind}: Homebrew's copy of the tap holds another version of this cask, and git could not determine whether the one here is committed; check the output of `git status` in {}, then apply again", ctx.repo.display()),
             }
         } else {
-            format!("{behind}: Homebrew takes your own casks from the pushed repository, and this cask is missing or different there; run `heimr commit --push`, then apply again")
+            format!("{behind}: Homebrew reads the casks of this repository only from pushed commits, and this cask is missing or different there; run `heimr commit --push`, then apply again")
         });
     }
 }
@@ -4829,7 +4833,7 @@ fn bundle_failures(keys: &HashSet<EntryId>, installed: &BundleRun, done: &mut Do
         return;
     }
     done.notes.push(format!(
-        "brew bundle install failed (exit {}) for {}; {} says why",
+        "brew bundle install failed (exit {}) for {}; {} shows the reason",
         installed.code,
         missing.join(", "),
         installed.log
@@ -4936,7 +4940,7 @@ fn install_store_apps(ctx: &Ctx, apps: Vec<StoreApp>, done: &mut Done) -> Result
         .collect();
     let ids: Vec<&str> = apps.iter().map(|a| a.id.as_str()).collect();
     if store_list(ctx).is_none_or(|l| l.is_empty()) {
-        crate::ui::note("if nobody is signed in to the App Store yet, macOS opens a window for it, and heimr waits until you are done there");
+        crate::ui::note("if no user is signed in to the App Store yet, macOS opens a window for it, and heimr waits until the login there is finished");
     }
     let first = run_store(
         ctx,

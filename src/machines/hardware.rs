@@ -50,7 +50,7 @@ pub fn number_note(ctx: &Ctx, state: &State, mac: &str) -> Option<String> {
     let open = open && who::goes_by(state.named(), &notes, &me).is_none();
     (open && only_the_number_changed(ctx, state, &me)).then(|| {
         format!(
-            "macOS calls {mac} {me} now; only the number at the end is different, so heimr goes on as {}",
+            "macOS calls {mac} {me} now; only the number at the end is different, so heimr continues as {}",
             ctx.machine
         )
     })
@@ -74,11 +74,11 @@ fn not_settled(ctx: &Ctx, state: &State) -> ui::Failure {
         false => String::new(),
     };
     ui::Failure {
-            what: format!("the agent holds back on this Mac until you say that it is {name}"),
+            what: format!("the agent changes nothing on this Mac until this Mac is confirmed as {name}"),
             why: vec![
                 on_other_hardware(name),
-                "if it is a copy, give it a name of its own in System Settings first; heimr then shows how it gets a section".into(),
-                format!("run the command if this Mac replaces {name} or got a new logic board"),
+                "if it is a copy, give it a name of its own in System Settings first; heimr then shows how to add a section for it".into(),
+                format!("run the command if this Mac replaces {name} or has a new logic board"),
             ],
             commands: vec![match another {
                 Some(owner) => follow_command(owner, name),

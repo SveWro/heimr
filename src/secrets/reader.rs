@@ -180,7 +180,7 @@ fn one_password(sys: &dyn System, r: &Reference) -> Result<Vec<u8>, Refused> {
         return Err(Refused::Gone(unknown));
     }
     Err(Refused::One(format!(
-        "op ended with code {} and gave no value for {r}; `op whoami` says whether you are signed in",
+        "op ended with code {} and gave no value for {r}; `op whoami` shows whether a user is signed in",
         out.code
     )))
 }

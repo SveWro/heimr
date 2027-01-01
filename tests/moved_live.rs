@@ -263,7 +263,7 @@ fn remote_off_says_which_permission_it_removed_when_you_stand_elsewhere() {
         ("Developer/conf", false),
         (".config/heimr/repo/files", false),
     ] {
-        let m = Mac::new("says", &[]);
+        let m = Mac::new("shows", &[]);
         std::fs::remove_file(m.repository("Developer/other", b"[machine.Air]\n")).unwrap();
         for folder in ["Developer/other/files", "Developer/conf/files"] {
             std::fs::create_dir_all(m.home(folder)).unwrap();
@@ -731,7 +731,7 @@ fn a_permission_of_a_lost_folder_goes_from_another_repository_too() {
     let (code, said) = m.at("Developer/other", &["remote", "off"]);
     assert_eq!(code, 0, "{said}");
     assert!(said.contains("Remote control is off."), "{said}");
-    assert!(said.contains("stays in its repository"), "{said}");
+    assert!(said.contains("remains in its repository"), "{said}");
     assert!(gone(&m.old_grant()));
     assert_eq!(m.reported().as_deref(), Some("settings"));
 }

@@ -532,7 +532,7 @@ fn store_again(
     let retry: Vec<runner::Item> = again.iter().map(|&i| items[i].clone()).collect();
     let names: Vec<&str> = retry.iter().map(|i| i.label.as_str()).collect();
     ui::progress(&format!(
-        "{} did not update; heimr tries once more",
+        "{} did not update; heimr tries again",
         names.join(", ")
     ));
     let second = mas_update(ctx, &retry)?;
@@ -1093,7 +1093,7 @@ fn blocked_text(source: &Source, from: &RustFrom, rest: &[&Blocked]) -> String {
             "cargo uses Homebrew's Rust here, and heimr could not read which version Homebrew offers".to_string()
         }
         (Source::Unknown(why), _) => {
-            format!("heimr cannot tell whether rustup offers Rust {want}{why}")
+            format!("heimr cannot determine whether rustup offers Rust {want}{why}")
         }
         (
             _,
@@ -1111,7 +1111,7 @@ fn blocked_text(source: &Source, from: &RustFrom, rest: &[&Blocked]) -> String {
             },
         ) => format!("rustup has no Rust {want} or newer for {t}, which cargo uses here"),
         (_, RustFrom::Rustup { toolchain: None, .. }) => {
-            "rustup does not say which toolchain cargo uses, so heimr cannot offer a newer Rust"
+            "rustup does not report which toolchain cargo uses, so heimr cannot offer a newer Rust"
                 .to_string()
         }
         (_, RustFrom::Brew(_)) => format!(
@@ -1144,7 +1144,7 @@ pub(super) fn rust_notes(
         return Vec::new();
     };
     let reasons: Vec<&str> = blocked.iter().map(|b| b.why.as_str()).collect();
-    ui::note(&format!("left as they are: {}", reasons.join("; ")));
+    ui::note(&format!("left unchanged: {}", reasons.join("; ")));
     rust_offer(ctx, rows, blocked, from)
 }
 
@@ -1480,7 +1480,7 @@ pub(super) fn own_copy(ctx: &Ctx) -> OwnCopy {
                 crate::setup::COPIED
             ),
             None if packages::from_installer(ctx.sys) => format!(
-                "it sits in {} without a cargo install record, the way the installer script leaves it; run that script again for a newer one",
+                "it is in {} without a cargo install record, the way the installer script leaves it; run that script again for a newer one",
                 ui::tilde(&ctx.home, &ctx.sys.cargo_home().join("bin"))
             ),
             None => "neither Homebrew nor cargo has a record of this copy; replace it the way it was installed".to_string(),

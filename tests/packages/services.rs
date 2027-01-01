@@ -255,7 +255,7 @@ fn prune_says_what_happens_to_services() {
     has("whole", own);
     has(
         "preview",
-        "dnsmasq runs as a service of root; stop it yourself",
+        "dnsmasq runs as a service of root; stop it by hand",
     );
     for said in [
         "[x] dnsmasq runs as a service of root\n",
@@ -266,7 +266,7 @@ fn prune_says_what_happens_to_services() {
     ] {
         assert!(out.contains(said), "{said}\n{out}");
     }
-    has("unread", "Homebrew did not say which services run");
+    has("unread", "Homebrew did not report which services run");
     has("unread", "exit 0");
     has("kept", "`brew services start redis` starts it again");
     has("kept whole", "`brew services start redis` starts it again");
@@ -304,7 +304,7 @@ fn a_declared_service_of_a_pruned_formula_scenario() {
 #[test]
 fn prune_names_the_line_of_a_service_it_leaves_in_the_repo() {
     let out = printed!("a_declared_service_of_a_pruned_formula_scenario");
-    let line = "heimr services remove redis takes it out";
+    let line = "heimr services remove redis removes it";
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(flat.matches(line).count(), 3, "{out}");
 }
@@ -330,7 +330,7 @@ fn a_homebrew_that_hangs_does_not_hold_up_prune() {
     let out = printed!("hanging_scenario");
     for words in [
         "brew services stop redis did not answer within 120 s",
-        "Homebrew did not say which services run",
+        "Homebrew did not report which services run",
     ] {
         assert!(out.contains(words), "{words}\n{out}");
     }

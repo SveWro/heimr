@@ -292,7 +292,7 @@ fn a_plan_says_where_low_power_mode_replaces_high_power_mode() {
     let out = printed!("high_power_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
-    let ends = "High Power Mode goes off";
+    let ends = "High Power Mode is switched off";
     for (at, place) in [
         (0, "on the power adapter"),
         (1, "on battery and on the power adapter"),
@@ -571,8 +571,8 @@ fn what_is_left_alone_is_not_called_unreadable() {
         "Applied 1 of 1.\n",
         "\n1 entry was left out, and the reason is above.\n",
         "\nNothing to apply; 1 entry was left out, and the reason is above.\n",
-        "1 of 2 entries in sync; 1 left alone.\n",
-        "\n1 entry left alone, nothing compared.\n",
+        "1 of 2 entries in sync; 1 left unchanged.\n",
+        "\n1 entry left out, nothing compared.\n",
     ] {
         assert!(said.contains(line), "{line} in\n{said}");
     }
@@ -722,8 +722,8 @@ fn the_plan_says_what_makes_the_mac_less_safe() {
         "switch the firewall off; sudo",
         "switch stealth mode off; sudo",
         "change the login shell; sudo",
-        "the firewall goes off, and this Mac then takes every connection",
-        "stealth mode goes off",
+        "the firewall is switched off, and this Mac then takes every connection",
+        "stealth mode is switched off",
         "starts /bin/zsh and no longer /bin/bash",
     ] {
         assert!(said.contains(words), "{words} in\n{said}");
@@ -747,7 +747,7 @@ fn undo_puts_the_values_back_as_root() {
     works(&sys, &off, ASK_FIREWALL, ALL_OFF);
     works(&sys, "/usr/bin/pmset -b sleep 1", ASK_POWER, LAPTOP);
     let before = as_root(&sys).len();
-    assert_eq!(undo(&sys, false), 1, "without a terminal it stays");
+    assert_eq!(undo(&sys, false), 1, "without a terminal it remains");
     assert_eq!(as_root(&sys).len(), before);
     assert_eq!(undo(&sys, true), 0);
     let after = as_root(&sys)[before..].to_vec();
@@ -767,7 +767,7 @@ fn undo_shows_that_the_firewall_goes_off() {
         return;
     }
     let said = printed!("undo_shows_that_the_firewall_goes_off");
-    assert!(said.contains("the firewall goes off"), "{said}");
+    assert!(said.contains("the firewall is switched off"), "{said}");
 }
 
 #[test]
@@ -1200,7 +1200,7 @@ fn the_first_setting_names_the_heimr_it_needs() {
     }
     let said = printed!("the_first_setting_names_the_heimr_it_needs");
     assert!(
-        said.contains("a heimr older than 0.4.0 does not know [system]"),
+        said.contains("a heimr older than 0.4.0 does not support [system]"),
         "{said}"
     );
 }

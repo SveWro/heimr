@@ -755,7 +755,7 @@ fn own_name_scenario() {
 #[test]
 fn a_name_that_no_longer_fits_the_computer_shows_both_ways_out() {
     let out = printed!("own_name_scenario");
-    let still = "this Mac still calls itself \"Desk\"; heimr goes by Studio";
+    let still = "this Mac still has the name \"Desk\"; heimr uses Studio";
     assert!(out.contains(still), "{out}");
     assert!(
         out.contains("sudo scutil --set ComputerName Studio"),
@@ -955,13 +955,13 @@ fn shared_folder_scenario() {
 fn a_shared_folder_is_named_with_its_other_owner() {
     let out = printed!("shared_folder_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let stays = "files/machines/studio stays, because it is also the folder of [machine.Studio]";
+    let stays = "files/machines/studio remains, because it is also the folder of [machine.Studio]";
     assert_eq!(out.matches(stays).count(), 2, "{out}");
     assert!(out.contains("copy what Spare needs"), "{out}");
     assert!(!out.contains("copy what Studio Two needs"), "{out}");
     let own = "also the files.dir of [machine.\"Studio Two\"]";
     assert!(out.contains(own), "{out}");
-    let stays = "files/machines/Desk stays, because it is also the files.dir of [machine.Mini]";
+    let stays = "files/machines/Desk remains, because it is also the files.dir of [machine.Mini]";
     assert!(out.contains(stays), "{out}");
     assert!(!out.contains("to the Trash"), "{out}");
 }
@@ -1128,13 +1128,13 @@ fn a_removal_names_the_folders_nobody_reads_any_more() {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let (desk, mini) = out.split_once("== Mini").unwrap();
     let unused =
-        "stays unused files/desk/home with 1 file, files/desk/profiles/office with 1 file ";
+        "remains unused files/desk/home with 1 file, files/desk/profiles/office with 1 file ";
     assert!(desk.contains(unused), "{out}");
     assert!(
         desk.contains("to the Trash files/desk/machines/Desk"),
         "{out}"
     );
-    assert!(!mini.contains("stays unused"), "{out}");
+    assert!(!mini.contains("remains unused"), "{out}");
 }
 
 fn pointing(user: &str, file: &str) -> FakeSystem {
@@ -1210,11 +1210,11 @@ fn a_folder_that_stays_for_one_file_names_the_file_and_its_user() {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let (first, rest) = out.split_once("== own").unwrap();
     let (own, renamed) = rest.split_once("== rename").unwrap();
-    let stays = "files/machines/Desk stays, because";
+    let stays = "files/machines/Desk remains, because";
     let used = format!("{stays} [machine.Mini] uses {PROFILE_FILE}");
     assert!(first.contains(&used), "{out}");
     assert!(own.contains("to the Trash files/machines/Desk"), "{out}");
-    assert!(!own.contains("stays unused"), "{out}");
+    assert!(!own.contains("remains unused"), "{out}");
     let used = format!("{stays} [machine.Studio] uses {PROFILE_FILE}; copy what Studio needs");
     assert!(renamed.contains(&used), "{out}");
 }
@@ -1283,7 +1283,7 @@ fn offer_removed_scenario() {
 fn removing_a_mac_names_the_deploy_key_heimr_offered_for_it() {
     let out = printed!("offer_removed_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "heimr notes a deploy key for Desk, and it may still be on your Git host; `heimr fleet remove Desk` takes it away";
+    let way = "heimr notes a deploy key for Desk, and it may still be on the Git host; `heimr fleet remove Desk` removes it";
     assert_eq!(flat.matches(way).count(), 1, "{out}");
 }
 
@@ -1411,7 +1411,7 @@ fn files_that_wait_scenario() {
 fn files_waiting_under_the_new_name_are_named() {
     let out = printed!("files_that_wait_scenario");
     assert!(
-        out.contains("files/machines/Studio already holds 1 file, and Studio gets them"),
+        out.contains("files/machines/Studio already holds 1 file, and Studio receives them"),
         "{out}"
     );
 }

@@ -339,7 +339,7 @@ pub struct TrustSteps {
 impl TrustSteps {
     pub fn by_name(name: &str) -> Self {
         TrustSteps {
-            look: "look at what it offers".into(),
+            look: "check what it offers".into(),
             command: format!("brew trust --tap {}", shell_quote(name)),
         }
     }

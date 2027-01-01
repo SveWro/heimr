@@ -355,7 +355,7 @@ fn what_heimr_must_not_touch_is_left_alone_with_the_reason() {
         (REDIS, list(&[rooted]), "root runs it"),
         (REDIS, list(&[]), "has no service"),
         (REDIS, list(&[listed("redis", "unknown")]), "as unknown"),
-        (REDIS, "nonsense".into(), "did not say which services"),
+        (REDIS, "nonsense".into(), "did not report which services"),
         (
             "[services]\nbrew = [\"nginx\"]\n",
             list(&[]),
@@ -537,7 +537,7 @@ fn an_agent_heimr_cannot_trust_is_left_alone() {
         ),
         (
             Box::new(|s| s.set_output(PRINT, 1, "")),
-            "did not say whether it is loaded",
+            "did not report whether it is loaded",
         ),
     ];
     for (broken, words) in cases {
@@ -839,7 +839,7 @@ fn foreign_agents_and_switched_off_services_are_refused() {
     let sys = mac("");
     sys.add_file(Path::new(PLIST), &job(LABEL, &["/bin/ls"]));
     let why = run(&sys, Verb::Stop, &[LABEL]).unwrap_err().to_string();
-    assert!(why.contains("does not look after"), "{why}");
+    assert!(why.contains("does not manage"), "{why}");
     assert!(run(&sys, Verb::Stop, &["dev.heimr.agent"]).is_err());
     let sys = with_redis("none");
     let config = format!("{}\n[manage]\nservices = false\n", text(&sys));
@@ -1034,7 +1034,7 @@ fn plan_says_which_program_will_run() {
     ] {
         let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            flat.contains(words) || words == "left alone",
+            flat.contains(words) || words == "left unchanged",
             "{words}\n{out}"
         );
     }
@@ -1174,7 +1174,7 @@ fn undo_of_the_files_scenario() {
 #[test]
 fn undo_of_the_files_says_that_the_agent_goes_on() {
     let out = flat(&printed!("undo_of_the_files_scenario"));
-    let words = "agent com.example.backup goes on running without its property list until the next logout; heimr services stop com.example.backup ends it";
+    let words = "agent com.example.backup continues to run without its property list until the next logout; heimr services stop com.example.backup ends it";
     assert!(out.contains(words), "{out}");
 }
 
@@ -1466,8 +1466,8 @@ fn move_scenario() {
 fn a_shared_service_moves_to_one_mac_when_asked() {
     let out = flat(&printed!("move_scenario"));
     for words in [
-        "the other Macs no longer get what leaves the shared layer or a profile",
-        "moved service redis from shared to machine:TestMac; the other Macs no longer get it",
+        "the other Macs no longer receive what leaves the shared layer or a profile",
+        "moved service redis from shared to machine:TestMac; the other Macs no longer receive it",
         "[\"redis\"] []",
     ] {
         assert!(out.contains(words), "{words}\n{out}");
@@ -1478,11 +1478,11 @@ fn a_shared_service_moves_to_one_mac_when_asked() {
 fn a_tool_that_hangs_holds_nothing_up() {
     let sys = with_redis("started");
     sys.hang(LIST);
-    assert!(note(&sys, "services/brew/redis").contains("did not say which services"));
+    assert!(note(&sys, "services/brew/redis").contains("did not report which services"));
     let key = "services/agent/com.example.backup";
     let sys = with_agent(true);
     sys.hang(PRINT);
-    assert!(note(&sys, key).contains("did not say whether it is loaded"));
+    assert!(note(&sys, key).contains("did not report whether it is loaded"));
     for call in [BOOTSTRAP, ENABLE] {
         let sys = with_agent(false);
         sys.hang(call);
@@ -1734,7 +1734,7 @@ fn a_silent_homebrew_is_not_taken_for_a_missing_service() {
     }
     for why in said {
         let why = format!("{why:#}");
-        assert!(why.contains("did not say which services"), "{why}");
+        assert!(why.contains("did not report which services"), "{why}");
     }
     sys.without_tool("brew");
     let why = run(&sys, Verb::Stop, &["redis"]).unwrap_err();
@@ -1794,7 +1794,7 @@ fn silent_list_scenario() {
 fn the_list_claims_nothing_about_running_services_when_homebrew_does_not_answer() {
     let out = rerun!("silent_list_scenario");
     let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(said.matches("did not say which services").count(), 4);
+    assert_eq!(said.matches("did not report which services").count(), 4);
     let shown = String::from_utf8_lossy(&out.stdout);
     let parts: Vec<&str> = shown.split("==").skip(1).collect();
     for silent in [parts[0], parts[3]] {

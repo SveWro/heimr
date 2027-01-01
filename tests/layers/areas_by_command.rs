@@ -251,7 +251,7 @@ fn words_for_on_and_off_become_what_the_setting_needs() {
 fn a_key_that_reads_as_an_option_is_printed_behind_the_options() {
     let sys = plain_mac("[machine.TestMac.defaults.menubar]\n\"--to=shared\" = true\n");
     let shown = notes(&sys);
-    let wanted = "`heimr unset menubar --to machine:TestMac -- --to=shared` takes it out";
+    let wanted = "`heimr unset menubar --to machine:TestMac -- --to=shared` removes it";
     assert!(shown.contains(wanted), "{shown}");
 }
 
@@ -262,9 +262,9 @@ fn the_line_an_earlier_call_left_is_found_and_taken_out() {
     let shown = notes(&sys);
     for needle in [
         "shared: [defaults] has accent, dark under appearance",
-        "`heimr unset appearance accent --to shared` takes the first out",
+        "`heimr unset appearance accent --to shared` removes the first",
         "machine:TestMac: [defaults] has autohide under Dock",
-        "`heimr unset dock autohide --to machine:TestMac` takes it out",
+        "`heimr unset dock autohide --to machine:TestMac` removes it",
         "[defaults_reset] has VPN under menubar",
     ] {
         assert!(shown.contains(needle), "{needle}\n{shown}");

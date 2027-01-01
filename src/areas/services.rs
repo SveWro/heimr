@@ -25,9 +25,9 @@ const FAILS: &str = "failing";
 const OLDER: &str = "running with an older property list";
 const OFF: &str = "switched off";
 pub const NO_SESSION: &str =
-    "nobody of this account is logged in at the screen, and services run only in a login session";
+    "this account is not logged in at the screen, and services run only in a login session";
 
-pub const SILENT: &str = "Homebrew did not say which services there are";
+pub const SILENT: &str = "Homebrew did not report which services there are";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum ServiceKind {
@@ -74,7 +74,7 @@ impl ServiceKind {
         match self {
             ServiceKind::Agent => launchd::label_problem(name),
             ServiceKind::Brew if name.contains('/') && packages::safe_token(name) => Some(format!(
-                "is the full name of a formula; a service goes by the short one, {}",
+                "is the full name of a formula; a service uses the short one, {}",
                 short(name)
             )),
             ServiceKind::Brew if name.starts_with('-') || !packages::safe_token(name) => {
@@ -379,7 +379,7 @@ impl<'a> Reader<'a> {
     fn not_listed(&self, name: &str) -> Reading {
         let ctx = self.ctx;
         let missing = match self.installed(name) {
-            None => return Err("Homebrew did not say which formulae are installed".into()),
+            None => return Err("Homebrew did not report which formulae are installed".into()),
             Some(true) => return Err(format!("the formula {name} has no service")),
             Some(false) => format!("the formula {name} is not installed"),
         };
@@ -466,7 +466,7 @@ impl<'a> Reader<'a> {
     fn loaded(&self, label: &str, rel: &str) -> std::result::Result<Option<Loaded>, String> {
         let ctx = self.ctx;
         let Some(loaded) = launchd::loaded(ctx, self.user()?, label) else {
-            return Err("launchctl did not say whether it is loaded".into());
+            return Err("launchctl did not report whether it is loaded".into());
         };
         let path = loaded.as_ref().and_then(|l| l.path.as_deref());
         match elsewhere(ctx, path, rel) {
@@ -547,7 +547,7 @@ fn elsewhere(ctx: &Ctx, path: Option<&str>, rel: &str) -> Option<String> {
 fn brew_seen(ctx: &Ctx, s: &Listed) -> Reading {
     if s.root {
         return Err(format!(
-            "root runs it for the whole Mac, and heimr leaves that alone; sudo brew services stop {} ends it",
+            "root runs it for the whole Mac, and heimr leaves that unchanged; sudo brew services stop {} ends it",
             s.name
         ));
     }
@@ -929,7 +929,7 @@ pub fn after_write(ctx: &Ctx, rel: &str) -> Option<FollowUp> {
         return Some(FollowUp::ReloadAgent(label.to_string()));
     }
     Some(FollowUp::Note(format!(
-        "agent {label} goes on with its old property list until the next login; heimr services restart {} loads the new one",
+        "agent {label} continues with its old property list until the next login; heimr services restart {} loads the new one",
         crate::output::shell_quote(label)
     )))
 }
@@ -961,7 +961,7 @@ pub fn after_removal(ctx: &Ctx, rel: &str) -> Option<FollowUp> {
     let uid = crate::agent::uid(ctx).ok()?;
     launchd::loaded(ctx, &uid, label)??;
     let mut text =
-        format!("agent {label} goes on running without its property list until the next logout");
+        format!("agent {label} continues to run without its property list until the next logout");
     if repo_job(ctx, label).is_some_and(|job| job.is_ok()) {
         let name = crate::output::shell_quote(label);
         text.push_str(&format!("; heimr services stop {name} ends it"));
@@ -976,7 +976,7 @@ pub fn reload(ctx: &Ctx, label: &str) -> std::result::Result<(), String> {
     let reader = Reader::new(ctx);
     if !reader.session() {
         ui::note(&format!(
-            "agent {label} gets its new property list at the next login, because {NO_SESSION}"
+            "agent {label} receives its new property list at the next login, because {NO_SESSION}"
         ));
         return Ok(());
     }
@@ -1036,7 +1036,7 @@ pub fn reload_notes<'e>(ctx: &Ctx, sel: impl Iterator<Item = &'e Entry>) -> Vec<
                 format!("agent {label} is not loaded, because its new property list {why}")
             }
             Err(why) => format!(
-                "agent {label} goes on with its old property list, because the new one {why}"
+                "agent {label} continues with its old property list, because the new one {why}"
             ),
         });
     }
@@ -1177,7 +1177,7 @@ impl Area for ServicesArea {
                 }
                 _ => {
                     done.notes.push(format!(
-                        "{}: {}, so {CONFIG_FILE} stays as it is",
+                        "{}: {}, so {CONFIG_FILE} remains unchanged",
                         e.label,
                         state_words(&e.id, e.mac.as_ref())
                     ));

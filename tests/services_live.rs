@@ -728,7 +728,7 @@ fn undone(m: &Mac) {
             return;
         }
     }
-    panic!("a record stays");
+    panic!("a record remains");
 }
 
 fn cut_off_everywhere(start: &'static str, name: &str, before: &[&[&str]], after: &[&[&str]]) {

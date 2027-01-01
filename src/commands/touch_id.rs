@@ -24,7 +24,7 @@ impl Written {
         if self.set {
             format!("[sudo] {KEY} = {on} in {layer} of {CONFIG_FILE}")
         } else {
-            format!("{KEY} goes from [sudo] in {layer} of {CONFIG_FILE}")
+            format!("{KEY} is removed from [sudo] in {layer} of {CONFIG_FILE}")
         }
     }
 }
@@ -138,7 +138,7 @@ fn why_not_stored(ctx: &Ctx, command: &str) -> String {
             format!("once nothing is in the way, `{command}` tries again"),
         ),
     };
-    format!("{CONFIG_FILE} stays as it is, because {why}; {then}")
+    format!("{CONFIG_FILE} remains unchanged, because {why}; {then}")
 }
 
 fn has_line(ctx: &Ctx) -> Option<bool> {
@@ -151,9 +151,9 @@ fn half_off(ctx: &Ctx, why: &anyhow::Error, command: &str) -> bool {
     let mut commands = ui::backticked(&why);
     let there = has_line(ctx);
     let what = match there {
-        Some(true) => "Touch ID for sudo stays on".to_string(),
+        Some(true) => "Touch ID for sudo remains on".to_string(),
         Some(false) => format!("Touch ID for sudo is off, but {SUDO_LOCAL} is not finished"),
-        None => "heimr cannot tell whether Touch ID for sudo is still on".to_string(),
+        None => "heimr cannot determine whether Touch ID for sudo is still on".to_string(),
     };
     if there != Some(false) {
         commands.push(command.into());
@@ -178,7 +178,7 @@ fn already_on(ctx: &Ctx, state: &mut State, written: Option<Written>) -> Result<
     commit_hint();
     ui::done(
         Mark::Ok,
-        &format!("Touch ID for sudo was on already; {CONFIG_FILE} says so now."),
+        &format!("Touch ID for sudo was on already; {CONFIG_FILE} now records this."),
     );
     Ok(0)
 }
@@ -205,10 +205,12 @@ pub fn sudo_off(ctx: &Ctx, state: &mut State, yes: bool) -> Result<i32> {
     let here = match &left {
         Left::Nothing => format!("{SUDO_LOCAL} has no line with pam_tid.so"),
         Left::Text(_) => {
-            format!("the line with pam_tid.so leaves {SUDO_LOCAL}, the other lines stay")
+            format!(
+                "the line with pam_tid.so is removed from {SUDO_LOCAL}, and the other lines remain"
+            )
         }
         Left::NoFile => {
-            format!("{SUDO_LOCAL} goes, since nothing but comments of Apple is left in it")
+            format!("{SUDO_LOCAL} is deleted, since nothing but comments of Apple is left in it")
         }
     };
     if !agreed(ctx, &rows(written.as_ref(), false, &here), yes, COMMAND)? {

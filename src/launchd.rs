@@ -41,7 +41,7 @@ pub fn label_problem(label: &str) -> Option<String> {
         return Some("ends in .plist; write the label without it".into());
     }
     if label.to_lowercase().starts_with(OWN) {
-        return Some("belongs to heimr itself; heimr agent and heimr remote look after it".into());
+        return Some("belongs to heimr itself; heimr agent and heimr remote manage it".into());
     }
     if OF_HOMEBREW.iter().any(|p| label.starts_with(p)) {
         return Some("belongs to Homebrew; list the formula under brew instead".into());

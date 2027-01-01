@@ -385,7 +385,7 @@ fn check_upstream(ctx: &Ctx, git_key: &GitKey, signers: &Path) -> Result<Upstrea
     let fetched = remote::settle(ctx, source.as_ref(), fetched)?;
     if !fetched.ok() {
         ui::warn(&format!(
-            "this Mac could not fetch the repository: {}; it stays at its own commit, and from now on the agent takes only signed commits",
+            "this Mac could not fetch the repository: {}; it remains at its own commit, and from now on the agent takes only signed commits",
             remote::first_line(&fetched.stderr)
         ));
         return Ok(Upstream::OutOfReach);
@@ -401,7 +401,7 @@ fn check_upstream(ctx: &Ctx, git_key: &GitKey, signers: &Path) -> Result<Upstrea
                     "; it has to be fixed on the Mac that pushed it"
                 };
                 ui::warn(&format!(
-                    "{CONFIG_FILE} on the remote does not load ({}), so this Mac stays at its own commit{remedy}",
+                    "{CONFIG_FILE} on the remote does not load ({}), so this Mac remains at its own commit{remedy}",
                     without_source(&e)
                 ));
                 Ok(Upstream::Refused)
@@ -409,7 +409,7 @@ fn check_upstream(ctx: &Ctx, git_key: &GitKey, signers: &Path) -> Result<Upstrea
         },
         Err(why) => {
             ui::warn(&format!(
-                "{why}, so this Mac stays at its own commit; after a review, git pull here brings it in by hand and heimr agent install accepts it"
+                "{why}, so this Mac remains at its own commit; after a review, git pull here brings it in by hand and heimr agent install accepts it"
             ));
             Ok(Upstream::Refused)
         }
@@ -523,7 +523,7 @@ fn take_upstream(ctx: &Ctx, (upstream, signed): (Upstream, bool)) -> Result<bool
     };
     let signed = signed || caught_up;
     if !signed {
-        ui::warn("the top commit of this repository is not signed by an allowed key, so this Mac holds back until a signed commit arrives; heimr fleet add --mode manage on the Mac that sends requests makes one");
+        ui::warn("the top commit of this repository is not signed by an allowed key, so this Mac applies nothing until a signed commit arrives; heimr fleet add --mode manage on the Mac that sends requests makes one");
     }
     Ok(matches!(upstream, Upstream::Refused) || !signed)
 }
@@ -595,7 +595,7 @@ fn switch_on(
     agent::tell_takeover(ctx, worked_for);
     let (_, every) = placed.with_context(|| {
         format!(
-            "the agent could not start, so remote control stays as it was; the agent runs in the login session and needs someone logged in on {}",
+            "the agent could not start, so remote control remains unchanged; the agent runs in the login session, so a user has to be logged in on {}",
             ctx.machine
         )
     })?;
@@ -650,7 +650,7 @@ impl Earlier {
         remote::restore_poll(ctx, self.poll.as_deref());
         if let Err(e) = self.restore_files(ctx) {
             ui::warn(&format!(
-                "the earlier settings could not be put back: {e:#}; heimr remote off switches remote control off"
+                "the earlier settings could not be restored: {e:#}; heimr remote off switches remote control off"
             ));
             return;
         }
@@ -677,7 +677,7 @@ fn inherited_areas(old: Option<&Grant>, mode: Mode) -> Vec<String> {
         let (name, listed) = (mode.name(), dropped.join(", "));
         let them = if dropped.len() == 1 { "it" } else { "them" };
         ui::note(&if mode == Mode::Read {
-            format!("this Mac allowed only {listed} so far, and mode {name} keeps no list of areas; when you raise the mode later, --areas sets the limit again")
+            format!("this Mac allowed only {listed} so far, and mode {name} keeps no list of areas; if the mode is raised later, --areas sets the limit again")
         } else if kept.is_empty() {
             format!("this Mac allowed only {listed} so far, and mode {name} does not apply {them}; without --areas the grant covers every area of that mode")
         } else {
@@ -793,7 +793,7 @@ fn nothing_to_change(
 pub fn setup(ctx: &Ctx, args: SetupArgs, binary: &str) -> Result<i32> {
     if !person_here(ctx) {
         return Ok(remote::not_switched_on(
-            "a person at this Mac switches it on, so heimr remote setup asks in a terminal and has no --yes",
+            "a user at this Mac switches it on, so heimr remote setup asks in a terminal and has no --yes",
             Vec::new(),
         ));
     }
@@ -858,7 +858,7 @@ fn wrap_up(ctx: &Ctx, args: &SetupArgs, binary: &str, held: bool) -> Result<i32>
     if held {
         ui::done(
             Mark::Warn,
-            "The agent here holds back until a signed commit it may take arrives.",
+            "The agent here applies nothing until a signed commit it may take arrives.",
         );
         return Ok(HELD_BACK);
     }
@@ -901,7 +901,7 @@ fn without_session(ctx: &Ctx) -> i32 {
     if nobody_at_screen(ctx) {
         ui::hint(
             "heimr agent install --background",
-            "runs the agent until someone logs in",
+            "runs the agent until a user logs in",
         );
         ui::done(
             Mark::Warn,
@@ -970,7 +970,7 @@ fn still_held(ctx: &Ctx, mode: Mode) -> Result<i32> {
     }
     ui::done(
         Mark::Warn,
-        "The top commit of this repository is not signed by an allowed key, so the agent here holds back until a signed commit it may take arrives.",
+        "The top commit of this repository is not signed by an allowed key, so the agent here applies nothing until a signed commit it may take arrives.",
     );
     Ok(HELD_BACK)
 }
@@ -1056,7 +1056,7 @@ fn gives_others_more(
         return false;
     }
     ui::note(&format!(
-        "the Mac that is setting this one up did not name {}, which would get more rights here too",
+        "the Mac that is setting this one up did not name {}, which would receive more rights here too",
         others.join(", ")
     ));
     true

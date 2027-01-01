@@ -1,8 +1,9 @@
 # Macs and profiles
 
-Each Mac has a `[machine.<name>]` section in `heimr.toml`, and a profile holds
-what several of them share. You can write both by hand. The commands here do the
-same and take care of the places that carry the name as well.
+Each Mac has a `[machine.<name>]` section in `heimr.toml`, and a profile
+contains the entries that several Macs share. Both can be written by hand. The
+commands described here have the same effect and also update all other places
+that contain the name.
 
 ```console
 $ heimr machine list
@@ -16,8 +17,8 @@ film     Studio          —    packages  0
 office   Laptop, Studio  —    packages  0
 ```
 
-`SETS` names the sections a Mac or profile has of its own, and `FILES` counts the
-files in its folder. Both lists take `--json`.
+`SETS` lists the sections that a Mac or profile defines itself, and `FILES` is
+the number of files in its folder. Both lists support `--json`.
 
 ## Add one
 
@@ -28,28 +29,30 @@ heimr profile assign travel Laptop Mini
 heimr profile unassign travel Mini
 ```
 
-The name of a Mac is its computer name, as System Settings shows it under
-General, About. `heimr init` on the new Mac and
-[`heimr fleet add`](fleet.md#set-up-new-macs) add the section too, so
-`machine add` is for a Mac you want to prepare before it is there. A profile you
-assign goes to the end of the list, where it wins over the ones before it.
+The name of a Mac is its computer name, which is shown in System Settings
+under General, About. Since `heimr init` on the new Mac and [`heimr fleet
+add`](fleet.md#set-up-new-macs) add the section as well, `machine add` is only
+required for a Mac that is prepared in advance. An assigned profile is added
+at the end of the list, where it takes precedence over the ones before it.
 
-None of these commands asks. They change `heimr.toml` only, and
-`heimr commit --push` publishes the result.
+None of these commands asks for confirmation. They change only `heimr.toml`,
+and the result is published with `heimr commit --push`.
 
-A name can't start with `-` or `@`, can't contain a comma, `*` or `?`, and can't be
-`shared`, `here` or `base`, because other commands read those as something else.
-`.git` is refused too, since Git skips a folder with that name. heimr doesn't read a
-`heimr.toml` with a section whose name starts with `-`.
-Two names that differ only in case are refused as well, since they would share a
-folder. If the computer name of a new Mac differs from its section only in that
-way, `heimr init` adds no second one and shows two ways to use the one that is
-there.
+A name must not start with `-` or `@`, must not contain a comma, `*` or `?`,
+and must not be `shared`, `here` or `base`, because these have a special
+meaning in other commands. `.git` is refused as well, since Git skips a folder
+with this name. A `heimr.toml` with a section whose name starts with `-` is
+not read.
+
+Two names that differ only in case are also refused, since they would share a
+folder. If the computer name of a new Mac differs from its section only in
+this respect, `heimr init` does not add a second section and shows two ways to
+use the existing one.
 
 ## Rename a Mac
 
-On any Mac with the repository, run these two. The first one shows what it changes
-and asks:
+A Mac is renamed with the following commands, which can be run on any Mac with
+the repository. The first one shows the changes and asks for confirmation:
 
 ```bash
 heimr machine rename Studio Atelier
@@ -63,252 +66,278 @@ files       files/machines/Studio moves to files/machines/Atelier, 1 file
 ~ Rename Studio to Atelier? y yes, n no (no)
 ```
 
-If you did that on another Mac, go to the renamed one afterwards and run:
+If the commands were run on another Mac, the following ones are required on
+the renamed Mac afterwards:
 
 ```bash
 heimr sync
 heimr machine rename Studio Atelier --follow
 ```
 
-`--follow` leaves `heimr.toml` as it is and moves what heimr keeps on that Mac
-outside the repository. That is the memory of the last sync, the values that
-[`heimr headless off`](headless.md) brings back, the agent, the line for [direct
-requests](fleet.md#get-answers-within-seconds) and the last report. Until it has
-run, that Mac has no section. `heimr apply`, the agent and every command that would
-write under the old name change nothing there, and heimr shows the command. A rename
-on the Mac itself does all this at once.
+`--follow` does not change `heimr.toml`. It transfers the data that heimr
+stores on that Mac outside the repository: the values of the last sync, the
+values that [`heimr headless off`](headless.md) restores, the agent, the line
+for [direct requests](fleet.md#get-answers-within-seconds) and the last
+report. Until this command has been run, the Mac has no section. `heimr
+apply`, the agent and every command that would write under the old name change
+nothing there, and heimr shows the command. If the rename is made on the Mac
+itself, these steps are included.
 
-heimr finds the section by the computer name, so the Mac needs the new name too.
-Rename it in System Settings under General, About, or set `HEIMR_MACHINE` to the new
-name in the profile of your shell. As long as the Mac has its old name, heimr shows
-both ways at the end, also when you run the rename there again. The agent gets the
-new name in either case. With `computer_name` under [`[system]`](system.md#names),
-the rename changes that value as well, and heimr can give the Mac its new name
-itself.
+Since heimr selects the section by the computer name, the Mac itself requires
+the new name as well. The name can be changed in System Settings under General,
+About, or `HEIMR_MACHINE` can be set to the new name in the profile of the
+shell. As long as the Mac has its old name, heimr shows both ways at the end,
+also if the rename is run there again. The agent receives the new name in
+either case. If `computer_name` is set under [`[system]`](system.md#names), the
+rename changes this value as well, and heimr can then assign the new name to
+the Mac.
 
-Commit the rename on its own, before you change anything else in the section of that
-Mac. Otherwise `heimr sync` stops on a Mac that has changed the old section, because
-it can't tell where that change belongs. On a Mac with commits of its own, let
-`heimr sync` do the pull. After a `git pull`, a file that was committed there under
-the old name stays in the old folder.
+The rename should be committed separately, before any other change to the
+section of that Mac. Otherwise `heimr sync` stops on a Mac that has changed
+the old section, because it cannot determine to which section that change
+belongs. On a Mac with commits of its own, `heimr sync` should be used instead
+of `git pull`, since after a `git pull` a file that was committed there under
+the old name remains in the old folder.
 
-heimr notes each rename in a small file in `.heimr/renames`, and the other Macs go
-by that file. heimr puts it into Git's index right away, so it goes into the next
-commit, whether you make that with `heimr commit` or with Git. A name you change in
-`heimr.toml` by hand has no such note, and no Mac recognizes it as a rename.
+heimr records each rename in a small file in `.heimr/renames`, which the other
+Macs evaluate. This file is added to the index of Git immediately and is
+therefore included in the next commit, whether it is made with `heimr commit`
+or with Git. A name that is changed in `heimr.toml` by hand has no such
+record, and no Mac recognizes it as a rename.
 
-If you have the same Mac in several repositories, rename it in each. On the Mac
-itself, the command names the listed [projects](projects.md) that still know the old
-name.
+If the same Mac is described in several repositories, it has to be renamed in
+each of them. On the Mac itself, the command lists the [projects](projects.md)
+that still use the old name.
 
 ### A Mac that another one controls
 
-Start on the controlling Mac if you can. Its trust in the reports then moves to the
-new name, and nobody has to compare fingerprints again. Until the first report under
-the new name arrives, `heimr fleet status` says that the Mac still reports under its
-old one, and the other fleet commands send it no request. After that report, run
-`heimr fleet remove Studio` to delete the branch with the last report under the old
-name.
+If possible, the rename should be started on the controlling Mac. Its trust in
+the reports is then transferred to the new name, and the fingerprints do not
+have to be compared again. Until the first report under the new name arrives,
+`heimr fleet status` states that the Mac still reports under its old name, and
+the other fleet commands send no request to it. Afterwards `heimr fleet remove
+Studio` deletes the branch with the last report under the old name.
 
-If you renamed the Mac anywhere else, run these on the controlling Mac, without
-`--follow`:
+If the Mac was renamed elsewhere, the following commands are run on the
+controlling Mac, without `--follow`:
 
 ```bash
 heimr sync
 heimr machine rename Studio Atelier
 ```
 
-Before that, it shows the renamed one as `not trusted`.
+Until then, the renamed Mac is shown as `not trusted`.
 
-Leave out the second command if two Macs swapped their names or a new Mac has the old
-name already, because the old name belongs to another Mac then. `heimr fleet status`
-names the command that trusts the renamed Mac under its new name.
+The second command must be omitted if two Macs have exchanged their names or
+if a new Mac already has the old name, because the old name then belongs to
+another Mac. In this case `heimr fleet status` shows the command that
+establishes trust in the renamed Mac under its new name.
 
 ## Settle a new computer name
 
-If somebody renames a Mac in System Settings first, its section still has the old
-name. heimr doesn't take it for a new Mac then. `heimr status`, `heimr apply`,
-`heimr sync`, the agent and the commands that write into `heimr.toml` stop there and
-show two commands. For a Mac that was Studio and is called Atelier now, they are
+If a Mac is renamed in System Settings first, its section still has the old
+name. heimr recognizes that this is not a new Mac. `heimr status`, `heimr
+apply`, `heimr sync`, the agent and the commands that write to `heimr.toml`
+stop and show two commands. For a Mac that was called Studio and is now called
+Atelier, these are
 
 ```bash
 heimr machine rename Studio Atelier
 heimr machine rename Atelier Studio --follow
 ```
 
-The first one gives the section the new name, and `heimr commit --push` publishes
-it. With the second one the Mac stays Studio for heimr, although macOS calls it
-Atelier. `heimr fleet status` on the Mac that controls this one shows the same two.
+The first command assigns the new name to the section, which is published with
+`heimr commit --push`. With the second one heimr continues to use the name
+Studio, although the Mac is called Atelier in macOS. The same commands are
+shown by `heimr fleet status` on the Mac that controls this one.
 
-If the repository may have commits this Mac doesn't have yet, heimr names
-`heimr sync` first. If there is a section with the new name already, the first
-command ends in `--follow` too, and it is right only if that section is for this
-Mac. `heimr undo` and `heimr upgrade` work all the time. So does everything on a Mac
-where `HEIMR_MACHINE` is set, and an agent whose `--machine` name was another one than
-the computer name when it was installed.
+If the repository may contain commits that this Mac does not have yet, heimr
+suggests `heimr sync` first. If a section with the new name already exists,
+the first command also ends in `--follow`, and it is correct only if this
+section belongs to this Mac. `heimr undo` and `heimr upgrade` are available at
+all times. The restriction does not apply to a Mac on which `HEIMR_MACHINE` is
+set, or to an agent whose `--machine` name differed from the computer name
+when it was installed.
 
-A new name that differs only in case changes nothing. macOS also adds a number by
-itself when another device in the network has the same name, and Studio becomes
-`Studio (2)`. heimr goes on as Studio then, as long as no section has the name with
-the number, and `heimr status` and the report of the agent say so.
+A new name that differs only in case has no effect. macOS also adds a number
+if another device in the network has the same name, so that Studio becomes
+`Studio (2)`. As long as no section has the name with the number, heimr
+continues to use the name Studio, which is stated by `heimr status` and in the
+report of the agent.
 
 ## Give the old name to a new Mac
 
-Commit the rename first; until then, `heimr machine add` refuses the old name. Let
-the renamed Mac run its two commands before you add a section under it. If the new
-section gets there earlier, heimr can't tell which of the two is for that Mac. It
-holds back there and shows two commands:
+The rename has to be committed first, and until then `heimr machine add`
+refuses the old name. Before a section with the old name is added, the renamed
+Mac should run its two commands. Otherwise heimr cannot determine which of the
+two sections belongs to that Mac. It then changes nothing there and shows two
+commands:
 
 ```bash
 heimr machine rename Studio Atelier --follow
 heimr machine rename Studio Atelier --keep
 ```
 
-The first one is for the Mac that is Atelier now, the second one for the one that
-goes on as Studio. Until one of them has run, that Mac also refuses to rename or
-remove the two sections or to give them a profile.
+The first command is for the Mac that is now called Atelier, and the second
+one for the Mac that continues as Studio. Until one of them has been run, that
+Mac also refuses to rename or remove the two sections or to assign a profile
+to them.
 
-heimr 0.3.2 and earlier know neither the note nor these commands. A renamed Mac with
-such a heimr takes the new section for its own, so update heimr there first.
-`heimr machine add` and `heimr fleet add` warn about that. A Mac that was set up
-with 0.3.2 under a name another one had before asks once after its update, and
-`--keep` is the answer there.
+heimr 0.3.2 and earlier versions support neither the record nor these
+commands. A renamed Mac with such a version would use the new section as its
+own, and therefore heimr has to be updated there first. `heimr machine add`
+and `heimr fleet add` print a warning about this. A Mac that was set up with
+0.3.2 under a name that another Mac had before asks once after its update, and
+`--keep` is the correct choice there.
 
 ## Take a rename back
 
-Once the rename is committed, `heimr machine rename Atelier Studio` is the way back,
-and the Mac follows as before.
+After the rename has been committed, it is reverted with `heimr machine rename
+Atelier Studio`, and the Mac follows as before.
 
-A rename that isn't committed can also go with Git, for example with `git stash` or
-`git reset --hard`, which throws away every other open change too. The note goes with
-it, and `git stash pop` brings both back. If the Mac you renamed is the one you are
-working on, heimr asks there which name it has now and shows a command for each.
+A rename that has not been committed can also be discarded with Git, for
+example with `git stash` or `git reset --hard`, where the latter discards all
+other uncommitted changes too. The record is removed as well, and `git stash
+pop` restores both. If the rename is discarded on the renamed Mac itself, heimr
+asks there which name the Mac has now and shows a command for each.
 
-If only `heimr.toml` was taken back, the note is still there and heimr can't tell
-whether the rename holds. `heimr commit` stops then and names the way for each case.
-The Mac the rename is about changes nothing on itself until that is settled.
+If only `heimr.toml` was restored, the record still exists, and heimr cannot
+determine whether the rename is valid. `heimr commit` then stops and shows the
+procedure for each case. The Mac concerned applies no changes until this has
+been resolved.
 
-Don't use `git revert` once the Mac has followed. It takes the note out as well, and
-heimr then asks on that Mac which section is its own.
+`git revert` must not be used once the Mac has followed. It removes the record
+as well, and heimr then asks on that Mac which section is its own.
 
-If a merge or rebase stops at a conflict in `heimr.toml`, keep the new names. When a
-single rename gets lost there, heimr asks on that Mac. When two Macs swapped names, or
-one took the name another had, heimr can't see the loss, and a Mac may take the
-section of the other one for its own.
+If a merge or rebase stops at a conflict in `heimr.toml`, the new names should
+be kept. If a single rename is lost at this point, heimr asks on that Mac. If
+two Macs exchanged their names, or if one received the name of another, the
+loss cannot be detected, and a Mac may use the section of the other one.
 
 ## Replace a Mac
 
-When a new Mac takes over from Studio, first run `heimr uninstall` on the old one,
-which also ends its remote control. If the new one gets another name, rename the
-section with `heimr machine rename` and push that. Then run `heimr init` with the
-address of the repository on the new Mac, and it finds the section by its computer
-name. `heimr machine add` warns when an earlier commit had a section of that name,
-because a Mac that still goes by it would take the new one for its own.
+If a new Mac replaces Studio, `heimr uninstall` is run on the old Mac first,
+which also ends its remote control. If the new Mac has a different name, the
+section is renamed with `heimr machine rename`, and the change is pushed. Then
+`heimr init` has to be run on the new Mac with the address of the repository.
+It finds the section by the computer name. `heimr machine add` prints a warning
+if an earlier commit contained a section of that name, because a Mac that still
+uses this name would treat the new section as its own.
 
-If another Mac controls Studio, run `heimr fleet add` for the new one there. It
-names the earlier [deploy key](fleet.md#the-deploy-key). Delete that key on the Git
-host, because the old Mac can write to the repository until it is gone.
+If Studio is controlled by another Mac, `heimr fleet add` is run there for the
+new one, which reports the earlier [deploy key](fleet.md#the-deploy-key). This
+key should be deleted on the Git host, because the old Mac can write to the
+repository until then.
 
-Migration Assistant copies heimr with its keys, so it goes the other way round. Move
-everything first, run `heimr uninstall --keys` on the old Mac and then
-`heimr agent install` on the new one. Leave the deploy key on the Git host, because
-the new Mac uses it now. More about that is under [Copied Macs and new
-hardware](#copied-macs-and-new-hardware).
+Migration Assistant copies heimr together with its keys, and the order is
+therefore different. After the transfer, `heimr uninstall --keys` is run on
+the old Mac and then `heimr agent install` on the new one. The deploy key must
+remain on the Git host, because the new Mac uses it now. Further details are
+given under [Copied Macs and new hardware](#copied-macs-and-new-hardware).
 
 ## Copied Macs and new hardware
 
-heimr notes which hardware it runs on. If another Mac got the files of this one, for
-example through Migration Assistant, its agent sends no report and answers no
-request. Make sure the copy has a computer name of its own. heimr then says that it
-last ran on other hardware and shows the command for a copy first. If the copy of
-Studio is called Atelier, that is
+heimr records the hardware on which it runs. If another Mac has received the
+files of this one, for example through Migration Assistant, its agent sends no
+report and answers no request. The copy needs a computer name of its own. After
+that, heimr reports that it last ran on other hardware and shows several
+commands, the first of which is for a copy. If the copy of Studio is called
+Atelier, this is
 
 ```bash
 heimr --machine Atelier capture --to here
 ```
 
-It gives the copy a section of its own, and Studio keeps its section. If the agent on
-the copy was installed with the old name, a second command gives it the new one. Until
-then it sends no report, and `heimr status` and `heimr doctor` name the command.
-`heimr commit --push` publishes the section.
+The command creates a separate section for the copy, while Studio keeps its
+section. If the agent on the copy was installed with the old name, a second
+command assigns the new one to it. Until then it sends no report, and the
+command is shown by `heimr status` and `heimr doctor`. The section is
+published with `heimr commit --push`.
 
-If Studio was renamed in the meantime, a copy that is still called Studio, or has the
-name of another section, needs a new computer name first. heimr says so and shows
-the command for a copy after that.
+If Studio was renamed in the meantime, a copy that is still called Studio, or
+that has the name of another section, needs a new computer name first. heimr
+reports this and shows the command for a copy afterwards.
 
-A Mac with a new logic board, or one that takes the place of the old one under the
-same name, looks like a copy to heimr. Run `heimr agent install` there once, and the
-agent goes on. If the computer name is a new one too, take one of the other two
-commands heimr shows, which are those for [a new computer
-name](#settle-a-new-computer-name). `heimr machine rename Studio Atelier` takes the
-section away from a Studio that is still in use, and says so before it asks.
+A Mac with a new logic board, or one that replaces the old Mac under the same
+name, cannot be distinguished from a copy. In this case `heimr agent install`
+has to be run there once, after which the agent resumes. If the computer name
+is new as well, one of the other two commands shown by heimr is required, which
+are those for [a new computer name](#settle-a-new-computer-name). `heimr
+machine rename Studio Atelier` removes the section from a Studio that is still
+in use, and heimr states this before it asks for confirmation.
 
-If that happened, `heimr apply` on the real Studio shows how it gets a section again.
-What was in the old one is in the section of Atelier now, and its files are in the
-folder of Atelier. Copy from there what Studio needs before you run `heimr apply` on
-it, because without those values it applies the shared ones.
+If this has happened, `heimr apply` on the actual Studio shows how the Mac
+receives a section again. The contents of the old section are then in the
+section of Atelier, and its files are in the folder of Atelier. The values
+that Studio requires have to be copied from there before `heimr apply` is run
+on it, because otherwise the shared values are applied.
 
-heimr can't tell a cloned virtual machine with the same hardware ID from the
-original.
+A cloned virtual machine with the same hardware ID cannot be distinguished
+from the original.
 
 ## When a rename stops
 
-heimr checks everything before the first change. If a rename is interrupted
-afterwards, the same command goes on where it stopped.
+All conditions are checked before the first change is made. If a rename is
+interrupted afterwards, the same command continues from that point.
 
-On a Mac that controls others, it changes nothing while that one still trusts
-another Mac that had the new name before, and shows the `heimr fleet remove` that
-ends that. It also refuses while a [rollout](fleet.md#roll-out-in-waves) that names
-the Mac is open. `heimr fleet rollout stop` ends the rollout.
+On a Mac that controls others, nothing is changed while that Mac still trusts
+another Mac that had the new name before, and the required `heimr fleet remove`
+is shown. The rename is also refused while a
+[rollout](fleet.md#roll-out-in-waves) that includes the Mac is open. The
+rollout is ended with `heimr fleet rollout stop`.
 
-If you rename a Mac again before it has followed, heimr may not know which of the
-earlier names it still goes by, and shows a command for each. The wrong one changes
-nothing there and names the one that works.
+If a Mac is renamed again before it has followed, heimr may be unable to
+determine which of the earlier names it still uses, and shows a command for
+each of them. The wrong command changes nothing and shows the correct one.
 
-If somebody changed the old section or its files on another Mac in the meantime,
-`heimr sync` moves the change to the new section and says so. It leaves everything
-as it was when it can't tell where the change belongs:
+If the old section or its files were changed on another Mac in the meantime,
+`heimr sync` transfers the change to the new section and reports it. Nothing
+is changed if the correct place cannot be determined, that is, if
 
 - the new name already has a section or files there,
 - both sides changed the same value or file,
-- the old name went to another Mac, or the new section was removed since, or
+- the old name was assigned to another Mac, or the new section has been
+  removed since, or
 - the commit with the rename changed more in the section than its name.
 
-heimr then shows the Git commands that keep your commits on a branch of their own,
-so that you can put the change in by hand. While new or changed files of the old
-section are not committed on a Mac, `heimr sync` takes nothing there and names them.
-Run `heimr commit` first.
+heimr then shows the Git commands that keep the commits of this Mac on a
+separate branch, so that the change can be inserted by hand. If new or changed
+files of the old section have not been committed on a Mac, `heimr sync`
+transfers no commits there and lists these files. In this case `heimr commit`
+has to be run first.
 
-A folder stays where it is when another section uses it too, or names a file in it
-by path. The output names that section, and you copy the files the renamed Mac
-needs.
+A folder is not moved if another section uses it too, or refers to a file in it
+by its path. The output contains the name of the other section, and the files
+that the renamed Mac requires have to be copied by hand.
 
 ## Remove a Mac
 
-`heimr machine remove Studio` takes out the section and moves
-`files/machines/Studio` to the Trash. Before it asks, it lists the values and
-files that no other section holds, and it warns you if the last commit doesn't have
-all of them. Files that Git ignores are named, because after the removal only the
-Trash has them. A folder that another section uses as well stays, and so does one
-with a file that another section names by path. The other Mac keeps its settings.
+`heimr machine remove Studio` removes the section and moves
+`files/machines/Studio` to the Trash. Before it asks for confirmation, it lists
+the values and files that no other section contains, and prints a warning if
+the last commit does not contain all of them. Files that Git ignores are
+listed, because after the removal they exist only in the Trash. A folder is
+kept if another section uses it or refers to a file in it by its path. The
+removed Mac itself keeps its settings.
 
-heimr refuses to remove
+The removal is refused for
 
 - a Mac that this one still trusts for [remote control](fleet.md), where
-  [`heimr fleet remove`](fleet.md#stop-controlling-a-mac) ends that and takes the
-  section out in one go,
+  [`heimr fleet remove`](fleet.md#stop-controlling-a-mac) ends the trust and
+  removes the section in one step,
 - the last Mac in the file, because the shared part would then apply to every
   Mac with this repository, and
-- the Mac you sit at while its agent runs or others may send it requests.
+- the Mac on which the command is run, while its agent is running or others
+  may send requests to it.
 
 ## Rename or remove a profile
 
-`heimr profile rename office work` also changes the `profiles` list of every Mac
-that uses it. `heimr profile remove film` refuses while a Mac uses the profile.
-With `--unassign` it takes the profile from those Macs first, and what it sets no
-longer applies to them.
+`heimr profile rename office work` also changes the `profiles` list of every
+Mac that uses the profile. `heimr profile remove film` is refused while a Mac
+uses the profile. With `--unassign` the profile is first removed from these
+Macs, and its entries no longer apply to them.
 
-Files such as Terminal profiles or pictures that a section names by path keep
-their old names. When a removal leaves one behind that nothing uses any more,
-heimr names it. The same goes for a folder that only the removed section named as
-its `files.dir`.
+Files such as Terminal profiles or pictures to which a section refers by path
+keep their old names. If a removal leaves such a file without any reference,
+heimr reports it. The same applies to a folder that only the removed section
+named as its `files.dir`.

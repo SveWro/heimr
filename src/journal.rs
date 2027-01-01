@@ -320,7 +320,7 @@ fn close(ctx: &Ctx, mut open: Open) {
 
 fn cannot_record(why: &anyhow::Error) {
     ui::warn(&format!(
-        "heimr could not record what this Mac had, so heimr undo cannot take this run back in full: {why:#}"
+        "heimr could not record what this Mac had, so heimr undo cannot revert this run in full: {why:#}"
     ));
 }
 
@@ -367,7 +367,7 @@ fn read(ctx: &Ctx, path: &Path) -> Result<Run> {
         bail!("it is larger than heimr writes them");
     }
     let Some(bytes) = ctx.sys.read(path)? else {
-        bail!("it is gone");
+        bail!("it no longer exists");
     };
     let format = serde_json::from_slice::<serde_json::Value>(&bytes)
         .ok()
@@ -534,7 +534,7 @@ pub fn note_taken(ctx: &Ctx, run: u64, count: usize) {
     }
     if let Err(e) = save_note(ctx, TAKEN, &runs) {
         ui::warn(&format!(
-            "heimr could not note that this run was taken back, so the reports of this Mac leave it out: {e:#}"
+            "heimr could not note that this run was reverted, so the reports of this Mac leave it out: {e:#}"
         ));
     }
 }
@@ -858,7 +858,7 @@ fn kept(v: &Value) -> Before {
 fn setting(ctx: &Ctx, v: &Value) -> Before {
     if secrets::cannot_tell(ctx, v, None) {
         return Before::Withheld(
-            "heimr cannot tell whether it holds a secret, so it kept no copy of it; `heimr check` says why".into(),
+            "heimr cannot determine whether it holds a secret, so it kept no copy of it; `heimr check` shows the reason".into(),
         );
     }
     if secrets::in_setting(ctx, v, None).is_empty() {
@@ -921,7 +921,7 @@ fn change_of(look: &mut Look, e: &Entry) -> Option<Change> {
             Some(None) => Before::Absent,
             Some(Some(v)) if link_part(&v).is_some() => kept(&v),
             _ if secrets::trouble(ctx).is_some() => Before::Withheld(
-                "heimr cannot tell whether the file holds secrets, so it kept no copy of it; `heimr check` says why".into(),
+                "heimr cannot determine whether the file holds secrets, so it kept no copy of it; `heimr check` shows the reason".into(),
             ),
             _ => Before::Withheld("the file holds secrets, so heimr kept no copy of it".into()),
         },
@@ -988,7 +988,7 @@ fn add(open: &mut Open, mut change: Change) -> Option<String> {
     }
     let note = match &change.before {
         Before::Withheld(why) if !needs_root(&change.key) => Some(format!(
-            "{}: heimr undo cannot bring back the earlier value; {why}",
+            "{}: heimr undo cannot restore the earlier value; {why}",
             change.label
         )),
         _ => None,

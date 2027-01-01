@@ -252,11 +252,14 @@ fn a_cask_pinned_with_brew_pin_is_left_alone() {
     let v = rows[0].entry.versions.clone().expect("versions");
     let code =
         commands::upgrade(&ctx, &mut state, None, UpgradeOptions::default().yes(true)).unwrap();
-    assert!(v.held, "brew info says pinned, heimr says not held: {v:?}");
+    assert!(
+        v.held,
+        "brew info shows pinned, heimr shows not held: {v:?}"
+    );
     assert_eq!(
         upgrades(&sys),
         Vec::<String>::new(),
-        "a pinned cask must stay"
+        "a pinned cask must remain"
     );
     assert_eq!(code, 0, "nothing heimr should upgrade is behind");
 }
@@ -296,7 +299,7 @@ fn pinned_casks_upgrade_scenario() {
 fn upgrade_names_a_cask_pinned_with_brew_pin_like_a_pinned_formula() {
     let text = printed!("pinned_casks_upgrade_scenario");
     assert!(
-        text.contains("left as they are: nova@12 pinned in the repo; zed pinned with brew pin"),
+        text.contains("left unchanged: nova@12 pinned in the repo; zed pinned with brew pin"),
         "{text}"
     );
     assert!(text.contains("brew unpin --cask <cask>"), "{text}");
@@ -773,7 +776,10 @@ fn a_crate_installed_from_git_is_never_captured_as_a_bare_name() {
     let code = commands::capture(&ctx, &mut state, Some("packages"), None, true).unwrap();
     let toml = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
     assert!(!toml.contains("foo"), "{toml}");
-    assert_eq!(code, 0, "a crate left out on purpose is no failed capture");
+    assert_eq!(
+        code, 0,
+        "a crate left out intentionally is no failed capture"
+    );
 }
 
 #[test]
@@ -960,7 +966,7 @@ fn app_store_retry_scenario() {
 fn an_app_store_update_that_fails_gets_one_more_try() {
     let out = printed!("app_store_retry_scenario");
     assert!(
-        out.contains("Keynote did not update; heimr tries once more"),
+        out.contains("Keynote did not update; heimr tries again"),
         "{out}"
     );
     assert_eq!(
@@ -2241,7 +2247,7 @@ fn zap_scenario() {
 #[test]
 fn the_zap_preview_says_what_zap_does_and_keeps_the_flag() {
     let out = printed!("zap_scenario");
-    assert!(out.contains("outside your home folder too"), "{out}");
+    assert!(out.contains("outside the home folder as well"), "{out}");
     assert!(out.contains("heimr prune --zap --yes"), "{out}");
 }
 
@@ -2360,7 +2366,7 @@ fn moving_a_package_here_says_the_others_lose_it() {
     assert!(
         done.notes
             .iter()
-            .any(|n| n.contains("the other Macs no longer get it")),
+            .any(|n| n.contains("the other Macs no longer receive it")),
         "{:?}",
         done.notes
     );
@@ -2519,7 +2525,7 @@ fn a_package_moved_below_an_exclusion_stays_on_this_mac() {
         .unwrap();
     let notes = done.notes.join("\n");
     assert!(
-        notes.contains("profile:work also excludes it for other Macs and stays, and machine:Mini goes on listing it"),
+        notes.contains("profile:work also excludes it for other Macs and remains, and machine:Mini continues listing it"),
         "{notes}"
     );
     let options = CaptureOptions::default()
@@ -2561,7 +2567,7 @@ fn packages_capture_removes_uninstalled() {
     assert!(
         rows.iter()
             .all(|r| r.entry.id != "cask/zed" || r.status == Status::InSync),
-        "zed is gone from the repo and from the Mac"
+        "zed has been removed from the repo and from the Mac"
     );
 }
 
@@ -2876,7 +2882,7 @@ fn packages_unmanaged_apply_capture() {
     assert!(text.contains("name = \"Some Other App\""), "{text}");
     assert!(
         text.contains("[profile.dev.packages]\ncasks = [\"zed\"]"),
-        "zed never got installed here, so capture leaves it in the profile: {text}"
+        "zed never received installed here, so capture leaves it in the profile: {text}"
     );
 }
 
@@ -2949,7 +2955,7 @@ fn add_inserts_sorted_and_layered() {
     assert_eq!(
         state.get("packages/mas/361285480"),
         None,
-        "a layer this Mac does not use leaves its state alone"
+        "a layer this Mac does not use leaves its state unchanged"
     );
     let text = sys.file_text(Path::new("/repo/heimr.toml")).unwrap();
     assert!(text.contains("[profile.office.packages]"), "{text}");
@@ -3315,10 +3321,10 @@ fn add_folder_scenario() {
 fn a_new_folder_of_a_listed_cask_is_reported_with_the_layer_that_decides() {
     let out = printed!("add_folder_scenario");
     for said in [
-        "Homebrew app element now goes into /Applications/B for machine:TestMac",
-        "this Mac still gets it in /Applications/A, which another layer sets",
-        "Homebrew app element now goes into /Applications/B for shared",
-        "that copy stays where it is",
+        "Homebrew app element now has /Applications/B as its install folder for machine:TestMac",
+        "this Mac still uses the folder /Applications/A for it, which another layer sets",
+        "Homebrew app element now has /Applications/B as its install folder for shared",
+        "that copy remains where it is",
         "heimr apply packages",
     ] {
         assert_eq!(out.matches(said).count(), 1, "{said}: {out}");
@@ -3546,7 +3552,7 @@ fn left_alone_scenario() {
 #[test]
 fn the_prune_preview_names_what_homebrew_leaves_alone() {
     let out = printed!("left_alone_scenario");
-    assert!(out.contains("left alone: npm cowsay;"), "{out}");
+    assert!(out.contains("left unchanged: npm cowsay;"), "{out}");
     assert!(out.contains("heimr prune <name>"), "{out}");
     assert!(out.contains("uv tools  black"), "{out}");
 }

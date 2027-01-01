@@ -3,8 +3,8 @@ use std::process::Command;
 const PAGE: &str = "docs/commands.md";
 const HEADER: &str = "# Commands
 
-This page lists every command and flag from heimr's own help pages.
-[Everyday use](everyday.md) shows the common ones at work.
+This page lists every command and flag, as shown by the help pages of heimr.
+Examples of the common ones are given in [Everyday use](everyday.md).
 
 ";
 const SHARED_FROM: &str = "  --repo <DIR>";
@@ -77,7 +77,7 @@ fn describe(path: &[&str], page: &mut String) {
 fn reference() -> String {
     let top = help(&[]);
     let mut page = format!(
-        "{HEADER}These options work with every command, except `--project` and `--json`, whose\nlines say where they work:\n\n```text\n{}\n```\n\n",
+        "{HEADER}Every command accepts these options. The exceptions for `--project` and `--json`\nare stated in their descriptions:\n\n```text\n{}\n```\n\n",
         shared_options(&top)
     );
     for name in subcommands(&top) {

@@ -568,12 +568,12 @@ impl<'a> CaptureRun<'a> {
             let missing = file.filter(|f| !ctx.sys.exists(&ctx.repo.join(f)));
             if let Some(file) = missing.filter(|_| empty) {
                 ui::left_out_note(&format!(
-                    "{}. {file} is still missing, and heimr apply does nothing until it is there; run `heimr capture defaults {name}` again later, or take the line out of [defaults_whole]",
+                    "{}. {file} is still missing, and heimr apply does nothing until it is there; run `heimr capture defaults {name}` again later, or remove the line from [defaults_whole]",
                     crate::edit::unknown_domain_note(ctx, domain)
                 ));
             } else if self.leaves_out(r) && takes(r, Side::Mac, self.options.all || named(r)) {
                 ui::left_out_note(&format!(
-                    "{domain} has no settings on this Mac, so its file in the repo stays as it is; `heimr apply defaults {name}` brings the settings here, and `heimr capture defaults {name} --to here` records that this Mac has none"
+                    "{domain} has no settings on this Mac, so its file in the repo remains unchanged; `heimr apply defaults {name}` brings the settings here, and `heimr capture defaults {name} --to here` records that this Mac has none"
                 ));
             }
         }
@@ -648,7 +648,7 @@ impl<'a> CaptureRun<'a> {
         let mut why = Vec::new();
         if private > 0 {
             why.push(format!(
-                "{} with references, and heimr reads the values only while a person is at the terminal",
+                "{} with references, and heimr reads the values only while a user is at the terminal",
                 n(private, "entry is a file", "entries are files")
             ));
         }
@@ -747,7 +747,7 @@ impl<'a> CaptureRun<'a> {
                 target.label(),
                 match (target, self.area) {
                     (Layer::Machine(_), Some("packages" | "services")) =>
-                        "; the other Macs no longer get what leaves the shared layer or a profile",
+                        "; the other Macs no longer receive what leaves the shared layer or a profile",
                     _ => "",
                 }
             ),
@@ -1034,19 +1034,19 @@ fn refuse_unasked(theirs: Vec<String>, own: Vec<String>) -> Result<()> {
         return Ok(());
     }
     let whom = match (theirs.is_empty(), own.is_empty()) {
-        (false, true) => "what other Macs get",
-        (true, false) => "what this Mac gets",
-        _ => "what this Mac and other Macs get",
+        (false, true) => "what other Macs receive",
+        (true, false) => "what this Mac receives",
+        _ => "what this Mac and other Macs receive",
     };
     let hint = if theirs.is_empty() {
         "Pick another layer with --to"
     } else {
-        "Capture these entries with --to here, or pick another layer with --to"
+        "Capture these entries with --to here, or select another layer with --to"
     };
     let mut all = theirs;
     all.extend(own);
     bail!(
-        "this capture would change {whom} in a way nobody asked for; nothing was saved:\n  {}\n{hint}",
+        "this capture would change {whom} in a way that was not requested; nothing was saved:\n  {}\n{hint}",
         all.join("\n  ")
     );
 }
@@ -1178,7 +1178,7 @@ fn remove_dropped(ctx: &Ctx, parsed: &crate::config::Config, got: &Gathered) -> 
         }
         match crate::copies::repo_link(ctx, &rel) {
             Some(link) => ui::warn(&format!(
-                "{rel} stays, because {} is a symbolic link and heimr removes nothing through it",
+                "{rel} remains, because {} is a symbolic link and heimr removes nothing through it",
                 link.display()
             )),
             None => {
@@ -1270,7 +1270,7 @@ fn finish(
         ui::done(
             Mark::Warn,
             &format!(
-                "{} written to {}; {} could not be captured, the notes above say why.",
+                "{} written to {}; {} could not be captured, the notes above show the reason.",
                 n(got.keys.len(), "entry", "entries"),
                 ui::tilde(&ctx.home, &ctx.repo),
                 n(missed, "entry", "entries")

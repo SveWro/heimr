@@ -1,8 +1,8 @@
 [package]
 name = "heimr"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
-description = "Sync the setup of your Macs with a Git repository in both directions"
+description = "Synchronize Macs with a Git repository in both directions"
 license = "GPL-3.0-only"
 repository = "https://github.com/SveWro/heimr"
 homepage = "https://heimr.sh"

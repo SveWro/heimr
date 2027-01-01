@@ -775,7 +775,7 @@ fn a_too_old_heimr_writes_nothing_but_lets_the_repository_be_fixed() {
     assert_eq!(
         check.status.code(),
         Some(0),
-        "check stays open so the pre-commit hook can pass the fix: {}",
+        "check remains open so the pre-commit hook can pass the fix: {}",
         String::from_utf8_lossy(&check.stderr)
     );
     let _ = std::fs::remove_dir_all(&dir);

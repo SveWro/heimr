@@ -67,7 +67,7 @@ pub struct Place {
 impl Place {
     pub(super) fn unknown() -> Place {
         Place {
-            words: "in the settings of the repository on your Git host".into(),
+            words: "in the settings of the repository on the Git host".into(),
             doubted: None,
         }
     }
@@ -97,7 +97,7 @@ impl Place {
 
     pub(super) fn doubt(&self) -> Option<String> {
         let page = crate::ui::sanitize(self.doubted.as_ref()?);
-        Some(format!("heimr noted {page} as the page for it, and cannot tell whether that is the right server"))
+        Some(format!("heimr noted {page} as the page for it, and cannot determine whether that is the right server"))
     }
 
     pub fn tell_doubt(&self) {

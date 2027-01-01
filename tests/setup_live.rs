@@ -387,7 +387,7 @@ fn over_ssh_with_a_key_from_the_list(world: &World) {
     assert!(list.contains("heimr fleet"), "{list}");
     assert!(list.contains("work laptop"), "{list}");
     pro.send("\r");
-    pro.expect("How far may requests");
+    pro.expect("Which permissions should requests");
     pro.expect("esc cancel");
     pro.send("\u{1b}[B\r");
     let shown = pro.expect("Return when it is added");
@@ -447,7 +447,7 @@ fn adding_a_mac_again_offers_the_mode_it_has(world: &World) {
         world.heimr("pro", "Pro", &["fleet", "add", "Mini"]),
     );
     pro.expect("Mini has mode read so far");
-    pro.expect("How far may requests");
+    pro.expect("Which permissions should requests");
     let list = pro.expect("esc cancel");
     let (read, settings) = (list.find("read"), list.find("settings"));
     assert!(read.is_some() && read < settings, "{list}");
@@ -464,7 +464,7 @@ fn adding_macs_with_different_modes_names_the_mode_of_each(world: &World) {
     );
     pro.expect("Mini has mode read so far");
     pro.expect("Air has mode settings so far");
-    pro.expect("How far may requests");
+    pro.expect("Which permissions should requests");
     let list = pro.expect("esc cancel");
     assert!(list.find("settings") < list.find("read"), "{list}");
     pro.send("\u{1b}");
@@ -476,7 +476,7 @@ fn a_mac_without_ssh_takes_the_key_from_the_repository(world: &World) {
         "fleet add Air",
         world.heimr("pro", "Pro", &["fleet", "add", "Air"]),
     );
-    pro.expect("How far may requests");
+    pro.expect("Which permissions should requests");
     pro.expect("esc cancel");
     pro.send("\r");
     pro.expect("How does this Mac reach Air");
@@ -590,7 +590,7 @@ fn a_clone_that_is_behind_is_pulled(world: &World) {
     );
     pro.expect("Node is not in heimr.toml yet");
     pro.send("\r");
-    pro.expect("Name it Node there");
+    pro.expect("Rename it to Node");
     pro.send("n\r");
     pro.expect("Run git pull there now?");
     pro.send("\r");
@@ -961,7 +961,7 @@ fn a_refused_fleet_add_names_a_pushed_commit_without_an_upstream() {
     assert!(there.starts_with(&head), "{there}");
     let named = format!("commit {} is signed with own", &head[..7]);
     assert!(said.contains(&named), "{said}");
-    assert!(said.contains("stays on origin"), "{said}");
+    assert!(said.contains("remains on origin"), "{said}");
     let _ = std::fs::remove_dir_all(&world.dir);
 }
 
@@ -1022,7 +1022,7 @@ fn cancelled_at_the_modes(world: &World, name: &str, key: &str, note: &str) -> S
     let args = ["fleet", "add", name, "--key", key];
     let mut pro = Terminal::start(note, world.heimr("pro", "Pro", &args));
     pro.expect(note);
-    pro.expect("How far may requests");
+    pro.expect("Which permissions should requests");
     let list = pro.expect("esc cancel");
     pro.send("\u{1b}");
     assert_eq!(pro.finish(), 2);
@@ -1091,7 +1091,7 @@ fn fleet_add_says_when_the_mode_so_far_is_capped_or_not_known() {
     cancelled_at_the_modes(&world, "Studio", &key, "Studio has mode manage so far");
     let nowhere = "ssh://git@nowhere.test/me/config.git";
     world.git(&repo, &["remote", "set-url", "origin", nowhere]);
-    let unknown = "heimr does not know the mode Studio has so far";
+    let unknown = "heimr cannot determine the mode Studio has so far";
     cancelled_at_the_modes(&world, "Studio", &key, unknown);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1451,7 +1451,7 @@ fn a_no_puts_back_the_key_and_the_signing_of_git(world: &World, key: &str) {
         said.contains(&format!("commit {} is signed with own", &made[..7])),
         "{said}"
     );
-    assert!(said.contains("stays on origin"), "{said}");
+    assert!(said.contains("remains on origin"), "{said}");
 
     let held = ["ssh", first.as_str(), "true"];
     for (name, value) in SIGNING.iter().zip(held) {
@@ -1461,7 +1461,7 @@ fn a_no_puts_back_the_key_and_the_signing_of_git(world: &World, key: &str) {
     let section = ("finds its section?", "n\r");
     let said = refused_in_manage(world, (&studio, key), &[section], "Nothing changed.");
     assert_eq!(signing(world), held);
-    assert!(!said.contains("stays on origin"), "{said}");
+    assert!(!said.contains("remains on origin"), "{said}");
 
     world.git(
         &repo,
@@ -1471,7 +1471,7 @@ fn a_no_puts_back_the_key_and_the_signing_of_git(world: &World, key: &str) {
     let steps = [make, section];
     let said = refused_in_manage(world, (&studio, key), &steps, "No Mac was added.");
     assert_eq!(signing(world), held);
-    assert!(said.contains("stays on origin"), "{said}");
+    assert!(said.contains("remains on origin"), "{said}");
 }
 
 #[test]
@@ -1626,10 +1626,10 @@ fn setup_with_a_tracked_list(world: &World, list: &Path, absent: bool, adds: boo
 
     let setup = |ends: &str| manage_mini(world, &new, ends);
     tool(&world.bin, "launchctl", "#!/bin/bash\nexit 5\n");
-    let (code, said) = setup("remote control stays as it was");
+    let (code, said) = setup("remote control remains unchanged");
     assert_eq!(code, 1, "{said}");
     assert_eq!((head(), changed()), (before, String::new()), "{said}");
-    assert!(!said.contains("could not be put back"), "{said}");
+    assert!(!said.contains("could not be restored"), "{said}");
     tool(&world.bin, "launchctl", LAUNCHCTL);
     if absent {
         std::fs::remove_file(&tracked).unwrap();
@@ -1721,12 +1721,12 @@ fn remote_setup_after_a_rename_elsewhere_names_only_the_steps_for_this_mac() {
     let renamed = CONFIG.replace("[machine.Mini]", "[machine.Midi]");
     std::fs::write(dir.join("seed/heimr.toml"), renamed).unwrap();
     signed_commit(&world, &key, "rename");
-    let (code, said) = manage_mini(&world, &key, "holds back until a signed commit");
+    let (code, said) = manage_mini(&world, &key, "applies nothing until a signed commit");
     assert_eq!(code, 3, "{said}");
     let joined = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(joined.contains("machine rename Mini <new name>"), "{said}");
-    assert!(joined.contains("otherwise put the section back"), "{said}");
-    assert!(joined.contains("stays at its own commit"), "{said}");
+    assert!(joined.contains("otherwise restore the section"), "{said}");
+    assert!(joined.contains("remains at its own commit"), "{said}");
     assert!(!joined.contains(FIX_THERE), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1744,7 +1744,7 @@ fn remote_setup_takes_no_signed_commit_that_links_heimr_toml() {
     std::fs::rename(&config, seed.join("other.toml")).unwrap();
     symlink("other.toml", &config).unwrap();
     signed_commit(&world, &key, "link");
-    let (code, said) = manage_mini(&world, &key, "holds back until a signed commit");
+    let (code, said) = manage_mini(&world, &key, "applies nothing until a signed commit");
     assert_eq!(code, 3, "{said}");
     let joined = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(joined.contains("it is a symbolic link"), "{said}");
@@ -1813,10 +1813,10 @@ fn apply_sets_the_entries_it_leaves_out_apart_from_its_question() {
     assert_eq!(t.finish(), 2);
     let said = said.replace("\r\n", "\n");
     assert!(
-        said.contains("\n\n1 more entry differs and is left out; p offers it too\n  "),
+        said.contains("\n\n1 more entry differs and is left out; it can be selected with p\n  "),
         "{said}"
     );
-    let after = said.split("p offers it too").nth(1).unwrap();
+    let after = said.split("it can be selected with p").nth(1).unwrap();
     assert!(after.contains("~/.two\n\n~ Apply 1 change?"), "{after}");
     assert!(!said.contains("--all"), "{said}");
 }

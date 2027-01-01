@@ -540,7 +540,7 @@ fn doubt_scenario() {
 fn notes_heimr_cannot_place_are_pointed_out() {
     let out = printed!("doubt_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let doubt = "cannot tell which repository";
+    let doubt = "cannot determine which repository";
     assert_eq!(out.matches(doubt).count(), 2, "{out}");
     assert!(out.contains("state-0a1b2c3d.json belongs to"), "{out}");
     assert!(out.contains("/own/state.json belongs to"), "{out}");
@@ -750,7 +750,7 @@ fn an_offer_and_an_uninstall_scenario() {
 fn an_uninstall_names_a_mac_with_an_offered_key() {
     let out = printed!("an_offer_and_an_uninstall_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "heimr notes a deploy key for Air, and it may still be on your Git host; `heimr fleet remove Air` takes it away";
+    let way = "heimr notes a deploy key for Air, and it may still be on the Git host; `heimr fleet remove Air` removes it";
     assert_eq!(flat.matches(way).count(), 2, "{out}");
 }
 
@@ -760,8 +760,8 @@ fn a_repository_with_two_state_files_is_named_once() {
     let runs = out.matches("exit 0").count();
     assert_eq!(runs, 3, "{out}");
     for once in [
-        "the repository stays in",
-        "a pre-commit hook of your own that calls heimr",
+        "the repository remains in",
+        "a pre-commit hook heimr did not install that calls heimr",
     ] {
         assert_eq!(out.matches(once).count(), runs, "{once}: {out}");
     }
@@ -780,15 +780,15 @@ fn the_list_names_what_goes_what_stays_and_the_work_nobody_else_has() {
         "2 files not committed, 1 commit not pushed",
         "~/.config/heimr/repo",
         "brew uninstall heimr",
-        "a pre-commit hook of your own that calls heimr",
+        "a pre-commit hook heimr did not install that calls heimr",
         "Nothing was changed",
         "agent.json, state.json in /own",
-        "the notes include those of 1 repository heimr does not know",
+        "the notes include those of 1 repository whose folder heimr does not know",
         "exit 0",
     ] {
         assert!(out.contains(part), "{part}: {out}");
     }
-    assert!(!out.contains("cannot tell that it made"), "{out}");
+    assert!(!out.contains("cannot confirm that it made"), "{out}");
 }
 
 #[test]
@@ -823,7 +823,7 @@ fn the_deploy_key_of_an_unknown_repository_is_named_too() {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(out.contains("exit 0 there false"), "{out}");
     let half =
-        "its public half may still be a deploy key on your Git host; if it is and no other Mac uses the key as well, delete";
+        "its public half may still be a deploy key on the Git host; if it is and no other Mac uses the key as well, delete";
     assert_eq!(out.matches(half).count(), 2, "{out}");
     assert!(out.contains("delete \"heimr agent TestMac\""), "{out}");
     assert!(
@@ -1144,7 +1144,7 @@ fn state_apart_scenario() {
 fn a_state_apart_is_named_and_never_said_to_be_nothing() {
     let out = printed!("state_apart_scenario");
     assert!(!out.contains("nothing of heimr is left"), "{out}");
-    assert!(!out.contains("cannot tell that it made"), "{out}");
+    assert!(!out.contains("cannot confirm that it made"), "{out}");
     assert!(out.contains("state.json in ~/Library/Application Support/heimr/air"));
     assert!(
         out.contains("the notes include those of 1 repository"),
@@ -1165,7 +1165,7 @@ fn unknown_folder_scenario() {
 #[test]
 fn a_folder_heimr_did_not_make_is_named() {
     let out = printed!("unknown_folder_scenario");
-    let said = "the folder ~/Library/Application Support/heimr/config stays";
+    let said = "the folder ~/Library/Application Support/heimr/config remains";
     assert!(out.contains(said), "{out}");
 }
 
@@ -1218,7 +1218,7 @@ fn foreign_files_scenario() {
 fn files_heimr_does_not_recognise_are_named() {
     let out = printed!("foreign_files_scenario");
     assert!(
-        out.contains("remote.json in /own stays, because heimr cannot tell"),
+        out.contains("remote.json in /own remains, because heimr cannot confirm"),
         "{out}"
     );
     assert!(!out.contains("permission for other Macs"), "{out}");
@@ -1351,7 +1351,7 @@ fn no_job_that_goes_in_the_same_run_is_said_to_stay() {
     let runs: Vec<&str> = out.split("==").skip(1).collect();
     assert_eq!(runs.len(), 4, "{out}");
     for all in [runs[0], runs[2]] {
-        assert!(!all.contains("and stays"), "{all}");
+        assert!(!all.contains("and remains"), "{all}");
         assert!(!all.contains("still allows requests"), "{all}");
     }
     for one in [runs[1], runs[3]] {
@@ -1389,7 +1389,7 @@ fn the_lock_file_in_a_folder_of_ones_own_goes_without_a_state_file() {
     let runs: Vec<&str> = out.split("== ").skip(1).collect();
     assert_eq!(runs.len(), 5, "{out}");
     for run in runs {
-        let said = run.contains("desk.lock, fleet.json in /own stay");
+        let said = run.contains("desk.lock, fleet.json in /own remain");
         assert_eq!(said, run.starts_with("false"), "{run}");
     }
 }
@@ -1469,7 +1469,7 @@ fn unreachable_server_scenario() {
 fn the_command_for_the_controlling_mac_has_no_options_of_this_one() {
     let out = printed!("unreachable_server_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "the last report of TestMac stays in the repository; heimr fleet remove TestMac on the Mac that controls this one takes it out";
+    let way = "the last report of TestMac remains in the repository; heimr fleet remove TestMac on the Mac that controls this one removes it";
     assert!(flat.contains(way), "{out}");
 }
 
@@ -1501,7 +1501,7 @@ fn a_state_beside_a_file_of_ones_own_is_not_said_to_be_nothing() {
     let out = printed!("mixed_folder_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
-    let folder = "the folder ~/Library/Application Support/heimr/other stays";
+    let folder = "the folder ~/Library/Application Support/heimr/other remains";
     let held = format!("{folder} with the notes of heimr in it");
     let last = "heimr is off this Mac, except for the program and its notes in ~/Library/Application Support/heimr/other.";
     assert!(parts[0].contains(last), "{out}");
@@ -1646,8 +1646,8 @@ fn every_note_heimr_writes_is_known_as_its_own() {
     let foreign = "report-2026.json in ~/Library/Logs/heimr, not from heimr";
     assert!(flat.contains(foreign), "{out}");
     assert_eq!(flat.matches("not from heimr").count(), 1, "{out}");
-    assert!(!flat.contains("cannot tell"), "{out}");
-    assert!(!flat.contains(".undo stays"), "{out}");
+    assert!(!flat.contains("cannot determine"), "{out}");
+    assert!(!flat.contains(".undo remains"), "{out}");
     assert!(flat.contains("exit 0 still there []"), "{out}");
     assert!(
         flat.contains("secrets 6 items in ~/Library/Application Support/heimr"),
@@ -1696,13 +1696,13 @@ fn the_journal_of_a_named_state_is_said_to_go_or_to_stay_and_never_both() {
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
     for (part, stays) in parts.iter().zip([false, false, true]) {
-        let folder = "the folder ~/Library/Application Support/heimr/work.undo stays";
+        let folder = "the folder ~/Library/Application Support/heimr/work.undo remains";
         assert_eq!(part.contains(folder), stays, "{out}");
         assert!(part.contains(&format!("there {stays}")), "{out}");
         assert!(!part.contains("not from heimr"), "{out}");
     }
     assert!(
-        parts[3].contains("the folder /own/work.undo stays"),
+        parts[3].contains("the folder /own/work.undo remains"),
         "{out}"
     );
     assert!(parts[3].contains("there true"), "{out}");
@@ -1742,7 +1742,7 @@ fn the_last_line_names_what_is_left() {
         "heimr is off this Mac, except for the program and its keys.",
         "heimr is off this Mac, except for the program.",
         "heimr and its program are off this Mac, except for its keys.",
-        "heimr no longer looks after this repository here; still there: its keys.",
+        "heimr no longer manages this repository here; still there: its keys.",
     ]) {
         assert!(part.contains(last), "{last}\n{out}");
     }

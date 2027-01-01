@@ -277,7 +277,7 @@ fn warn_of_unread(unread: &[String]) {
         ("values", "them")
     };
     ui::warn(&format!(
-        "heimr could not read {} on this Mac, so heimr headless off cannot bring the old {values} back; note {them} yourself if you need {them} later",
+        "heimr could not read {} on this Mac, so heimr headless off cannot restore the old {values}; note {them} by hand if needed later",
         unread.join(", ")
     ));
 }
@@ -668,7 +668,7 @@ fn tell_taken_out(taken: &TakenOut, layer: &Layer) {
     }
     for key in &taken.since {
         ui::note(&format!(
-            "{layer} still sets {key}, changed since heimr headless on; `heimr unset headless {key} --to {}` takes it out",
+            "{layer} still sets {key}, changed since heimr headless on; `heimr unset headless {key} --to {}` removes it",
             crate::output::shell_quote(&layer)
         ));
     }
@@ -677,7 +677,7 @@ fn tell_taken_out(taken: &TakenOut, layer: &Layer) {
 fn remembered(ctx: &Ctx) -> Result<BTreeMap<String, Option<toml::Value>>> {
     let path = before_path(ctx);
     let bytes = ctx.sys.read(&path)?.with_context(|| {
-        format!("this Mac has no values saved by heimr headless on, so there is nothing to restore; heimr headless off --forget takes [headless] out of {CONFIG_FILE} and leaves this Mac as it is")
+        format!("this Mac has no values saved by heimr headless on, so there is nothing to restore; heimr headless off --forget removes [headless] from {CONFIG_FILE} and leaves this Mac unchanged")
     })?;
     let map: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(&bytes)
         .with_context(|| format!("cannot read {}", path.display()))?;
@@ -723,7 +723,7 @@ pub fn headless_off(ctx: &Ctx, to: Option<&str>) -> Result<i32> {
         ui::done(
             Mark::Ok,
             &format!(
-                "heimr headless on also wrote to {}, so this Mac keeps its settings; heimr headless off without --to takes that back and restores the previous values.",
+                "heimr headless on also wrote to {}, so this Mac keeps its settings; heimr headless off without --to reverts that and restores the previous values.",
                 rest.join(", ")
             ),
         );
@@ -743,7 +743,7 @@ fn refuse_unwritten(ctx: &Ctx, layer: &Layer) -> Result<()> {
     }
     let labels: Vec<String> = known.iter().map(Layer::label).collect();
     bail!(
-        "heimr headless on wrote to {} and not to {}, so nothing was changed; `heimr headless off` without --to takes back what it wrote and restores this Mac",
+        "heimr headless on wrote to {} and not to {}, so nothing was changed; `heimr headless off` without --to reverts what it wrote and restores this Mac",
         labels.join(", "),
         layer.label()
     )
@@ -789,7 +789,7 @@ fn refuse_under_another_name(
     let own = ctx.config.raw_layer(&Layer::Machine(ctx.machine.clone()));
     let free = own.is_none_or(|raw| !raw.headless.keys().any(|k| before.contains_key(k)));
     let other = if free {
-        "; if it is another section, `heimr headless off --to here` leaves it alone and restores this Mac"
+        "; if it is another section, `heimr headless off --to here` leaves it unchanged and restores this Mac"
     } else {
         ""
     };
@@ -870,13 +870,13 @@ fn planned(ctx: &Ctx, before: &BTreeMap<String, Option<toml::Value>>) -> Result<
             }
             (None, None) if was_unread(&kept, key) => {
                 ui::note(&format!(
-                    "headless {key}: heimr could not read the previous value when heimr headless on ran, so it stays as it is"
+                    "headless {key}: heimr could not read the previous value when heimr headless on ran, so it remains unchanged"
                 ));
                 plan.lost.push(format!("headless {key}"));
             }
             (None, None) => {
                 ui::note(&format!(
-                    "headless {key}: no previous value was recorded on this Mac, so it stays as it is"
+                    "headless {key}: no previous value was recorded on this Mac, so it remains unchanged"
                 ));
                 if on_mac(&seen, key).is_ok() {
                     plan.lost.push(format!("headless {key}"));
@@ -970,7 +970,7 @@ fn restore(ctx: &Ctx, before: &BTreeMap<String, Option<toml::Value>>) -> Result<
     }
     for id in &unread {
         ui::warn(&format!(
-            "{id} could not be read on this Mac, so heimr cannot tell whether it is back"
+            "{id} could not be read on this Mac, so heimr cannot determine whether it is back"
         ));
     }
     if done.keys.len() == wanted && unread.is_empty() {
@@ -984,7 +984,7 @@ fn restore(ctx: &Ctx, before: &BTreeMap<String, Option<toml::Value>>) -> Result<
     ui::done(
         Mark::Fail,
         &format!(
-            "Restored {} of {}; the previous values stay in {}.",
+            "Restored {} of {}; the previous values remain in {}.",
             done.keys.len(),
             crate::output::n(wanted + unread.len(), "setting", "settings"),
             ui::tilde(&ctx.home, &before_path(ctx))
@@ -1008,9 +1008,9 @@ fn restored(count: usize, lost: &[String]) -> i32 {
             "{settings} restored; {} had no saved value and {}.",
             lost.join(", "),
             if lost.len() == 1 {
-                "stays as it is"
+                "remains unchanged"
             } else {
-                "stay as they are"
+                "remain unchanged"
             }
         ),
     );

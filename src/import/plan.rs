@@ -199,7 +199,7 @@ impl Planner<'_> {
             };
             let label = self.plan.layer.label();
             let why = format!(
-                "{label} leaves it out on purpose; `heimr add {} {kind} --to {}` brings it back",
+                "{label} leaves it out intentionally; `heimr add {} {kind} --to {}` restores it",
                 shell_quote(&found.name),
                 self.to()
             );
@@ -227,7 +227,7 @@ impl Planner<'_> {
             if !packages::same_folder(&self.ctx.home, cask.appdir.as_deref(), Some(dir)) {
                 let now = cask.appdir.as_deref().unwrap_or("/Applications");
                 let text = format!(
-                    "line {}: the repo installs {} into {now}, and that stays; `heimr add {} --appdir {} --to {}` changes it",
+                    "line {}: the repo installs {} into {now}, and that remains; `heimr add {} --appdir {} --to {}` changes it",
                     found.line,
                     found.name,
                     shell_quote(&found.name),
@@ -250,7 +250,7 @@ impl Planner<'_> {
             let shown =
                 |url: Option<&str>| url.unwrap_or("its usual address on GitHub").to_string();
             let text = format!(
-                "line {}: the repo takes the tap {} from {}, and that stays; the file has {}",
+                "line {}: the repo takes the tap {} from {}, and that remains; the file has {}",
                 found.line,
                 found.name,
                 shown(now.as_deref()),
@@ -275,7 +275,7 @@ impl Planner<'_> {
         let table = self.ctx.table(&self.doc, &self.plan.layer);
         if table.is_some_and(|t| place.excluded(t)) {
             self.note(line, format!(
-                "line {line}: {} leaves the service {name} out on purpose; `heimr services add {} --to {}` brings it back",
+                "line {line}: {} leaves the service {name} out intentionally; `heimr services add {} --to {}` restores it",
                 self.plan.layer.label(),
                 shell_quote(&name),
                 self.to()

@@ -13,7 +13,7 @@ show-recents = false
 [defaults."com.apple.finder"]
 ShowPathbar = true
 
-# heimr status leaves these areas out until you want them.
+# These areas are not managed and are omitted by heimr status.
 [manage]
 appearance = false
 dock = false

@@ -233,27 +233,29 @@ fn problems_of(
 ) -> Vec<&'static str> {
     let mut problems = Vec::new();
     if notes.contains("on this Mac; removing it there") && air_gets_mac {
-        problems.push("says a kept layer still wins on this Mac, but Air gets the Mac's value");
+        problems
+            .push("shows a kept layer still wins on this Mac, but Air receives the Mac's value");
     }
-    if notes.contains("it does not change what this Mac gets") && !air_gets_mac {
-        problems.push("says the kept layer does not change what this Mac gets, but Air does not get the Mac's value");
+    if notes.contains("it does not change what this Mac receives") && !air_gets_mac {
+        problems.push("shows the kept layer does not change what this Mac receives, but Air does not receive the Mac's value");
     }
     if notes.contains("so this Mac keeps its value")
         && before_air != after_air
         && !(std::env::var("NOTE_SKIP_KNOWN").is_ok() && air_gets_mac)
     {
-        problems.push("says this Mac keeps its value, but Air's value changed");
+        problems.push("shows this Mac keeps its value, but Air's value changed");
     }
     if notes.contains("applies on this Mac") && !air_gets_mac {
-        problems
-            .push("says the value from the target applies on this Mac, but Air does not get it");
+        problems.push(
+            "shows the value from the target applies on this Mac, but Air does not receive it",
+        );
     }
     if !notes.contains("still win")
         && !notes.contains("keeps its value")
         && !notes.contains("keep its value")
         && !air_gets_mac
     {
-        problems.push("no note says that Air stays out of sync");
+        problems.push("no note shows that Air remains out of sync");
     }
     problems
 }

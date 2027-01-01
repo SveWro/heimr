@@ -418,7 +418,7 @@ fn passed_over_scenario() {
 fn a_newer_run_that_only_installed_packages_is_named() {
     let out = printed!("passed_over_scenario");
     assert!(out.contains("Took back 1 of 1 change."), "{out}");
-    let said = "installed 1 package, which stays; heimr undo --packages offers it";
+    let said = "installed 1 package, which remains; heimr undo --packages offers it";
     assert!(out.contains(said), "{out}");
     assert!(out.contains("the newer run of 20"), "{out}");
 }
@@ -431,7 +431,7 @@ fn a_running_app_stays_and_undo_names_itself_as_the_next_step() {
     }
     assert!(!out.contains("heimr prune"), "{out}");
     assert!(
-        out.contains("does not take back its settings and data"),
+        out.contains("leaves its settings and data in place"),
         "{out}"
     );
 }

@@ -118,7 +118,7 @@ fn sign_commits_here(ctx: &Ctx, signer: &Signer) -> Result<()> {
         refuse_other_head(ctx, head.as_deref())?;
         signed_commit(ctx, signer)
     } else {
-        ui::note("the other Macs hold back until a signed commit reaches them; `heimr commit --push` signs the next one");
+        ui::note("the other Macs apply nothing until a signed commit reaches them; `heimr commit --push` signs the next one");
         Ok(())
     }
 }
@@ -163,7 +163,7 @@ fn push_signed(ctx: &Ctx) -> Result<()> {
             "{count} commits of this Mac are not on {name} yet, the signed one at the top among them. Push them all now?"
         );
         if !yes(ctx, &question, false)? {
-            ui::note("the other Macs hold back until the signed commit reaches them; git push sends it together with the commits below it");
+            ui::note("the other Macs apply nothing until the signed commit reaches them; git push sends it together with the commits below it");
             return Ok(());
         }
         refuse_other_head(ctx, head.as_deref())?;
@@ -342,7 +342,7 @@ fn refuse_unshared(ctx: &Ctx) -> Result<()> {
     let none = |args: &[&str]| remote::git_text(ctx, args).is_some_and(|said| said.is_empty());
     if none(&["remote"]) {
         bail!(
-            "this repository has no remote yet, and the other Macs get {CONFIG_FILE} from there; `git -C {} remote add origin <url>` names your Git host, and `heimr commit --push` then sends the repository",
+            "this repository has no remote yet, and the other Macs fetch {CONFIG_FILE} from there; `git -C {} remote add origin <url>` names the Git host, and `heimr commit --push` then sends the repository",
             shell_quote(&ctx.repo.to_string_lossy())
         );
     }
@@ -352,7 +352,7 @@ fn refuse_unshared(ctx: &Ctx) -> Result<()> {
         "--format=%(refname)",
         "refs/heads",
     ]) {
-        bail!("nothing is committed in this repository yet, so the other Macs cannot get {CONFIG_FILE} from it; `heimr commit --push` commits it and sends it");
+        bail!("nothing is committed in this repository yet, so the other Macs cannot fetch {CONFIG_FILE} from it; `heimr commit --push` commits it and sends it");
     }
     Ok(())
 }
@@ -421,7 +421,7 @@ fn one_mac(ctx: &Ctx, args: &AddArgs, plan: &Plan, machine: &str) -> Result<Outc
 
 fn note_unknown_mode(machines: &str, why: &str) {
     ui::note(&format!(
-        "heimr does not know the mode {machines} has so far ({why}); choosing a lower one takes rights away there"
+        "heimr cannot determine the mode {machines} has so far ({why}); choosing a lower one reduces the permissions there"
     ));
 }
 
@@ -444,7 +444,7 @@ fn mode_of(ctx: &Ctx, machine: &str, seen: Option<&Seen>) -> Option<(Mode, bool)
     };
     if mode < Mode::Manage && remote::cap(ctx) == Some(mode) {
         ui::note(&format!(
-            "{machine} has mode {} so far, and remote under [automation] in {CONFIG_FILE} allows no more; {machine} itself may allow a higher one, and choosing a lower one takes that away",
+            "{machine} has mode {} so far, and remote under [automation] in {CONFIG_FILE} allows no more; {machine} itself may allow a higher one, and choosing a lower one removes that permission",
             mode.name()
         ));
         return Some((mode, true));
@@ -545,7 +545,7 @@ fn named_machines(ctx: &Ctx, args: &AddArgs) -> Result<Vec<String>> {
         }
         if !one_new && !ctx.config.root.machine.contains_key(*machine) {
             return Err(ui::wrong_use(format!(
-                "{CONFIG_FILE} has no machine {machine}; it knows {}. heimr init on that Mac adds it, and heimr commit --push there publishes it",
+                "{CONFIG_FILE} has no machine {machine}; it contains {}. heimr init on that Mac adds it, and heimr commit --push there publishes it",
                 ctx.config.managed_machines().join(", ")
             )));
         }
@@ -585,7 +585,7 @@ fn refuse_other_profiles(ctx: &Ctx, args: &AddArgs, machines: &[String]) -> Resu
                 format!("profiles = {:?}", section.profiles)
             };
             bail!(
-                "{section} is already in {CONFIG_FILE} with {has}, and heimr fleet add leaves it as it is; change the profiles there and leave --profile out", section = tomlutil::machine_header(machine));
+                "{section} is already in {CONFIG_FILE} with {has}, and heimr fleet add leaves it unchanged; change the profiles there and leave --profile out", section = tomlutil::machine_header(machine));
         }
     }
     Ok(())
@@ -828,7 +828,7 @@ fn publish_section(ctx: &Ctx, machines: &[String], signer: &Signer) -> Result<bo
     let open = sections_open(ctx, &missing, &sections)?;
     let why = match &pushed {
         Pushed::Nowhere(branch) if config.is_empty() => format!(
-            "The branch {branch} is not on {} yet, so {names} cannot get the configuration from there.",
+            "The branch {branch} is not on {} yet, so {names} cannot fetch the configuration from there.",
             remote::remote_name(ctx)
         ),
         _ => format!(
@@ -881,7 +881,7 @@ fn commit_sections(ctx: &Ctx, machines: &[String]) -> Result<()> {
     let code = repo::commit(&fresh, Some(&message), true, Prefer::Neither)?;
     if code != 0 {
         bail!(
-            "{} {} in {CONFIG_FILE}, but the commit and push did not go through",
+            "{} {} in {CONFIG_FILE}, but the commit and push failed",
             sections_of(machines),
             if one { "is" } else { "are" }
         );
@@ -1273,7 +1273,7 @@ fn install_command(ctx: &Ctx, machine: &str) -> Option<String> {
             let plain = crate::agent::without_login(&url);
             if plain != url {
                 ui::note(&format!(
-                    "the address heimr was installed from carries a login, which stays on this Mac; {machine} reads {plain} with its own"
+                    "the address heimr was installed from carries a login, which remains on this Mac; {machine} reads {plain} with its own"
                 ));
             }
             Some(format!(
@@ -1505,7 +1505,7 @@ fn clone_repo_there(ctx: &Ctx, link: &Link, machine: &str, web: Option<&str>) ->
     let plain = crate::agent::without_login(&url);
     if plain != url {
         ui::note(&format!(
-            "the address of the repository carries a login, which stays on this Mac; {machine} clones {plain} with its own"
+            "the address of the repository carries a login, which remains on this Mac; {machine} clones {plain} with its own"
         ));
     }
     if !tools_there(ctx, link, machine)? {
@@ -1581,7 +1581,7 @@ fn tools_there(ctx: &Ctx, link: &Link, machine: &str) -> Result<bool> {
     let ready = step_there(
         ctx,
         link,
-        &format!("{machine} has no Command Line Tools, and Git needs them for the clone. Run heimr bootstrap there now? It installs them and Homebrew; sudo asks for your password on {machine}"),
+        &format!("{machine} has no Command Line Tools, and Git needs them for the clone. Run heimr bootstrap there now? It installs them and Homebrew; sudo asks for the password on {machine}"),
         &in_a_shell_there("heimr bootstrap"),
     )?;
     if !ready {
@@ -1726,16 +1726,16 @@ fn tell_key_left(ctx: &Ctx, machine: &str, link: &Link) {
     let left = match there {
         KeyThere::No => return,
         KeyThere::Perhaps => {
-            format!("if {which} is on your Git host by now, it stays there")
+            format!("if {which} is already on the Git host, it remains there")
         }
-        KeyThere::Yes => format!("{which} stays on your Git host"),
+        KeyThere::Yes => format!("{which} remains on the Git host"),
     };
     let left = format!("{left}, and {machine} can use the repository with it");
     if !trusted {
         return ui::warn(&format!("{left}; {}", way_out(ctx, machine, &key)));
     }
     let left = format!(
-        "{left}; {machine} stays under control as before. `{}` finishes the setup",
+        "{left}; {machine} remains under control as before. `{}` finishes the setup",
         named_command("heimr fleet add", &[machine], "")
     );
     if !second {
@@ -1748,7 +1748,7 @@ fn tell_key_left(ctx: &Ctx, machine: &str, link: &Link) {
     }
     let place = super::deploy_key_place(ctx);
     ui::warn(&format!(
-        "{left} with the new key; to take it away, delete the key with this fingerprint {}",
+        "{left} with the new key; to remove it, delete the key with this fingerprint {}",
         place.words
     ));
     place.tell_doubt();
@@ -1760,9 +1760,9 @@ fn way_out(ctx: &Ctx, machine: &str, key: &remote::Key) -> String {
     }
     let remove = named_command("heimr fleet remove", &[machine], " --keep-section");
     match remote::report_commit(ctx, machine) {
-        Ok(None) => format!("`{remove}` takes it away"),
+        Ok(None) => format!("`{remove}` removes it"),
         Ok(Some(_)) => format!("{machine} also writes reports into the repository, so another Mac may control it with this key"),
-        Err(_) => format!("if no other Mac controls {machine}, `{remove}` takes it away"),
+        Err(_) => format!("if no other Mac controls {machine}, `{remove}` removes it"),
     }
 }
 
@@ -1829,7 +1829,7 @@ fn on_the_same_server(
     {
         ui::mark(
             Mark::Fail,
-            &format!("{machine} stays with the address it follows, where requests from this Mac do not arrive; nothing was changed there"),
+            &format!("{machine} keeps the address it follows, where requests from this Mac do not arrive; nothing was changed there"),
         );
         tell_move(ctx, machine, &own.url, &said);
         return Ok(false);
@@ -1841,7 +1841,7 @@ fn on_the_same_server(
 fn no_answer(machine: &str) -> bool {
     ui::mark(
         Mark::Fail,
-        &format!("{machine} did not say which server it follows and pushes to, so heimr does not know whether requests and reports arrive; nothing was changed there"),
+        &format!("{machine} did not report which server it follows and pushes to, so heimr cannot determine whether requests and reports arrive; nothing was changed there"),
     );
     ui::note(&format!(
         "`heimr fleet add {}` asks it again",
@@ -2013,7 +2013,7 @@ fn name_there(ctx: &Ctx, link: &Link, machine: &str, target: &str) -> Result<Str
     }
     let host = host_name(machine);
     let question = format!(
-        "{machine} calls itself {name:?}. Name it {machine} there, with {host} on the network? sudo asks for your password on {machine}"
+        "{machine} has the name {name:?}. Rename it to {machine}, with {host} as its name on the network? sudo asks for the password on {machine}"
     );
     if !yes(ctx, &question, true)? {
         ui::note(&format!("heimr on {machine} still knows it as {machine}, because the agent is started with --machine"));
@@ -2036,7 +2036,7 @@ fn name_there(ctx: &Ctx, link: &Link, machine: &str, target: &str) -> Result<Str
             .unwrap_or(name);
         ui::mark(
             Mark::Fail,
-            &format!("the rename on {machine} ended with exit {code}; it calls itself {now:?}"),
+            &format!("the rename on {machine} ended with exit {code}; it has the name {now:?}"),
         );
         return Ok(target.to_string());
     }
@@ -2081,7 +2081,7 @@ fn tell_earlier_key(ctx: &Ctx, machine: &str, earlier: &remote::Key) {
     }
     let place = super::deploy_key_place(ctx);
     ui::warn(&format!(
-        "{machine} came with a new deploy key; the one it had before, {title:?} with the fingerprint {}, can still read and write the repository until you delete it {}; check first whether another Mac still uses it, for example one that got the files of {machine}",
+        "{machine} came with a new deploy key; the one it had before, {title:?} with the fingerprint {}, can still read and write the repository until it is deleted {}; check first whether another Mac still uses it, for example one to which the files of {machine} were copied",
         remote::fingerprint(earlier),
         place.words
     ));
@@ -2126,10 +2126,10 @@ fn through(ctx: &Ctx, plan: &Plan, machine: &str, link: &Link) -> Result<Outcome
         0 => {}
         2 => return Ok(Outcome::Declined),
         super::here::HELD_BACK => waiting = Some(format!(
-            "the agent on {machine} holds back until a signed commit it may take arrives; heimr remote setup there said why"
+            "the agent on {machine} applies nothing until a signed commit it may take arrives; heimr remote setup there showed the reason"
         )),
         super::here::NO_SESSION => waiting = Some(format!(
-            "no agent runs on {machine} yet; if nobody is logged in there, `{}` runs it without a login; if another account is logged in, it starts once that account or this one logs in",
+            "no agent runs on {machine} yet; if no user is logged in there, `{}` runs it without a login; if another account is logged in, it starts once that account or this one logs in",
             named_command("heimr fleet add", &[machine], " --background")
         )),
         super::here::NO_BACKGROUND => waiting = Some(format!(
@@ -2348,7 +2348,7 @@ pub fn trust(ctx: &Ctx, machine: &str) -> Result<i32> {
         ui::failure(&ui::Failure {
             what: "Nothing trusted".into(),
             why: vec![format!(
-                "without a fingerprint, heimr has to ask you to compare the key; {}",
+                "if no fingerprint is given, heimr has to ask whether {machine} shows the same fingerprint as its report; {}",
                 ui::no_question()
             )],
             commands: vec![format!(

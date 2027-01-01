@@ -482,7 +482,7 @@ fn a_new_picture_under_the_same_file_name_is_applied() {
         sys.file(Path::new("/Users/test/Pictures/heimr/beach.png"))
             .as_deref(),
         Some(OLD),
-        "the copy on screen until now is left alone"
+        "the copy on screen until now is left unchanged"
     );
     let rows = commands::collect(&ctx, &state, Some("wallpaper"), None).unwrap();
     assert_eq!(rows[0].status, Status::InSync, "{:?}", rows[0].entry);
@@ -549,7 +549,7 @@ fn stuck_copy_scenario() {
 fn an_older_wallpaper_copy_that_stays_is_reported() {
     let out = printed!("stuck_copy_scenario");
     assert!(
-        out.contains("stays, because it could not be moved to the Trash"),
+        out.contains("remains, because it could not be moved to the Trash"),
         "{out}"
     );
 }
@@ -623,7 +623,7 @@ fn own_wallpaper_folder_keeps_the_first_and_what_undo_can_bring_back() {
     );
     assert!(
         !own.contains(&v2),
-        "the copy of version two stays in ~/Pictures/heimr: {own:?}, trash calls {own_trash:?}"
+        "the copy of version two remains in ~/Pictures/heimr: {own:?}, trash calls {own_trash:?}"
     );
     let mut kept = own.clone();
     kept.sort();
@@ -1503,7 +1503,7 @@ fn unread_wallpaper_scenario() {
 fn an_unreadable_wallpaper_gets_its_own_reason() {
     let out = printed!("unread_wallpaper_scenario");
     assert!(
-        out.contains("macOS did not say which desktop picture is set"),
+        out.contains("macOS did not report which desktop picture is set"),
         "{out}"
     );
     assert!(!out.contains("headless setting"), "{out}");

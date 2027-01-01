@@ -437,10 +437,10 @@ fn every_name_a_removed_mac_signed_under_is_named_at_once() {
     let out = printed!("many_names_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
-        format!("reports signed with the key of Air, {PROBE_PRINT}, also came in as Büro Mac, x1, x2, and nothing this Mac noted says that Air goes by another name"),
+        format!("reports signed with the key of Air, {PROBE_PRINT}, also came in as Büro Mac, x1, x2, and no record on this Mac shows that Air uses another name"),
         format!("nothing was changed heimr sync heimr fleet trust 'Büro Mac' {PROBE_PRINT} heimr fleet trust x1 {PROBE_PRINT}"),
         "heimr fleet remove Air 'Büro Mac' x1 x2 heimr fleet remove Air --delete-key".into(),
-        "if Air is to lose its access, --delete-key deletes its deploy key whatever the reports say".into(),
+        "if Air is to lose its access, --delete-key deletes its deploy key regardless of the reports".into(),
         "nothing was changed heimr fleet remove Air --delete-key".into(),
         "x18, x19 and 1 more".into(),
     ] {
@@ -526,15 +526,17 @@ fn a_report_dated_ahead_decides_nothing_about_a_deploy_key() {
     let out = printed!("ahead_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let why = |name: &str| {
-        let start = format!("stays for now, because the last report of {name} is dated ");
+        let start = format!("remains for now, because the last report of {name} is dated ");
         let parts = out.split(&start).skip(1);
         parts
-            .filter(|p| p[..90].contains(", ahead of the clock of this Mac, so heimr cannot tell"))
+            .filter(|p| {
+                p[..90].contains(", ahead of the clock of this Mac, so heimr cannot determine")
+            })
             .count()
     };
     assert_eq!((why("Air"), why("Mini")), (3, 1), "{out}");
     assert_eq!(out.matches("== exit 1").count(), 4, "{out}");
-    let way = "check the clocks of both Macs; `heimr fleet remove Air Mini` removes both names and the key, and `heimr fleet remove Air --delete-key` deletes the key whatever the reports say";
+    let way = "check the clocks of both Macs; `heimr fleet remove Air Mini` removes both names and the key, and `heimr fleet remove Air --delete-key` deletes the key regardless of the reports";
     assert_eq!(out.matches(way).count(), 4, "{out}");
 }
 
@@ -592,7 +594,7 @@ fn two_macs_that_seem_to_share_a_key_are_named_with_the_way_out() {
     let out = printed!("two_macs_with_one_key_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
-        "stays for now, because Mini also signed a report with the key of Air a short while ago, so two Macs seem to share one key",
+        "remains for now, because Mini also signed a report with the key of Air a short while ago, so two Macs seem to share one key",
         "if these are two Macs, run `heimr agent uninstall` and `heimr remote off --forget-keys` on Mini and then `heimr fleet add Mini` here, which gives it a new key; if it is one Mac, `heimr fleet remove Air Mini` removes both names and the key",
         "Something of Air is left.",
         "== exit 1",
@@ -693,7 +695,7 @@ fn a_deploy_key_stays_while_heimr_cannot_tell_who_uses_it() {
     let out = printed!("unread_reports_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let stays =
-        "stays for now, because heimr cannot tell whether that Mac uses it under another name: ";
+        "remains for now, because heimr cannot determine whether that Mac uses it under another name: ";
     let (listing, fetching) = (
         "git ls-remote origin failed: fatal: unable to access",
         "git fetch of the reports from origin failed: fatal: unable to access",
@@ -729,7 +731,7 @@ fn one_unfetched_report_scenario() {
 fn a_mac_whose_report_alone_was_not_fetched_is_not_said_to_be_silent() {
     let out = printed!("one_unfetched_report_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let unread = "heimr could not read the last report of Air, so it cannot tell whether remote control is off there or which heimr runs there: its report could not be fetched";
+    let unread = "heimr could not read the last report of Air, so it cannot determine whether remote control is off there or which heimr runs there: its report could not be fetched";
     assert!(out.contains(unread), "{out}");
     assert!(!out.contains("has not said"), "{out}");
 }
@@ -816,7 +818,7 @@ fn delete_key_leaves_the_key_noted_for_a_mac_with_the_same_report_key() {
         "== exit 1",
         "heimr did not note its key when it was added",
         "delete the deploy key of Air at https://github.com/me/cfg/settings/keys, or that Mac can still read and write the repository; its title is \"heimr agent Air\"",
-        "; Air can read and write the repository until it is gone",
+        "; Air can read and write the repository until that key has been deleted",
     ] {
         assert!(out.contains(part), "{part}: {out}");
     }
@@ -848,7 +850,7 @@ fn key_to_delete_by_hand_scenario() {
     for noted in [&[("Air", PROBE)][..], &[]] {
         let sys = controls(noted, "git@github.com:me/cfg.git");
         sys.set_output("ssh -G git@github.com", 0, "hostname github.com\n");
-        let login = "To get started with GitHub CLI, please run: gh auth login\n";
+        let login = "To receive started with GitHub CLI, please run: gh auth login\n";
         sys.set_output_full(LIST, 4, "", login);
         for run in 1..3 {
             hears(&sys, &[says("x1", hours_ago(1))]);
@@ -872,8 +874,8 @@ fn a_key_heimr_cannot_delete_on_request_is_no_success() {
     for part in [
         "delete the deploy key of Air at https://github.com/me/cfg/settings/keys, or that Mac can still read and write the repository",
         "its title is \"heimr agent Air\" with the fingerprint SHA256:",
-        "if you delete it yourself, heimr cannot see that it is gone; `heimr fleet remove Air` ends the control then",
-        "if you delete it yourself, heimr keeps its note of the key until it can see that it is gone; `heimr fleet remove Air` looks again once gh or glab has a login or a token is set, and `heimr fleet remove Air --key-deleted` ends the control without a look",
+        "if it is deleted by hand, heimr cannot see that it has been removed; `heimr fleet remove Air` ends the control then",
+        "if it is deleted by hand, heimr keeps its note of the key until it can see that it has been removed; `heimr fleet remove Air` checks again once gh or glab has a login or a token is set, and `heimr fleet remove Air --key-deleted` ends the control without a check",
         "== then exit 1",
         "== then exit 0",
         "Something of Air is left.",
@@ -1212,7 +1214,7 @@ fn unlisted_scenario() {
 fn an_address_nobody_confirmed_does_not_prove_that_the_key_is_gone() {
     let out = printed!("unlisted_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "stays for now, because https://new.example.com does not list it, and this Mac has not confirmed that address for git.example.com";
+    let why = "remains for now, because https://new.example.com does not list it, and this Mac has not confirmed that address for git.example.com";
     assert_eq!(out.matches(why).count(), 3, "{out}");
     for part in [
         "== another exit 1",
@@ -1221,7 +1223,7 @@ fn an_address_nobody_confirmed_does_not_prove_that_the_key_is_gone() {
         "== plain exit 1",
         "== confirmed exit 0",
         "delete the deploy key of Air at https://git.example.com/me/cfg/settings/keys",
-        "if you delete it yourself, heimr keeps its note of the key until a confirmed web address no longer lists it; `heimr fleet remove Air --key-deleted` ends the control without that",
+        "if it is deleted by hand, heimr keeps its note of the key until a confirmed web address no longer lists it; `heimr fleet remove Air --key-deleted` ends the control without that",
         "\"heimr fleet remove Air\" tries the rest again",
     ] {
         assert!(out.contains(part), "{part}: {out}");
@@ -1239,8 +1241,8 @@ fn notes_keys(sys: &FakeSystem, names: &[&str]) {
 const HELD_UP: [&str; 9] = [
     "alone",
     "shared",
-    "goes on, heard",
-    "goes on, unheard",
+    "continues, heard",
+    "continues, unheard",
     "no reports",
     "clock ahead",
     "two Macs",
@@ -1251,8 +1253,8 @@ const HELD_UP: [&str; 9] = [
 fn held_up(case: &str) -> FakeSystem {
     let sys = at_forgejo(Some("https://old.example.com"), Some("old.example.com"));
     let one = [
-        "goes on, heard",
-        "goes on, unheard",
+        "continues, heard",
+        "continues, unheard",
         "clock ahead",
         "two Macs",
     ];
@@ -1261,7 +1263,7 @@ fn held_up(case: &str) -> FakeSystem {
     }
     match case {
         "shared" => notes_keys(&sys, &["Air", "Mini"]),
-        "goes on, heard" => hears(&sys, &[says("Mini", hours_ago(1))]),
+        "continues, heard" => hears(&sys, &[says("Mini", hours_ago(1))]),
         "no reports" => sys.set_output(&git(EVERY_REPORT), 128, ""),
         "clock ahead" => hears(&sys, &[says("Mini", agent::now() + 90_000)]),
         "two Macs" => hears(
@@ -1362,21 +1364,21 @@ fn an_address_that_could_not_prove_itself_stays_in_the_command_that_tries_again(
     };
     for (case, reached) in [
         ("shared", "Mini uses the same one"),
-        ("goes on, heard", "the same Mac also reports as Mini"),
+        ("continues, heard", "the same Mac also reports as Mini"),
         (
-            "goes on, unheard",
-            "no report shows whether it still goes by that name",
+            "continues, unheard",
+            "no report shows whether it still has that name",
         ),
         (
             "no reports",
-            "cannot tell whether that Mac uses it under another name",
+            "cannot determine whether that Mac uses it under another name",
         ),
         ("clock ahead", "ahead of the clock of this Mac"),
         ("two Macs", "two Macs seem to share one key"),
     ] {
         assert!(part(case).contains(reached), "{case}: {out}");
     }
-    let again = format!("`heimr fleet remove Air --web {NEW_WEB}` looks again");
+    let again = format!("`heimr fleet remove Air --web {NEW_WEB}` checks again");
     for case in ["no token", "refuses"] {
         assert!(part(case).contains(&again), "{case}: {out}");
     }
@@ -1428,7 +1430,7 @@ fn unanswered_web_scenario() {
 fn without_a_terminal_the_named_command_still_has_the_address() {
     let out = printed!("unanswered_web_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(out.contains("goes from the Git host"), "{out}");
+    assert!(out.contains("is deleted from the Git host"), "{out}");
     let command = format!("heimr fleet remove Air --web {NEW_WEB} --yes");
     assert!(out.contains(&command), "{out}");
 }
@@ -1482,7 +1484,7 @@ fn a_token_that_stays_here_is_explained_with_the_page_of_the_git_host_now() {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         out.contains(
-            "because heimr sends the token only over HTTPS and only to a web address you confirmed for git.example.com; `heimr fleet remove Air --web https://git.example.com` confirms one"
+            "because heimr sends the token only over HTTPS and only to a web address that was confirmed for git.example.com; `heimr fleet remove Air --web https://git.example.com` confirms one"
         ),
         "{out}"
     );
@@ -1511,7 +1513,7 @@ fn a_page_that_may_be_of_an_earlier_git_host_is_not_given_as_the_place_of_the_ke
     let place =
         "delete the deploy key of Air in the settings of the repository on git.example.com, or";
     assert!(out.contains(place), "{out}");
-    let doubt = "heimr noted https://old.example.com/me/cfg/settings/keys as the page for it, and cannot tell";
+    let doubt = "heimr noted https://old.example.com/me/cfg/settings/keys as the page for it, and cannot determine";
     assert!(out.contains(doubt), "{out}");
     assert!(!out.contains("--web https://old.example.com"), "{out}");
 }
@@ -1531,7 +1533,7 @@ fn confirmed_plain_http_scenario() {
 fn a_confirmed_address_over_plain_http_is_named_as_the_reason() {
     let out = printed!("confirmed_plain_http_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "stays, because heimr sends a token only over HTTPS, and the web address http://10.0.0.1:3000 is plain HTTP";
+    let why = "remains, because heimr sends a token only over HTTPS, and the web address http://10.0.0.1:3000 is plain HTTP";
     assert!(out.contains(why), "{out}");
     assert!(!out.contains("no access"), "{out}");
 }
@@ -1821,7 +1823,8 @@ fn a_mac_nothing_is_known_of_still_has_its_key_named() {
         "{out}"
     );
     let cut = in_case(&out, "delete the key");
-    let rest = "heimr cannot see that it is gone; `heimr fleet remove Air` deletes the rest then";
+    let rest =
+        "heimr cannot see that it has been removed; `heimr fleet remove Air` deletes the rest then";
     assert!(cut.contains(rest), "{out}");
     assert!(!out.contains("ends the control"), "{out}");
 }
@@ -1836,7 +1839,7 @@ fn removing_a_mac_this_one_never_controlled_ends_no_control() {
         "if another Mac controls Air, it loses the report branch as well",
         "if no Mac uses the deploy key \"heimr agent Air\" any more, under this name or another, delete it at https://github.com/me/cfg/settings/keys",
         "If no Mac controls Air any more, run these two there:",
-        "Reports and requests of Air are gone.",
+        "Reports and requests of Air have been removed.",
     ] {
         assert!(words.contains(said), "{said}: {out}");
     }
@@ -1853,7 +1856,7 @@ fn removing_a_mac_this_one_never_controlled_ends_no_control() {
 fn a_mac_that_answers_over_ssh_may_have_an_older_heimr() {
     let out = printed!("by_hand_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let way = "Air answers over SSH. If no other Mac controls it, run these two there: heimr remote off heimr uninstall A heimr there that is older than 0.4.0 does not know the second one; heimr agent uninstall takes its agent away.";
+    let way = "Air answers over SSH. If no other Mac controls it, run these two there: heimr remote off heimr uninstall A heimr there that is older than 0.4.0 does not support the second one; heimr agent uninstall removes its agent.";
     assert!(out.contains(way), "{out}");
 }
 
@@ -1905,7 +1908,7 @@ fn a_noted_key_heimr_cannot_delete_is_named_whatever_the_remote_is() {
     let (folder, https) = out.split_once("== https:/").unwrap();
     for part in [folder, https] {
         assert!(
-            part.contains(&format!("fingerprint {PROBE_PRINT} stays")),
+            part.contains(&format!("fingerprint {PROBE_PRINT} remains")),
             "{out}"
         );
         assert!(part.contains("delete the deploy key of Air"), "{out}");
@@ -2045,7 +2048,7 @@ fn host_key_for_unlock_scenario() {
 fn the_host_key_for_unlock_is_named_before_the_question() {
     let out = printed!("host_key_for_unlock_scenario");
     let (its, another) = out.split_once("NEXT").unwrap();
-    let row = "the host key for heimr fleet unlock goes";
+    let row = "the host key for heimr fleet unlock is deleted";
     assert!(its.contains(row), "{out}");
     assert!(!another.contains(row), "{out}");
 }
@@ -2153,7 +2156,7 @@ fn a_tool_that_cannot_check_its_login_keeps_the_noted_key() {
 
 #[test]
 fn a_tool_without_a_login_or_not_installed_leaves_the_key_to_you() {
-    let ask = "To get started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
+    let ask = "To receive started with GitHub CLI, please run:  gh auth login\nAlternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
     let none = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
     for installed in [true, false] {
         let sys = at_github(&[("Air", PROBE)]);
@@ -2288,8 +2291,9 @@ fn heimr_says_that_it_only_took_your_word_for_a_deleted_key() {
     let out = printed!("told_gone_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let title = format!("\"heimr agent Air\" with the fingerprint {PROBE_PRINT}");
-    let row = "counts as deleted, because you say so; heimr cannot check that itself, because";
-    let word = "heimr took your word that the deploy key of Air is deleted";
+    let row =
+        "counts as deleted, because the user confirmed it; heimr cannot check this itself, because";
+    let word = "the deploy key of Air counts as deleted, because the user confirmed it";
     assert_eq!(out.matches(row).count(), 8, "{out}");
     assert_eq!(out.matches(word).count(), 7, "{out}");
     assert!(!out.contains("delete the deploy key of Air at"), "{out}");
@@ -2299,7 +2303,7 @@ fn heimr_says_that_it_only_took_your_word_for_a_deleted_key() {
         "heimr fleet remove Air --key-deleted --yes",
         "heimr fleet remove Air Studio --key-deleted",
         "heimr fleet remove Air --delete-key",
-        "because you say so, and heimr did not check that itself; Mini uses the same one and loses its access with it",
+        "because the user confirmed it, and heimr did not check that itself; Mini uses the same one and loses its access with it",
         "`heimr fleet add Mini` here, which gives it a new one",
         "== without a note exit 0",
         "== nobody to ask exit 2",
@@ -2336,8 +2340,8 @@ fn a_key_the_git_host_still_lists_is_not_gone_because_you_say_so() {
     let out = printed!("still_listed_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
-        "stays for now, because the Git host still lists it",
-        "the Git host still lists it; Air can read and write the repository until it is gone, and heimr keeps its note of the key",
+        "remains for now, because the Git host still lists it",
+        "the Git host still lists it; Air can read and write the repository until that key has been deleted, and heimr keeps its note of the key",
         "\"heimr fleet remove Air\" tries the rest again",
         "== exit 1",
         "== plain exit 0",
@@ -2382,7 +2386,7 @@ fn an_unfinished_setup_leaves_only_its_key_to_remove() {
     let out = printed!("only_the_offered_key_goes_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
-        "touches only the deploy key heimr offered for it; its section and its reports stay",
+        "touches only the deploy key heimr offered for it; its section and its reports remain",
         "Air writes reports into the repository; if another Mac controls it with this key, it loses its access",
         "No deploy key heimr offered for Air is left.",
         "== exit 0",
@@ -2509,10 +2513,10 @@ fn the_preview_says_whether_the_reports_go_on_counting() {
         assert!(said.contains("trusted false"), "{said}");
     }
     for (case, until) in [
-        ("listed", "the deploy key is gone"),
-        ("silent", "the deploy key is gone"),
-        ("no reports", "the deploy key is gone"),
-        ("no repository", "heimr can look into the repository"),
+        ("listed", "the deploy key has been removed"),
+        ("silent", "the deploy key has been removed"),
+        ("no reports", "the deploy key has been removed"),
+        ("no repository", "heimr can access the repository"),
     ] {
         let said = part(case);
         assert!(
@@ -2524,7 +2528,7 @@ fn the_preview_says_whether_the_reports_go_on_counting() {
     }
     let refused = part("refused");
     assert!(
-        refused.contains("Air: its reports still count here until the rest is gone"),
+        refused.contains("Air: its reports still count here until the rest has been removed"),
         "{refused}"
     );
     assert!(refused.contains("exit 1 trusted true"), "{refused}");
@@ -2704,7 +2708,7 @@ fn rollout_without_anybody_scenario() {
 
 #[test]
 fn a_removal_says_that_an_open_rollout_ends_with_it() {
-    let ends = "cannot go on once this removal is pushed";
+    let ends = "cannot continue once this removal is pushed";
     let out = printed!("open_rollout_scenario");
     assert!(out.contains(ends), "{out}");
     for quiet in [
@@ -2764,8 +2768,8 @@ fn an_offer_without_a_known_host_scenario() {
 #[test]
 fn an_offered_key_heimr_cannot_delete_keeps_its_note() {
     let out = printed!("an_offer_without_a_known_host_scenario");
-    let ends = "drops the note without a look";
-    let blind = "heimr cannot see that it is gone; `heimr fleet remove Air --keep-section --key-deleted` drops its note of the key then";
+    let ends = "drops the note without a check";
+    let blind = "heimr cannot see that it has been removed; `heimr fleet remove Air --keep-section --key-deleted` drops its note of the key then";
     let told = out.matches(ends).count() + out.matches(blind).count();
     assert_eq!(told, 4, "{out}");
     assert!(out.contains(blind), "{out}");

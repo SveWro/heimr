@@ -485,7 +485,7 @@ impl Area for Dock {
                 read_domain(ctx.sys, DOMAIN, false)
             };
             if d.is_empty() {
-                bail!("cannot read com.apple.dock after the first try, so heimr left the Dock as it is now");
+                bail!("cannot read com.apple.dock after the first try, so heimr left the Dock in its current state");
             }
             if attempt > 0 {
                 rebuild_sides(&mut d, &sel, ctx);

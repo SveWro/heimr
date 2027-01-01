@@ -131,7 +131,7 @@ impl World {
         let (code, planned) = self.fleet("plan");
         assert_eq!(code, 1, "{planned}");
         assert!(planned.contains(why), "{planned}");
-        let end = "1 machine does not get the commits of this Mac.";
+        let end = "1 machine does not receive the commits of this Mac.";
         assert!(planned.contains(end), "{planned}");
         let (code, applied) = self.fleet("apply");
         assert_eq!(code, 1, "{applied}");
@@ -147,7 +147,7 @@ impl World {
     fn t_takes_part(&self) {
         let (code, said) = self.fleet("plan");
         assert_eq!(code, 2, "the new entry there waits: {said}");
-        assert!(!said.contains("does not get"), "{said}");
+        assert!(!said.contains("does not receive"), "{said}");
         let (code, said) = self.fleet("apply");
         assert_eq!(code, 0, "{said}");
         assert!(said.contains("wait for a decision at that Mac"), "{said}");
@@ -239,7 +239,7 @@ fn a_branch_that_differs_only_in_case_is_never_taken_for_the_followed_one() {
     w.git("c", &["fetch", "--quiet"]);
     let (_, said) = w.heimr("c", "Ctrl", &["fleet", "apply", "--yes", "--wait", "0"]);
     assert!(
-        said.contains("T has never reported through the repository, so it gets no request"),
+        said.contains("T has never reported through the repository, so it receives no request"),
         "{said}"
     );
     assert!(said.contains("fleet add T` sets it up"), "{said}");
@@ -676,11 +676,11 @@ fn sync_accepts_a_rewritten_branch_this_mac_already_holds() {
         if ahead {
             w.git("t", &["commit", "--quiet", "--allow-empty", "-m", "own"]);
         }
-        assert!(w.agent_run().contains("went back"));
+        assert!(w.agent_run().contains("moved back"));
         let (_, said) = w.heimr("t", "T", &["sync"]);
         assert!(said.contains("Up to date"), "{said}");
         let said = w.agent_run();
-        assert!(!said.contains("went back"), "{said}");
+        assert!(!said.contains("moved back"), "{said}");
     }
 }
 
@@ -693,12 +693,12 @@ fn sync_accepts_no_branch_that_lost_a_commit_this_mac_still_has() {
     w.agent_run();
     w.git("seed", &["reset", "--quiet", "--hard", &old]);
     w.push("main");
-    assert!(w.agent_run().contains("went back"));
+    assert!(w.agent_run().contains("moved back"));
     std::fs::remove_dir_all(w.dir.join("t/.git/logs")).unwrap();
     let (_, said) = w.heimr("t", "T", &["sync"]);
     assert!(said.contains("1 local commit not pushed yet"), "{said}");
     let said = w.agent_run();
-    assert!(said.contains("went back"), "{said}");
+    assert!(said.contains("moved back"), "{said}");
 }
 
 #[test]
@@ -732,16 +732,16 @@ fn a_branch_that_went_back_is_named_until_it_holds_the_commit_again() {
     let old = w.head("seed");
     let fix = w.commit("notes.md", "fix\n");
     w.push("main");
-    assert!(!w.agent_run().contains("went back"));
+    assert!(!w.agent_run().contains("moved back"));
     w.git("seed", &["reset", "--quiet", "--hard", &old]);
     w.push("main");
-    assert!(w.agent_run().contains("went back"));
-    assert!(w.agent_run().contains("went back"));
+    assert!(w.agent_run().contains("moved back"));
+    assert!(w.agent_run().contains("moved back"));
     w.git("seed", &["reset", "--quiet", "--hard", &fix]);
     w.commit("more.md", "more\n");
     w.push("main");
-    assert!(!w.agent_run().contains("went back"));
-    assert!(!w.agent_run().contains("went back"));
+    assert!(!w.agent_run().contains("moved back"));
+    assert!(!w.agent_run().contains("moved back"));
 }
 
 #[test]
@@ -753,9 +753,15 @@ fn asking_for_the_password_on_each_mac_does_not_go_with_several_at_once() {
     };
     let (code, said) = run("3");
     assert_eq!(code, 2, "{said}");
-    assert!(said.contains("--parallel does not go with it"), "{said}");
+    assert!(
+        said.contains("--parallel cannot be combined with it"),
+        "{said}"
+    );
     let (_, said) = run("1");
-    assert!(!said.contains("--parallel does not go with it"), "{said}");
+    assert!(
+        !said.contains("--parallel cannot be combined with it"),
+        "{said}"
+    );
 }
 
 impl World {
@@ -821,7 +827,7 @@ fn over_ssh_a_commit_taken_back_there_does_not_count_as_applied() {
     );
     let (code, said) = w.heimr("t", "T", &["apply", "--yes"]);
     assert_eq!(code, 0, "{said}");
-    assert!(!said.contains("taken back here"), "{said}");
+    assert!(!said.contains("reverted here"), "{said}");
     let (code, said) = w.starts_again();
     assert_eq!(
         (code, w.there(".hello")),
@@ -841,7 +847,10 @@ fn over_ssh_a_commit_taken_back_there_does_not_count_as_applied() {
     let (code, said) = w.heimr("t", "T", &["apply", "files", "~/.other", "--yes"]);
     assert_eq!(code, 0, "{said}");
     let (code, said) = w.starts_again();
-    assert_eq!(code, 0, "another commit leaves the old one alone: {said}");
+    assert_eq!(
+        code, 0,
+        "another commit leaves the old one unchanged: {said}"
+    );
     assert_eq!(w.there(".hello").as_deref(), Some("one\n"));
 }
 
@@ -873,10 +882,7 @@ fn over_ssh_an_earlier_run_for_the_same_commit_counts() {
         "{said}"
     );
     let (_, said) = w.rollout(&["status"]);
-    assert!(
-        said.contains("in an earlier run, taken back since"),
-        "{said}"
-    );
+    assert!(said.contains("in an earlier run, reverted since"), "{said}");
 }
 
 const PRIVATE_LINE: &str = "machine git.example.org login me password hunter2secret";

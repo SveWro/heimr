@@ -221,10 +221,10 @@ fn the_messages_name_the_layer_and_the_command() {
     for needle in [
         "machine:Air decides this key for this Mac, so the reset does not reach it and it keeps 1",
         "this Mac does not use that layer; the Macs that use it delete the key",
-        "heimr.toml now says requires = \"0.4.0\", because an older heimr does not know [defaults_host_reset]",
+        "heimr.toml now contains requires = \"0.4.0\", because an older heimr does not support [defaults_host_reset]",
         "`heimr reset dev.t k --host` lets this repository delete the key",
         "the Mac has a value",
-        "`heimr reset dev.t k --host` records that it has to stay absent",
+        "`heimr reset dev.t k --host` records that it has to remain absent",
     ] {
         assert!(flat.contains(needle), "{needle}\n{out}");
     }

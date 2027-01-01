@@ -1,89 +1,96 @@
 # Updating heimr
 
-`heimr upgrade` updates heimr together with your packages. Whether it can do
-that depends on how heimr was installed. `heimr doctor --interfaces` tells you,
-and `heimr upgrade heimr` stops with the reason if it can't.
+`heimr upgrade` updates heimr together with the other packages. Whether this
+is possible depends on how heimr was installed, which is shown by `heimr
+doctor --interfaces`. If it is not possible, `heimr upgrade heimr` stops and
+shows the reason.
 
-| Installed with | `heimr upgrade` updates heimr |
+| Installed with | Updated by `heimr upgrade` |
 |---|---|
-| Homebrew | yes, like any other formula, unless packages are off on this Mac |
+| Homebrew | yes, like any other formula, unless packages are switched off on this Mac |
 | `cargo install --locked heimr` | yes, from crates.io and without a signature check |
-| `cargo install --git` | yes, once you trust the release key |
-| the installer script | no; run the script again |
-| an archive you unpacked | no; unpack the new one |
-| `heimr fleet add` from another Mac | no; the Mac that added it does that, see [below](#copied-from-another-mac) |
+| `cargo install --git` | yes, once the release key has been trusted |
+| the installer script | no; the script has to be run again |
+| an unpacked archive | no; the new archive has to be unpacked |
+| `heimr fleet add` from another Mac | no; the update is made from that Mac, see [below](#copied-from-another-mac) |
 
 ## Homebrew and the installer script
 
-Both use the programs of the GitHub release. They are built from a tag, and the
-build starts only if that tag is signed with the release key in
+Both use the programs of the GitHub release. These are built from a tag, and
+the build starts only if this tag is signed with the release key in
 `.github/release-signer.pub`.
 
-With `packages = false` under `[manage]`, heimr leaves Homebrew alone, its own
-formula included. Update it with `brew update` and `brew upgrade heimr`.
+With `packages = false` under `[manage]`, heimr does not change Homebrew,
+including its own formula. In this case, heimr has to be updated with `brew
+update` and `brew upgrade heimr`.
 
 ## crates.io
 
 crates.io stores no signatures from the authors of a crate. Cargo compares the
-download with the checksum in the index of crates.io, which shows that the file
-arrived unchanged but not who uploaded it. `heimr upgrade` treats a heimr from
-there like every other crate and builds the newest version, even if you named a
-release key.
+download with the checksum in the index of crates.io. This shows that the file
+was not modified in transit, but not who uploaded it. `heimr upgrade` treats a
+heimr from there like every other crate and builds the newest version, even if
+a release key has been configured.
 
-If you want the signature checked, install heimr with `cargo install --git`
-from its repository on GitHub instead. The new copy replaces the old one.
+If the signature should be verified, heimr has to be installed from its
+repository on GitHub with `cargo install --git`. The new copy replaces the old
+one.
 
 ## Cargo with the repository
 
-A copy from `cargo install --git` builds each new version on your Mac, and only
-from a release signed with a key you trust. Name that key once:
+For a copy installed with `cargo install --git`, each new version is compiled
+on the Mac, and only from a release that is signed with a trusted key. This key
+has to be specified once:
 
 ```bash
 heimr release trust ~/.ssh/heimr-release.pub
 ```
 
-`heimr release trust --list` shows the keys, and `--remove` with a fingerprint,
-a name or a `.pub` file takes one off the list. `heimr release trust` replaces
-the whole list, so to trust a second key, name both in one call, as in
-`heimr release trust ~/keys/laptop.pub ~/keys/build.pub`. heimr names the keys
-that are no longer on it. Without any key left, `heimr upgrade` leaves heimr
-itself out.
+`heimr release trust --list` shows the keys, and `--remove` with a
+fingerprint, a name or a `.pub` file removes one of them. Since `heimr release
+trust` replaces the whole list, two keys have to be given in one call, as in
+`heimr release trust ~/keys/laptop.pub ~/keys/build.pub`. Keys that are no
+longer on the list are reported. If no key remains, `heimr upgrade` omits
+heimr itself.
 
-heimr keeps the list next to its state and outside your repository. For every new
-release it checks the signature, that the signed tag has the name it was
-fetched under, so that an old release can't come back under a new name, and that
-it continues the history of the installed release.
+The list is stored next to the state of heimr and outside the repository. For
+every new release, heimr verifies the signature and checks that the release
+continues the history of the installed one. It also checks that the name in
+the signed tag is equal to the name under which the tag was fetched, so that
+an old release cannot be offered under a new name.
 
-If the newest release fails a check, heimr tries up to four older ones that are
-still newer than yours and tells you why it skipped the first. Without a trusted
-key it leaves itself out and explains why.
+If the newest release fails a check, heimr tries up to four older ones that
+are still newer than the installed version, and reports why the first was
+skipped. Without a trusted key, heimr omits itself and shows the reason.
 
-Which releases it follows depends on how you installed it. Without options it
-takes the newest release tag. With `--branch main` it follows the signed commits
-of that branch, and with `--rev` it stays where it is. A copy built from a local
-folder can't be updated.
+The releases that are considered depend on the options of the installation.
+Without options, the newest release tag is used. With `--branch main` heimr
+follows the signed commits of this branch, and with `--rev` the version is
+fixed. A copy that was built from a local folder cannot be updated.
 
-Cargo builds without your Git configuration, so that no rule in it can lead the
-build elsewhere. If Cargo needs a proxy or a login, put that into Cargo's own
-configuration.
+Cargo builds without the Git configuration of the user, so that no rule in it
+can redirect the build to another source. If Cargo requires a proxy or a
+login, it has to be set in the configuration of Cargo itself.
 
 ## Copied from another Mac
 
-When you add a Mac with `heimr fleet add`, heimr can copy itself there, to
-`~/.local/bin`. `heimr upgrade` on that Mac leaves the copy alone. A Mac with a
-newer heimr and the same kind of processor replaces it with this command:
+When a Mac is added with `heimr fleet add`, heimr can copy itself to
+`~/.local/bin` on that Mac. This copy is not updated by `heimr upgrade` there.
+The following command replaces it. It is run on a Mac with a newer version of
+heimr and the same type of processor:
 
 ```bash
 heimr fleet upgrade --ssh --machines Studio --yes
 ```
 
-It upgrades all outdated packages on Studio along with heimr. Without `--machines`
-it does that on every other Mac.
+The command upgrades all outdated packages on Studio together with heimr.
+Without `--machines`, the command is applied to every other Mac.
 
 ## A minimum version for a config repository
 
-When `heimr.toml` uses something new, an older heimr on another Mac wouldn't
-understand it. The repository can name the oldest version it works with:
+If `heimr.toml` uses a new function, an older version of heimr on another Mac
+cannot interpret it. The repository can therefore specify the oldest version
+with which it can be used:
 
 ```toml
 [heimr]
@@ -92,54 +99,66 @@ requires = "0.4.0"
 
 An older heimr then stops at `apply`, `undo`, `capture`, `prune`, `record`,
 `headless`, `sudo`, `files refresh`, `services start`, `services stop`,
-`services restart` and `services remove --stop` and says how to update. The
-agent reports it and changes nothing.
-Everything else keeps working, `heimr upgrade` included.
+`services restart` and `services remove --stop` and shows how it is updated.
+The agent reports this and changes nothing. All other commands remain
+available, including `heimr upgrade`.
 
-heimr writes this line itself in a few cases. `heimr projects update-base` does it
-for [`base.toml`](projects.md#share-settings-between-projects), and
-`heimr files add` for a [reference](dotfiles.md#files-with-a-secret-in-them) and,
-like `heimr capture`, for a login file whose password is only a variable. So do
-`heimr set`, `capture` and `record` for a [date or binary
-data](settings.md#dates-and-binary-data), and `heimr reset --host` and `record` for
-a [reset per computer](settings.md#settings-per-computer). For `[services]`,
-`[default_apps]` and `[system]` it doesn't. An older heimr doesn't know these
-sections and applies nothing, so update the other Macs before you add one.
+In some cases heimr writes this line automatically. `heimr projects
+update-base` writes it for
+[`base.toml`](projects.md#share-settings-between-projects), and `heimr files
+add` for a [reference](dotfiles.md#files-with-a-secret-in-them). `heimr files
+add` and `heimr capture` also write it for a login file whose password is only
+a variable. `heimr set`, `capture` and `record` write it for a [date or binary
+data](settings.md#dates-and-binary-data), and `heimr reset --host` and `record`
+write it for a [reset per computer](settings.md#settings-per-computer). For
+`[services]`, `[default_apps]` and `[system]` it is not written. Since an older
+version does not support these sections and applies nothing, the other Macs
+should be updated before such a section is added.
 
 ## From 0.3 to 0.4.0
 
-Update heimr on every Mac before you use anything new in the repository.
+heimr should be updated on every Mac before new functions are used in the
+repository.
 
-heimr 0.4.0 recognizes a token in `heimr.toml` by its form, whatever its key is
-called. If one is in there already, `heimr check`, `heimr commit` and `heimr apply`
-stop and name the line, and the agent changes nothing until it is gone. Take the
-token out and make a new one where it came from, because the old one stays in the
-history of the repository. If the line holds no secret, end it with
-`# heimr: not a secret`. In a text over several lines the comment goes after the
-closing quotes and covers this one text. heimr 0.3 reads it only inside the text and
-still stops there, so update every Mac before you move the comment, or set
-`requires = "0.4.0"`.
+heimr 0.4.0 recognizes a token in `heimr.toml` by its form, regardless of the
+name of its key. If the file already contains one, `heimr check`, `heimr
+commit` and `heimr apply` stop and show the line, and the agent changes
+nothing until it has been removed. The token should then be removed and
+replaced by a new one at its source, because the old one remains in the
+history of the repository.
 
-The files under `[defaults_whole]` and the Terminal profile in the repository are
-searched for private keys and tokens too, also inside binary data. No comment marks
-a false alarm there. Take the secret out of the Terminal profile, or take the domain
-out of `[defaults_whole]` and its file out of the repository.
+If the line contains no secret, `# heimr: not a secret` is added at its end.
+For a text over several lines the comment is placed after the closing
+quotation marks and covers only this text. heimr 0.3 recognizes it only inside
+the text and still stops there. Therefore every Mac should be updated before
+the comment is moved, or `requires = "0.4.0"` should be set.
 
-A login file whose password is only a variable, such as `_authToken=${NPM_TOKEN}` in
-`~/.npmrc`, needs 0.4.0 on every Mac. heimr 0.3 takes the variable for a token and
-applies nothing while such a file is in the repository.
+The files under `[defaults_whole]` and the Terminal profile in the repository
+are also searched for private keys and tokens, including inside binary data. A
+false positive cannot be marked there. Either the secret has to be removed
+from the Terminal profile, or the domain has to be removed from
+`[defaults_whole]` and its file from the repository.
 
-heimr 0.4.0 notes the deploy key of every Mac you add with `heimr fleet add`. Don't
-go back to 0.3.2 on the controlling Mac, because it drops these notes as soon as it
-writes `fleet.json`, and `heimr fleet remove` then leaves the keys on your Git host.
+A login file whose password is only a variable, such as
+`_authToken=${NPM_TOKEN}` in `~/.npmrc`, requires 0.4.0 on every Mac. heimr
+0.3 interprets the variable as a token and applies nothing while such a file
+is in the repository.
 
-heimr 0.4.0 notices when the computer name of a Mac changes, once it ran there under
-the old name. If the name changed before that, the Mac that controls it doesn't see
-the new one. Run `heimr status` on the renamed Mac to get the [commands that settle
-it](machines.md#settle-a-new-computer-name). An agent installed by 0.3 also keeps the
-old name for itself until you run `heimr agent install` there once more or settle the
-new name on that Mac, and until then the controlling Mac doesn't see the change.
+heimr 0.4.0 records the deploy key of every Mac that is added with `heimr fleet
+add`. heimr on the controlling Mac should not be downgraded to 0.3.2, because
+this version discards these records as soon as it writes `fleet.json`, and
+`heimr fleet remove` then leaves the keys at the Git host.
 
-heimr 0.3 writes the whole line of its last command into the lock file next to its
-state, with every value in it. The next command of 0.4.0 that changes something,
-such as `heimr docs`, leaves only its name there.
+heimr 0.4.0 detects a change of the computer name of a Mac, provided that it
+has been run there under the old name. If the name had already been changed
+when heimr 0.4.0 first ran there, the controlling Mac does not learn the new
+one. In this case `heimr status` on the renamed Mac shows the [commands that
+settle it](machines.md#settle-a-new-computer-name). An agent that was installed
+by 0.3 also keeps the old name until `heimr agent install` is run there once
+more or the new name is settled on that Mac. Until then the controlling Mac
+does not detect the change.
+
+heimr 0.3 writes the complete line of its last command to the lock file next
+to its state, including every value in it. The next command of 0.4.0 that
+changes something, such as `heimr docs`, replaces this line with the name of
+the command.

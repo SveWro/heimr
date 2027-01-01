@@ -112,7 +112,7 @@ impl<'a> Plan<'a> {
         };
         if let Some(repo) = traces::worktree_with_the_hook(&self.known, ctx) {
             told.note(&format!(
-                "{} stays, because the worktree in {} uses it too",
+                "{} remains, because the worktree in {} uses it too",
                 self.shown(&hook),
                 self.shown(&repo)
             ));
@@ -136,7 +136,7 @@ impl<'a> Plan<'a> {
             Err(_) => rows.push(("remote".into(), "the permission for other Macs".into())),
         }
         if remote::report_left(ctx).is_some() {
-            let text = "the last report in the repository says that remote control is off";
+            let text = "the last report in the repository shows that remote control is off";
             rows.push(("report".into(), text.into()));
         }
         let lines = traces::direct_lines(ctx);
@@ -304,10 +304,10 @@ impl<'a> Plan<'a> {
         match (self.known.strangers.is_empty(), self.known.whole) {
             (true, _) => {}
             (false, true) => ui::warn(&format!(
-                "the notes include those of {others} heimr does not know on this Mac; if you still use one with --repo, take out only the others, each with `heimr --repo <folder> uninstall`"
+                "the notes include those of {others} whose folder heimr does not know; if one of them is still used with --repo, take out only the others, each with `heimr --repo <folder> uninstall`"
             )),
             (false, false) => ui::note(&format!(
-                "the notes of {others} heimr does not know on this Mac stay; `heimr uninstall --all-projects` takes everything"
+                "the notes of {others} whose folder heimr does not know remain; `heimr uninstall --all-projects` takes everything"
             )),
         }
     }
@@ -316,7 +316,7 @@ impl<'a> Plan<'a> {
         self.warn_of_strangers();
         if let Some(state) = &self.known.doubtful {
             ui::warn(&format!(
-                "heimr cannot tell which repository {} belongs to; if it is another one, leave out --state and HEIMR_STATE, and heimr takes the notes it keeps for {} itself",
+                "heimr cannot determine which repository {} belongs to; if it is another one, leave out --state and HEIMR_STATE, and heimr takes the notes it keeps for {} itself",
                 self.shown(state),
                 self.known.setups[0].shown()
             ));
@@ -327,7 +327,7 @@ impl<'a> Plan<'a> {
             let others = traces::controlled(ctx);
             if !others.is_empty() {
                 told.note(&format!(
-                    "this Mac controls {}, and they go on taking requests signed with its key; `heimr fleet remove {}` first ends that properly",
+                    "this Mac controls {}, and they continue taking requests signed with its key; `heimr fleet remove {}` first ends that properly",
                     others.join(", "),
                     quoted_names(&others)
                 ));
@@ -343,24 +343,24 @@ impl<'a> Plan<'a> {
                     foreign.join(", "),
                     self.shown(ctx.state_path.parent().unwrap_or(&ctx.state_path)),
                     if foreign.len() == 1 {
-                        "stays, because heimr cannot tell that it wrote it"
+                        "remains, because heimr cannot confirm that it wrote it"
                     } else {
-                        "stay, because heimr cannot tell that it wrote them"
+                        "remain, because heimr cannot confirm that it wrote them"
                     }
                 ));
             }
             if ctx.sys.exists(&crate::commands::before_path(ctx)) {
-                told.note("the values from before heimr headless on go too; `heimr headless off` first puts them back");
+                told.note("the values from before `heimr headless on` are removed too; to restore them, run `heimr headless off` first");
             }
             if let Some(hook) = traces::hook_that_calls(ctx) {
                 told.warn(&format!(
-                    "{} is a pre-commit hook of your own that calls heimr and stays; commits fail there without the program until that line is gone",
+                    "{} is a pre-commit hook heimr did not install that calls heimr, and it remains; commits fail there without the program until that line has been removed",
                     self.shown(&hook)
                 ));
             }
             self.tell_shared_hook(ctx, &told);
             if traces::has_a_journal(ctx) {
-                told.note("afterwards heimr undo has nothing left to take back");
+                told.note("afterwards heimr undo has nothing left to revert");
             }
         }
         for key in &self.signing {
@@ -368,7 +368,7 @@ impl<'a> Plan<'a> {
         }
         for path in &self.files.odd_keys {
             ui::note(&format!(
-                "{} stays, because heimr cannot tell that it made this key",
+                "{} remains, because heimr cannot confirm that it made this key",
                 self.shown(path)
             ));
         }
@@ -381,7 +381,7 @@ impl<'a> Plan<'a> {
                 false => "",
             };
             ui::note(&format!(
-                "the folder {} stays{held}, because heimr cannot tell that it made it",
+                "the folder {} remains{held}, because heimr cannot confirm that it made it",
                 self.shown(path)
             ));
         }
@@ -401,7 +401,7 @@ impl<'a> Plan<'a> {
             spinner.stop();
             if access.reaches {
                 ui::warn(&format!(
-                    "{} still {} the repository, also for anyone with a copy of it, until its deploy key is gone from the Git host",
+                    "{} still {} the repository, also for anyone with a copy of it, until its deploy key has been removed from the Git host",
                     self.shown(&key.path),
                     if access.pushes { "reads and writes" } else { "reads" }
                 ));
@@ -454,7 +454,7 @@ impl<'a> Plan<'a> {
             }
             if let Some(name) = remote::report_left(ctx) {
                 ui::note(&format!(
-                    "the last report of {name} stays in the repository; heimr fleet remove {} on the Mac that controls this one takes it out",
+                    "the last report of {name} remains in the repository; heimr fleet remove {} on the Mac that controls this one removes it",
                     quoted_names(&[&name])
                 ));
             }
@@ -477,7 +477,7 @@ impl<'a> Plan<'a> {
     }
 
     fn keep_keys(&self, for_the_keys: &str) {
-        ui::note(&format!("the keys stay; `{for_the_keys}` deletes them"));
+        ui::note(&format!("the keys remain; `{for_the_keys}` deletes them"));
         for key in &self.keys {
             if let Some(setup) = self.agent_of(key) {
                 own_keys::tell_kept_deploy_key(&setup.ctx, key);
@@ -553,7 +553,7 @@ impl<'a> Plan<'a> {
     }
 
     fn tell_what_stays(&self) {
-        ui::note("settings, packages, dotfiles, login items and Touch ID for sudo stay as they are; services heimr started go on running and start again at the next login");
+        ui::note("settings, packages, dotfiles, login items and Touch ID for sudo remain unchanged; services heimr started continue running and start again at the next login");
         let mut folders: BTreeSet<PathBuf> = BTreeSet::new();
         for setup in &self.known.setups {
             let ctx = &setup.ctx;
@@ -562,10 +562,10 @@ impl<'a> Plan<'a> {
             }
             match traces::open_work(ctx) {
                 Some(work) => ui::warn(&format!(
-                    "the repository stays in {}: {work}",
+                    "the repository remains in {}: {work}",
                     setup.shown()
                 )),
-                None => ui::note(&format!("the repository stays in {}", setup.shown())),
+                None => ui::note(&format!("the repository remains in {}", setup.shown())),
             }
         }
     }
@@ -574,7 +574,7 @@ impl<'a> Plan<'a> {
         match (self.program.command(&self.home()), &self.program) {
             (Some(command), _) => ui::note(&format!("`{command}` removes the program itself")),
             (None, Program::Unknown(path)) => ui::note(&format!(
-                "the program itself is {}, and heimr does not know how it got there",
+                "the program itself is {}, and heimr cannot determine how it was installed",
                 self.shown(path)
             )),
             _ => {}
@@ -595,7 +595,7 @@ fn wanted_keys(plan: &Plan, steps: Steps) -> Result<bool> {
     if plan.keys.is_empty() || steps.keys || steps.yes {
         return Ok(steps.keys);
     }
-    let question = "Delete the keys too? Nobody can bring them back. y yes, n no";
+    let question = "Delete the keys too? They cannot be restored. y yes, n no";
     let answer = plan.sys.ask(question, "no")?;
     Ok(answer.is_some_and(|a| ui::is_yes(&a)))
 }
@@ -616,8 +616,8 @@ fn command(wanted: &Wanted, steps: Steps) -> String {
 
 fn fate_of_the_keys(steps: Steps) -> &'static str {
     match (steps.keys, steps.yes) {
-        (true, _) => "these keys are deleted, and nobody can bring them back",
-        (false, true) => "these keys stay; --keys deletes them",
+        (true, _) => "these keys are deleted and cannot be restored",
+        (false, true) => "these keys remain; --keys deletes them",
         (false, false) => "heimr asks about these keys on their own; --keys deletes them",
     }
 }
@@ -645,7 +645,7 @@ fn carry(plan: &Plan, steps: Steps, keys: bool, for_the_keys: &str) -> Result<i3
         ui::warn(&why);
         ui::done(
             Mark::Fail,
-            "heimr is only partly off this Mac; the same command goes on once that is out of the way.",
+            "heimr is only partly removed from this Mac; the same command continues once that is out of the way.",
         );
         return Ok(1);
     }
@@ -683,9 +683,9 @@ fn finish(plan: &Plan, steps: Steps) -> Result<i32> {
                 left.insert(0, "the program".into());
                 format!("heimr is off this Mac, except for {}.", listed(&left))
             }
-            (false, true) => "heimr no longer looks after this repository here.".to_string(),
+            (false, true) => "heimr no longer manages this repository here.".to_string(),
             (false, false) => format!(
-                "heimr no longer looks after this repository here; still there: {}.",
+                "heimr no longer manages this repository here; still there: {}.",
                 listed(&left)
             ),
         }
@@ -697,8 +697,8 @@ fn finish(plan: &Plan, steps: Steps) -> Result<i32> {
 fn program_refusal(plan: &Plan, wanted: &Wanted, steps: Steps) -> Option<i32> {
     if !plan.known.whole {
         return Some(refused(
-            "The program stays",
-            "heimr still looks after another repository on this Mac, so --program works only together with --all-projects",
+            "The program remains",
+            "heimr still manages another repository on this Mac, so --program works only together with --all-projects",
             "heimr uninstall --all-projects --program",
         ));
     }
@@ -754,7 +754,7 @@ pub fn run_as(sys: &dyn System, wanted: &Wanted, steps: Steps, exe: &Path) -> Re
     if steps.dry_run {
         plan.tell_what_stays();
         plan.tell_program();
-        ui::done(Mark::Skip, "Nothing was changed; this was only a look.");
+        ui::done(Mark::Skip, "Nothing was changed; this was only a preview.");
         return Ok(0);
     }
     if empty && !steps.program {
@@ -764,8 +764,8 @@ pub fn run_as(sys: &dyn System, wanted: &Wanted, steps: Steps, exe: &Path) -> Re
     let again = command(wanted, steps);
     let ctx = &plan.known.setups[0].ctx;
     let question = match plan.known.whole {
-        true => "Take heimr off this Mac?",
-        false => "Take this repository out of heimr on this Mac?",
+        true => "Remove heimr from this Mac?",
+        false => "Remove this repository from heimr on this Mac?",
     };
     if !steps.yes && !crate::machines::agreed(ctx, question, &again)? {
         return Ok(2);

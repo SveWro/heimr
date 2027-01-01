@@ -33,8 +33,8 @@ use template::{
 
 pub const PRIVATE: u32 = 0o600;
 const NO_PERSON: &str =
-    "holds values of references, and heimr reads them only for a person at a terminal";
-pub const IN_THE_TRASH: &str = "the file holds the values of its references, and it keeps them in the Trash until you empty it";
+    "holds values of references, and heimr reads them only for a user at a terminal";
+pub const IN_THE_TRASH: &str = "the file holds the values of its references and remains in the Trash until the Trash is emptied";
 pub const ALLOW_TEXT: &str = "--allow-text";
 
 pub fn listed(ctx: &Ctx, rel: &str) -> bool {
@@ -134,7 +134,7 @@ pub fn left_here(ctx: &Ctx, value: &Value, known: Option<&Value>) -> Option<Stri
         return Some(stays_here(&names));
     }
     token_in_setting(value, known).or_else(|| {
-        cannot_tell(ctx, value, known).then(|| "may hold a secret, and heimr cannot tell right now, so it stays on this Mac; `heimr check` says why".into())
+        cannot_tell(ctx, value, known).then(|| "may hold a secret, and heimr cannot check this at the moment, so it remains on this Mac; `heimr check` shows the reason".into())
     })
 }
 
@@ -142,13 +142,13 @@ fn token_in_setting(value: &Value, known: Option<&Value>) -> Option<String> {
     let new = known.and_then(key_or_token_in_value).is_none();
     let what = key_or_token_in_value(value).filter(|_| new)?;
     Some(format!(
-        "{what}, so it stays on this Mac; if it is no secret, write it into {CONFIG_FILE} by hand and end the line with {NOT_A_SECRET}"
+        "{what}, so it remains on this Mac; if it is no secret, write it into {CONFIG_FILE} by hand and end the line with {NOT_A_SECRET}"
     ))
 }
 
 fn stays_here(names: &[String]) -> String {
     format!(
-        "holds a value heimr knows for {}, and heimr puts references only into files, so it stays on this Mac; {}",
+        "holds a value heimr knows for {}, and heimr puts references only into files, so it remains on this Mac; {}",
         crate::agent::listing(names),
         if_no_secret(names)
     )
@@ -172,7 +172,7 @@ pub fn warn_before_writing(ctx: &Ctx, value: &Value) {
         ),
         Some(what) => format!("the value {what}, and {kept}"),
         None if cannot_tell(ctx, value, None) => {
-            format!("heimr cannot tell right now whether the value is a secret, and {kept}; `heimr check` says why")
+            format!("heimr cannot determine at present whether the value is a secret, and {kept}; `heimr check` shows the reason")
         }
         None => return,
     };
@@ -194,7 +194,7 @@ fn taken(rel: &str, names: &[String], given: &[&Reference]) -> String {
     let given = given.iter().map(|r| r.text());
     let options = as_options(given.chain(names.iter().map(String::as_str)));
     format!(
-        "holds a value heimr knows for {}; take it out of the file, or `heimr files add {}{options}` puts the reference there if the value is still the current one; {}",
+        "holds a value heimr knows for {}; remove it from the file, or `heimr files add {}{options}` puts the reference there if the value is still the current one; {}",
         crate::agent::listing(names),
         home_name(rel),
         if_no_secret(names)
@@ -303,7 +303,7 @@ pub fn mac_note(ctx: &Ctx, rel: &str, copy: &[u8], mac: Option<&[u8]>) -> Option
 
 pub fn take_back(rel: &str) -> String {
     format!(
-        "has text heimr filled in for references, and files.secrets does not list it any more; list it there again, or take every secret out of it and run `heimr files add {} --plain`",
+        "has text heimr filled in for references, and files.secrets does not list it any more; list it there again, or remove every secret from it and run `heimr files add {} --plain`",
         home_name(rel)
     )
 }
@@ -339,7 +339,7 @@ pub fn captured(ctx: &Ctx, rel: &str, data: &[u8], to: Option<&Layer>) -> Result
     }
     if let Some(layer) = to.filter(|l| !listing_reaches(ctx, l, rel)) {
         return Err(format!(
-            "{} does not list the file under files.secrets, so its Macs would get the references as plain text; list it there first",
+            "{} does not list the file under files.secrets, so its Macs would receive the references as plain text; list it there first",
             layer.label()
         ));
     }
@@ -375,7 +375,7 @@ fn text_of<'h>(held: &'h [Held], r: &Reference) -> &'h str {
 
 fn alone(why: &str, rel: &str) -> String {
     format!(
-        "{why} only while a person is at this Mac; `heimr apply files {}` in a terminal writes the file",
+        "{why} only while a user is at this Mac; `heimr apply files {}` in a terminal writes the file",
         home_name(rel)
     )
 }
@@ -769,7 +769,7 @@ fn refuse_uncovered(
     match agreed {
         true => Ok(()),
         false => Err(format!(
-            "you left the text out, so the file stays as it is in the repository; for a real secret, {}",
+            "the text was left out, so the file remains unchanged in the repository; for a real secret, {}",
             way()
         )),
     }
@@ -778,7 +778,7 @@ fn refuse_uncovered(
 fn none_left(ctx: &Ctx, rel: &str, to: Option<&Layer>) -> String {
     let first = match to {
         Some(layer) => format!("put \"-{rel}\" into the files.secrets of {}", layer.label()),
-        None => format!("take {rel} off files.secrets in {CONFIG_FILE}"),
+        None => format!("remove {rel} from files.secrets in {CONFIG_FILE}"),
     };
     format!(
         "holds no value of a reference any more, and files.secrets lists it; {first}, then `heimr files add {} --plain{}` stores it without references",
@@ -877,7 +877,7 @@ fn refuse_leftovers(
 ) -> Result<Vec<String>, String> {
     let refused = |name: &str| {
         Err(format!(
-            "still has a value of {name} where the copy in the repository has no reference; take it out of the file, or let `heimr apply files {}` write the repository's copy; {}",
+            "still has a value of {name} where the copy in the repository has no reference; remove it from the file, or let `heimr apply files {}` write the repository's copy; {}",
             home_name(rel),
             if_no_secret(&[name.to_string()])
         ))
@@ -902,7 +902,7 @@ fn refuse_leftovers(
             }
             Err(why) => {
                 return Err(format!(
-                    "heimr filled in {name} here earlier and cannot tell whether its value is still in the file: {why}; run the command again once heimr can read it, or let `heimr apply files {}` write the repository's copy, which drops your edits",
+                    "heimr filled in {name} here earlier and cannot determine whether its value is still in the file: {why}; run the command again once heimr can read it, or let `heimr apply files {}` write the repository's copy, which drops the local edits",
                     home_name(rel)
                 ))
             }

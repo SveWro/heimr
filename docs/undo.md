@@ -1,7 +1,7 @@
 # Undo an apply
 
-Before heimr writes to your Mac, it notes what was there. `heimr undo` puts the
-earlier values back:
+Before heimr writes to the Mac, it records the values that will be replaced.
+`heimr undo` restores these earlier values:
 
 ```console
 $ heimr undo
@@ -13,139 +13,155 @@ from the run of 2026-12-24 09:12, started by: terminal
 ~ Undo 2 changes? y yes, p pick, n no (no) y
 ```
 
-It takes back the newest run that still has something to take back. Run it again
-to go back one run further. If heimr skips a newer run, because it only installed
-packages for example, it says so. With an area or a name, only that part goes
-back, and the rest of the run stays recorded:
+The command reverts the newest run that still contains a change to revert. If
+it is called again, it reverts the run before that one. If a newer run is
+skipped, for example because it only installed packages, this is reported. If
+an area or a name is given, only the corresponding part is reverted, and the
+rest of the run remains recorded:
 
 ```bash
 heimr undo dock
 heimr undo files .zshrc
 ```
 
-A name is what the table shows under `ENTRY`, or one word of it.
+A name is the text shown under `ENTRY` in the table, or one word of it.
 
-Without a terminal, heimr changes nothing unless you add `--yes`. On a Mac that
-[only controls others](projects.md#keep-your-own-mac-out-of-it), only
-`heimr undo --list` works.
+Without a terminal, nothing is changed unless `--yes` is given. On a Mac that
+[only controls others](projects.md#exclude-the-controlling-mac), only `heimr
+undo --list` is available.
 
-If an undo was interrupted, run it again and heimr finishes it. When this Mac
-already has every earlier value of that run, `heimr undo --yes` says so and
-stops there. The next call goes on with the run before it. The same happens
-after you put the values back by hand.
+An interrupted undo is completed by running the command again. If this Mac
+already has every earlier value of the run, `heimr undo --yes` reports this
+and stops, and the next call continues with the run before it. The same
+applies if the values were restored by hand.
 
-Runs of the agent and runs another Mac asked for are recorded as well.
-`heimr undo --list` shows all of them, with the time, who started them and how
-many changes they made. A run marked `cut off` was stopped before it finished.
-You can undo what it had written by then.
+Runs of the agent and runs requested by another Mac are recorded as well.
+`heimr undo --list` lists all runs with their time, their origin and the
+number of changes. A run marked `cut off` was stopped before it was complete.
+The changes it had made up to that point can be reverted.
 
 ## What happens afterwards
 
-The repository keeps its value, so `heimr status` shows the entry as `capture`:
-this Mac has something else now. The agent and a plain `heimr apply` leave it
-alone. Then decide which side you want to keep. `heimr capture` records the
-value your Mac has again, and `heimr apply` with the name of the entry writes
-the one from the repository. If the copy of a file in the repository is not
-committed yet, run `heimr commit` before `heimr capture`, because heimr does not
-replace a copy that Git doesn't have.
+`heimr undo` does not change the repository. `heimr status` therefore shows the
+entry as `capture`, since this Mac now has a different value, and neither the
+agent nor `heimr apply` without arguments changes it. The user then has to
+decide which value to keep. `heimr capture` records the restored value, and
+`heimr apply` with the name of the entry writes the value from the repository
+again. If the copy of a file in the repository has not been committed yet,
+`heimr commit` has to be run before `heimr capture`, because heimr does not
+replace a copy that is unknown to Git.
 
 If the repository has changed the entry since that run, `heimr status` shows a
-`conflict` instead. It also waits until you
-[settle it](everyday.md#settle-a-conflict). This also holds after several
-undos in a row. A setting that has moved to another section since may show up as
-`new` and waits as well. Once this Mac and the repository have the same value
-again, heimr applies later changes to it as usual.
+`conflict` instead, which has to be [resolved](everyday.md#settle-a-conflict).
+This also holds after several consecutive undos. A setting that has been moved
+to another section in the meantime may be shown as `new`, and is not applied
+automatically either. Once this Mac and the repository have the same value
+again, later changes are applied as usual.
 
 ## What heimr leaves alone
 
-heimr only undoes an entry that still has exactly what that run wrote. If you or
-an app changed it since, it stays, and heimr names it with the reason. In the
-Dock, heimr compares the entries and their order. An entry that is still there
-keeps the view you chose for it since.
+An entry is reverted only if it still has exactly the value that the run
+wrote. If it was changed afterwards by the user or by an app, it is left
+unchanged and listed with the reason. For the Dock, the entries and their
+order are compared. An entry that is still present keeps the view that was
+chosen for it in the meantime.
 
-An area that `[manage]` has [switched off](config.md#leave-an-area-out) since that run stays as it
-is too, and heimr names its entries. They remain in the record, so after
-`heimr set manage services true`, for example, `heimr undo` takes them back.
+An area that `[manage]` has [switched off](config.md#leave-an-area-out) since
+the run is not reverted either, and its entries are listed. They remain in the
+record. Therefore `heimr undo` can revert them later, for example after `heimr
+set manage services true`.
 
-If `apply` put a file in place of a link, `heimr undo` makes the link again. The
-file it leads to was never changed.
+If `apply` replaced a link with a file, `heimr undo` restores the link. The
+file to which it leads was not changed by the run.
 
-If neither the repository nor its last commit has a dotfile the way that run
-wrote it, `heimr undo` keeps that version in the Trash and says so.
+If the version of a dotfile that the run wrote is found neither in the
+repository nor in its last commit, `heimr undo` moves this version to the
+Trash and reports it.
 
-Some things don't come back:
+`heimr undo` does not revert the following changes, or only under the
+conditions given:
 
-- Touch ID for sudo and the settings of a Mac without a display need
-  administrator rights. `heimr sudo off` takes back the first,
-  `heimr headless off` the second.
-- [System values](system.md) come back only in a terminal, because they need
-  your password. The computer name stays, since heimr finds the section of this
-  Mac by it. So does a value a configuration profile sets by now, and one this
-  Mac didn't have before the run.
-- Files that look like they hold a secret, files with
-  [references](dotfiles.md#files-with-a-secret-in-them), and files over 1 MB.
-  heimr keeps no copy of them and says so during `heimr apply`. If there was no
-  such file before the run, `heimr undo` removes the one heimr wrote.
-- App settings that contained a value heimr had filled in for a reference.
-- Whatever goes beyond about 3 MB of earlier contents in one run. `heimr apply`
-  names those entries too.
-- A desktop picture whose file is gone, or different pictures on several
-  displays or spaces. heimr's own copies stay while a recorded run needs them.
-- A Terminal profile that Terminal uses by now as one of its window settings.
-- A Terminal setting that named a profile you deleted since. Terminal keeps the
-  profile it uses now.
-- A Dock entry whose app is no longer on this Mac. The others return.
-- A [default app](default-apps.md) for something that no app opened before the run,
-  or whose earlier app is no longer installed.
-- A menu bar item that this version of macOS no longer has.
+- Touch ID for sudo and the settings of a Mac without a display, since they
+  require administrator rights. `heimr sudo off` and `heimr headless off`
+  revert them.
+- [System values](system.md) are restored only in a terminal, because the
+  password is required. The computer name is not restored, since heimr uses it
+  to find the section of this Mac. The same holds for a value that is now set
+  by a configuration profile, and for a value that did not exist on this Mac
+  before the run.
+- Files that appear to contain a secret, files with
+  [references](dotfiles.md#files-with-a-secret-in-them), and files larger than
+  1 MB. heimr keeps no copy of them and reports this during `heimr apply`. If
+  the file did not exist before the run, `heimr undo` removes the one that
+  heimr wrote.
+- App settings with a value that heimr had inserted for a reference.
+- Earlier contents beyond about 3 MB in one run. The entries concerned are also
+  listed by `heimr apply`.
+- A desktop picture whose file no longer exists, or different pictures on
+  several displays or spaces. The copies made by heimr are kept as long as a
+  recorded run requires them.
+- A Terminal profile that Terminal now uses as one of its window settings.
+- A Terminal setting that referred to a profile which has since been deleted.
+  Terminal keeps the profile that it uses now.
+- A Dock entry whose app is no longer present on this Mac. The other entries
+  are restored.
+- A [default app](default-apps.md) for a kind that no app opened before the
+  run, or whose earlier app is no longer installed.
+- A menu bar item that does not exist in this version of macOS.
 - Upgrades of packages.
-- What `heimr services start`, `stop` and `restart` did.
+- The effect of `heimr services start`, `stop` and `restart`.
 
-[Services](services.md) that the run started are stopped, and they no longer start
-at login. If macOS refuses to keep an agent from starting then, heimr says so and
-returns exit code 1. For the browser and kinds of files macOS asks at the screen again.
-Without a terminal, and over SSH, heimr leaves those and takes back the rest. A
-folder that heimr created for a dotfile stays, and a menu bar item may return in
-another place.
+[Services](services.md) that were started by the run are stopped and no longer
+start at login. If macOS refuses to disable the start of an agent at login,
+heimr reports this and returns exit code 1. For the browser and for kinds of
+files, macOS asks for confirmation on the screen again. Without a terminal, and
+over SSH, these entries are therefore omitted while the others are reverted. A
+folder that heimr created for a dotfile is kept, and a menu bar item may return
+in a different position.
 
 ## Packages
 
-Packages a run installed stay unless you ask for them, by name or with
-`--packages`:
+Packages that were installed by a run are kept unless their removal is
+requested, either by name or with `--packages`:
 
 ```bash
 heimr undo --packages
 ```
 
-heimr offers those that run installed and that nothing else needs, Cargo crates
-and taps included. It removes them the way [`heimr prune`](packages.md) does. A
-Rust toolchain stays, and heimr names the command that removes it. An app that
-is open stays, from Homebrew or from the App Store, and the other packages go.
-The formula of your [login shell](system.md#login-shell) stays as well, unless
-the same `undo` gives you back the shell you had before.
-A tool listed with a version, as in `typescript@5.8`, goes only if it wasn't there
-before the run. An earlier version of it doesn't come back.
-If you removed a package yourself and installed it again, heimr still offers it,
-unless `heimr undo` found it missing in between. Settings and data of an app are
-not taken back. Dependencies stay until Homebrew cleans them up.
+heimr offers the packages that the run installed and that nothing else
+requires, including Cargo crates and taps, and removes them in the same way as
+[`heimr prune`](packages.md). A Rust toolchain is kept, and the command that
+removes it is shown. An app from Homebrew or from the App Store that is
+currently open is kept as well, while the other packages are removed.
+
+The formula of the [login shell](system.md#login-shell) is kept unless the
+same `undo` restores the previous shell. A tool listed with a version, as in
+`typescript@5.8`, is removed only if it was not present before the run. An
+earlier version of it is not restored. A package that was removed and
+installed again by the user is still offered, unless `heimr undo` found it
+missing in between. The settings and data of an app are not reverted.
+Dependencies remain until Homebrew removes them.
 
 ## On another Mac
 
-`heimr fleet undo Studio` takes back the last run on Studio from here, within what
-[remote control](fleet.md#take-an-apply-back) allows there.
+`heimr fleet undo Studio` reverts the last run on Studio from another Mac,
+within the limits that [remote control](fleet.md#take-an-apply-back) allows
+there.
 
 ## Where the record is kept
 
-The record lies in a folder next to heimr's state file, under
-`~/Library/Application Support/heimr`, and only your user can read it. It holds
-earlier contents of your dotfiles and settings. heimr keeps the newest ten runs,
-or fewer when they take up more than 32 MB. You can delete the folder at any
-time. The runs in it can then no longer be undone.
+The record is stored in a folder next to the state file of heimr, under
+`~/Library/Application Support/heimr`, and can be read only by the user. It
+contains earlier contents of dotfiles and settings. The newest ten runs are
+kept, or fewer if they occupy more than 32 MB. The folder can be deleted at
+any time, after which the runs it contained can no longer be reverted.
 
-If heimr can't write the record, it says so and applies anyway.
+If the record cannot be written, heimr reports this and applies the changes
+nevertheless.
 
-`heimr undo` also works while `heimr.toml` doesn't load, and on a Mac whose
-section was removed or renamed. Only packages have to wait until the file loads
-and has a section for this Mac. If the file loads and
-[requires a newer heimr](upgrading.md#a-minimum-version-for-a-config-repository),
-`undo` stops until you have updated.
+`heimr undo` also works if `heimr.toml` cannot be loaded, and on a Mac whose
+section was removed or renamed. Packages are an exception, since they require
+a file that can be loaded and that has a section for this Mac. If the file can
+be loaded and [requires a newer
+heimr](upgrading.md#a-minimum-version-for-a-config-repository), `undo` stops
+until heimr has been updated.

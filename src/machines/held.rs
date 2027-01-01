@@ -236,7 +236,7 @@ pub fn belongs_to_another(ctx: &Ctx, state: &State) -> Option<ui::Failure> {
             "what heimr remembers on this Mac belongs to {owner}, so it changes nothing as {me}"
         ),
         why: vec![
-            "without --machine and HEIMR_MACHINE, heimr goes by the name this Mac has".into(),
+            "without --machine and HEIMR_MACHINE, heimr uses the name of this Mac".into(),
             format!("if this Mac is {me} now, the command below takes the name here"),
         ],
         commands: vec![follow_command(owner, me)],
@@ -246,7 +246,7 @@ pub fn belongs_to_another(ctx: &Ctx, state: &State) -> Option<ui::Failure> {
 fn agent_of_another(agent: &str, owner: &str) -> ui::Failure {
     ui::Failure {
         what: format!(
-            "the agent on this Mac still goes by {agent}, and what heimr remembers here belongs to {owner}"
+            "the agent on this Mac still uses the name {agent}, and what heimr remembers here belongs to {owner}"
         ),
         why: vec![format!(
             "it sends no report and answers no request until the command gives it the name {owner}"
@@ -331,33 +331,33 @@ impl Held {
         let (me, now) = (header(&self.me), before.unwrap_or(&self.choices[0]));
         if let Some(other) = self.doubt.taken_by.as_ref().filter(|_| self.me == *now) {
             let other = header(other);
-            return format!("{other} was renamed to {me}, so heimr cannot tell whether that section is still for {mac}");
+            return format!("{other} was renamed to {me}, so heimr cannot determine whether that section is still for {mac}");
         }
         if let Some(name) = &self.doubt.lost {
-            return format!("the repository does not show plainly whether the rename to {} holds, so heimr cannot tell which name {mac} has", header(name));
+            return format!("the repository does not show plainly whether the rename to {} holds, so heimr cannot determine which name {mac} has", header(name));
         }
         if self.me == *now {
             let between = header(self.other_name());
-            return format!("{me} was renamed to {between} and back, so heimr cannot tell whether it is still for {mac}");
+            return format!("{me} was renamed to {between} and back, so heimr cannot determine whether it is still for {mac}");
         }
         if self.owner == *now {
             let gone = match self.has_section {
                 true => "is for another one now",
-                false => "is gone",
+                false => "no longer exists",
             };
             return format!("{mac} took the name {now} after a rename, and {me} {gone}");
         }
         let (old, now) = (header(&self.owner), header(now));
         if !self.doubt.renamed {
-            return format!("the rename to {me} was taken back, and {mac} was {now} before");
+            return format!("the rename to {me} was reverted, and {mac} was {now} before");
         }
         let since = match (self.has_section, self.me == self.owner) {
-            (false, _) => format!("{mac} still goes by the old name"),
+            (false, _) => format!("{mac} still uses the old name"),
             (true, true) => format!(
-                "there is a {old} again, so heimr cannot tell which of the two is for {mac}"
+                "there is a {old} again, so heimr cannot determine which of the two is for {mac}"
             ),
             (true, false) => {
-                format!("{mac} goes by {me} here, so heimr cannot tell which one is for it")
+                format!("{mac} uses {me} here, so heimr cannot determine which one is for it")
             }
         };
         format!("{old} was renamed to {now}, and {since}")
@@ -520,7 +520,7 @@ impl Held {
                     _ => format!("the {} one", place(0)),
                 };
                 let gets = match copy.has_section {
-                    true => format!("goes by {} then", Group::Machine.header(&copy.name)),
+                    true => format!("uses {} then", Group::Machine.header(&copy.name)),
                     false => "gets a section of its own".to_string(),
                 };
                 format!(
@@ -541,7 +541,7 @@ impl Held {
             .into_iter()
             .chain(sync.as_ref().map(|_| SYNC_FIRST.into()));
         ui::Failure {
-            what: "heimr holds back on this Mac until it knows its section".into(),
+            what: "heimr changes nothing on this Mac until it knows its section".into(),
             why: why
                 .chain([gets, format!("run {}", ways.join(", or "))])
                 .collect(),
@@ -561,10 +561,10 @@ impl Held {
         let before = &self.choices[0];
         let section = Group::Machine.header(before);
         ui::Failure {
-            what: "heimr holds back on this Mac until it knows its section".into(),
+            what: "heimr changes nothing on this Mac until it knows its section".into(),
             why: vec![
                 self.told("this Mac"),
-                format!("run the first one if {section} is still the section of this Mac, for example because the rename was taken back"),
+                format!("run the first one if {section} is still the section of this Mac, for example because the rename was reverted"),
                 format!("run the second and then the third one if {section} is for another Mac now; they give this one a section of its own again"),
             ],
             commands: vec![
@@ -589,7 +589,7 @@ impl Held {
     pub fn failure(&self) -> ui::Failure {
         if let Some(asked) = &self.unclear {
             return ui::Failure {
-                what: "heimr holds back on this Mac until it is clear whether a rename still holds"
+                what: "heimr changes nothing on this Mac until it is clear whether a rename still holds"
                     .into(),
                 why: [vec![asked.told.clone()], asked.ways.clone()].concat(),
                 commands: Vec::new(),
@@ -627,7 +627,7 @@ impl Held {
         let copy = (self.called_anew && !self.has_section).then(|| match &self.unfit {
             Some(why) => format!("{why}; for a name of its own, change the one in System Settings"),
             None => format!(
-                "if it is another Mac that only got the files of {}, {}",
+                "if it is another Mac to which only the files of {} were copied, {}",
                 self.owner,
                 self.own_section()
             ),
@@ -635,7 +635,7 @@ impl Held {
         let sync_command = self.sync_first.then(|| "heimr sync".to_string());
         let sync = self.sync_first.then(|| SYNC_FIRST.to_string());
         ui::Failure {
-            what: format!("heimr holds back on this Mac until it {until}"),
+            what: format!("heimr changes nothing on this Mac until it {until}"),
             why: [self.told("this Mac")]
                 .into_iter()
                 .chain(sync)

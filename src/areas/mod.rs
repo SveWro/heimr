@@ -697,7 +697,7 @@ pub fn kept_note(label: &str, cleared: &Cleared) -> Option<String> {
     let one = cleared.kept.len() == 1;
     let kept = cleared.kept.join(", ");
     let sets = if one { "sets" } else { "set" };
-    let stays = if one { "stays" } else { "stay" };
+    let stays = if one { "remains" } else { "remain" };
     let above = if cleared.shielded.is_empty() {
         String::new()
     } else {
@@ -705,24 +705,24 @@ pub fn kept_note(label: &str, cleared: &Cleared) -> Option<String> {
             ", and {} above it {} as well",
             cleared.shielded.join(", "),
             if cleared.shielded.len() == 1 {
-                "stays"
+                "remains"
             } else {
-                "stay"
+                "remain"
             }
         )
     };
     if !cleared.decides {
         return Some(format!(
-            "{label}: {kept} also {sets} it for other Macs and {stays}{above}; this Mac gets the captured value anyway"
+            "{label}: {kept} also {sets} it for other Macs and {stays} unchanged{above}; this Mac uses the captured value nonetheless"
         ));
     }
     if !cleared.shielded.is_empty() {
         return Some(format!(
-            "{label}: {kept} also {sets} it for other Macs and {stays}{above}, so this Mac keeps its value. `--to here` changes what this Mac uses"
+            "{label}: {kept} also {sets} it for other Macs and {stays} unchanged{above}, so this Mac keeps its value. `--to here` changes what this Mac uses"
         ));
     }
     Some(format!(
-        "{label}: {kept} also {sets} it and still {} on this Mac; removing it there would change what other Macs get, so {} stays. `--to here` changes what this Mac uses",
+        "{label}: {kept} also {sets} it and still {} on this Mac; removing it there would change what other Macs receive, so {} remains there. `--to here` changes what this Mac uses",
         if one { "wins" } else { "win" },
         if one { "it" } else { "each" },
     ))
@@ -740,7 +740,7 @@ fn gone_note(label: &str, layer: &Layer, cleared: &Cleared, what: (&str, &str)) 
         (false, true) => String::new(),
     };
     Some(format!(
-        "{label}: the {} in {} is gone{}",
+        "{label}: the {} in {} has been removed{}",
         what.0,
         cleared.gone.join(", "),
         if on.is_empty() {
@@ -783,7 +783,7 @@ pub fn end_reset(
     let gone = tomlutil::remove_from_array(table, &["defaults_reset"], domain, key);
     gone.then(|| {
         format!(
-            "{domain} {key}: the reset in {} is gone, because it would undo the captured value",
+            "{domain} {key}: the reset in {} has been removed, because it would undo the captured value",
             layer.label()
         )
     })

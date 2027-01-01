@@ -456,10 +456,10 @@ fn a_heimr_toml_left_in_another_encoding_is_named_with_the_way_back() {
         .find(|part| part.contains("checkout -- heimr.toml"));
     let way = way.unwrap_or_else(|| panic!("{said}")).to_string();
     assert!(
-        said.contains("discards your own changes to the file"),
+        said.contains("discards the local changes to the file"),
         "{said}"
     );
-    let kept = said.find("saving it as UTF-8 in an editor keeps your own changes");
+    let kept = said.find("saving it as UTF-8 in an editor keeps the local changes");
     assert!(kept < said.find("checkout") && kept.is_some(), "{said}");
     assert!(said.contains("invalid utf-8 sequence"), "{said}");
     let done = std::process::Command::new("/bin/sh")

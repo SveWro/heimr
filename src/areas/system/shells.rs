@@ -58,7 +58,7 @@ pub fn login_shell_from(sys: &dyn System, formulae: &[&str]) -> Option<(String, 
 pub fn place(sys: &dyn System, shell: &str) -> Place {
     if !starts(sys, shell) {
         return Place::Refused(format!(
-            "{shell} is not a program on this Mac, and with a login shell that does not start nobody could open a terminal; install it first"
+            "{shell} is not a program on this Mac, and with a login shell that does not start, no terminal could be opened; install it first"
         ));
     }
     if listed(sys, shell) {

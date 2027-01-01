@@ -4,11 +4,11 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: What do you want to do?
-      description: Describe the situation on your Macs.
+      label: Problem
+      description: The situation on the Macs concerned, and what is not possible at present.
     validations:
       required: true
   - type: textarea
     id: idea
     attributes:
-      label: How could heimr help?
+      label: Proposed change

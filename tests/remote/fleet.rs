@@ -642,7 +642,7 @@ fn heimr_never_restarts_the_terminal_it_runs_in() {
     let sys = restart_case("iTerm2", "", false);
     assert!(
         !sys.called("killall iTerm2"),
-        "without ps a terminal app stays open too: {:?}",
+        "without ps a terminal app remains open too: {:?}",
         sys.calls()
     );
 }
@@ -810,7 +810,7 @@ fn fleet_apply_does_not_call_a_mac_failed_where_entries_wait_for_a_person() {
         )
         .unwrap(),
         1,
-        "any other exit 2 stays a failure"
+        "any other exit 2 remains a failure"
     );
     sys.set_output_full(
         &ssh(&ctx, "C", "me@c", "apply --yes"),
@@ -940,7 +940,7 @@ fn a_mac_that_may_wait_for_filevault_is_told_from_one_that_is_away() {
             "{part}"
         );
         assert!(
-            flat.contains("unreachable: me@c: Permission denied (publickey,password,keyboard-interactive).; a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it"),
+            flat.contains("unreachable: me@c: Permission denied (publickey,password,keyboard-interactive).; a Mac that waits for its FileVault password gives the same answer, and heimr fleet unlock opens it"),
             "{part}"
         );
     }
@@ -949,7 +949,7 @@ fn a_mac_that_may_wait_for_filevault_is_told_from_one_that_is_away() {
 pub(super) const TOO_MANY: &str =
     "Received disconnect from 10.0.0.2 port 22:2: Too many authentication failures\r\nDisconnected from 10.0.0.2 port 22\r\n";
 
-pub(super) const TOO_MANY_WHY: &str = "unreachable: it ends the login after too many SSH keys from this Mac; IdentityFile and IdentitiesOnly for me@c in ~/.ssh/config name the one key to offer; a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it";
+pub(super) const TOO_MANY_WHY: &str = "unreachable: it ends the login after too many SSH keys from this Mac; IdentityFile and IdentitiesOnly for me@c in ~/.ssh/config name the one key to offer; a Mac that waits for its FileVault password gives the same answer, and heimr fleet unlock opens it";
 
 #[test]
 fn a_mac_that_gets_too_many_keys_scenario() {
@@ -1100,7 +1100,7 @@ fn failed_report(more: &str) -> heimr::agent::Report {
 #[test]
 fn a_failed_run_is_shown_with_the_reason_it_names() {
     let r = failed_report(
-        r#""why":"dev.test k: defaults failed","notes":["dev.test k: defaults failed","1 entry could not be applied; the notes above say why"]"#,
+        r#""why":"dev.test k: defaults failed","notes":["dev.test k: defaults failed","1 entry could not be applied; the notes above show the reason"]"#,
     );
     let row = heimr::fleet::reported_row("Mini", &r, 160);
     assert_eq!(row[8], "failed: dev.test k: defaults failed", "{row:?}");
@@ -1312,7 +1312,7 @@ fn a_stale_report_names_the_command_for_a_replaced_mac() {
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(said.contains("it may be offline"), "{said}");
     assert!(
-        said.contains("replaced or got a new logic board needs `heimr agent install` there once"),
+        said.contains("replaced or has a new logic board needs `heimr agent install` there once"),
         "{said}"
     );
 }

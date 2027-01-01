@@ -135,8 +135,8 @@ pub fn tell_other_links<'a>(ctx: &Ctx, stored: impl Iterator<Item = &'a Copy>) {
 fn goes(files: &[String], not: &str, why: impl Fn(&str) -> String) {
     let (is, goes, it) = match files.len() {
         0 => return,
-        1 => ("is", "goes", "it"),
-        _ => ("are", "go", "them"),
+        1 => ("is", "is moved", "it"),
+        _ => ("are", "are moved", "them"),
     };
     ui::warn(&format!(
         "{} {is} {not} the same on this Mac and {goes} to the Trash; {}",
@@ -225,7 +225,11 @@ impl OnlyCopies {
             })
             .collect();
         if !new.is_empty() {
-            let goes = if new.len() == 1 { "goes" } else { "go" };
+            let goes = if new.len() == 1 {
+                "is moved"
+            } else {
+                "are moved"
+            };
             ui::warn(&format!(
                 "{} changed while heimr waited for the answer and {goes} to the Trash",
                 few(&new)
@@ -251,7 +255,7 @@ impl OnlyCopies {
             format!("Git ignores {it}, so only the Trash has {it} afterwards")
         });
         goes(unknown, "not", |it| {
-            format!("Git does not say whether the last commit has {it}")
+            format!("Git does not report whether the last commit has {it}")
         });
     }
 

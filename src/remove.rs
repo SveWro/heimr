@@ -357,7 +357,7 @@ fn installed_note(ctx: &Ctx, hit: &Hit, removed: &[Layer], still_used: bool) {
     match left {
         Ok(Leftover::Unlisted(name)) => {
             ui::note(
-                "what is installed stays installed; heimr status shows it as not in the repo from now on",
+                "what is installed remains installed; heimr status shows it as not in the repo from now on",
             );
             if matches!(hit.kind, PackageKind::Formula | PackageKind::Cask) {
                 ui::hint(
@@ -369,7 +369,7 @@ fn installed_note(ctx: &Ctx, hit: &Hit, removed: &[Layer], still_used: bool) {
         Ok(Leftover::Nothing) => {
             ui::note("it is not installed on this Mac, so nothing changes here");
         }
-        Ok(Leftover::Installed) | Err(_) => ui::note("what is installed stays installed"),
+        Ok(Leftover::Installed) | Err(_) => ui::note("what is installed remains installed"),
     }
 }
 
@@ -406,7 +406,7 @@ fn service_note(ctx: &Ctx, hit: &Hit, along: &[Layer]) {
         && listed_name(&ctx.desired, ServiceKind::Brew, service.name).is_some()
     {
         ui::note(&format!(
-            "its service is still listed for this Mac; heimr services remove {} takes it out",
+            "its service is still listed for this Mac; heimr services remove {} removes it from the list",
             service.name
         ));
     }

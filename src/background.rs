@@ -163,7 +163,7 @@ fn written(ctx: &Ctx, plist: &str) -> Result<Option<String>> {
 
 pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     if !ctx.sys.exists(&agent::policy_path(ctx)) {
-        bail!("run heimr agent install first; the background agent runs that agent while nobody is logged in");
+        bail!("run heimr agent install first; the background agent runs that agent while no user is logged in");
     }
     let Some(user) = account(ctx.sys) else {
         bail!("cannot read the name of this account (id -un)");
@@ -177,7 +177,7 @@ pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     }
     let rights = crate::runner::Rights::ask(
         ctx,
-        "the background agent goes to /Library/LaunchDaemons and needs administrator rights",
+        "installing the background agent in /Library/LaunchDaemons needs administrator rights",
     );
     if !rights.held() {
         bail!("the background agent needs administrator rights, and none were given");
@@ -195,7 +195,7 @@ pub fn install(ctx: &Ctx, binary: &str) -> Result<i32> {
     }
     ui::done(
         Mark::Ok,
-        &format!("Background agent installed: {LABEL} checks every {TICK} s and runs the agent as {user} while nobody is logged in at the screen."),
+        &format!("Background agent installed: {LABEL} checks every {TICK} s and runs the agent as {user} while no user is logged in at the screen."),
     );
     Ok(0)
 }
@@ -211,7 +211,7 @@ pub fn renew(ctx: &Ctx) -> Result<Option<String>> {
     let plist = daemon_plist(ctx, &binary, &user)?;
     let rights = crate::runner::Rights::ask(
         ctx,
-        "the background agent in /Library/LaunchDaemons gets the new name and needs administrator rights",
+        "giving the background agent in /Library/LaunchDaemons the new name needs administrator rights",
     );
     if !rights.held() {
         return Ok(Some("no administrator rights were given".into()));
@@ -291,14 +291,14 @@ pub fn uninstall(ctx: &Ctx, going: &[&Ctx]) -> Result<Removal> {
     if let Some(owner) = owner_elsewhere(ctx) {
         if other_account(ctx).is_some() || !agent::goes_along(&plist_path(), going) {
             ui::note(&format!(
-                "the background agent on this Mac belongs to {owner} and stays"
+                "the background agent on this Mac belongs to {owner} and remains installed"
             ));
         }
         return Ok(Removal::Gone);
     }
     if !ctx.terminal {
         ui::warn(&format!(
-            "{} stays, because removing it needs administrator rights; heimr agent uninstall in a terminal removes it",
+            "{} remains, because removing it needs administrator rights; heimr agent uninstall in a terminal removes it",
             plist_path().display()
         ));
         return Ok(Removal::Stays);
@@ -308,7 +308,7 @@ pub fn uninstall(ctx: &Ctx, going: &[&Ctx]) -> Result<Removal> {
         "removing the background agent from /Library/LaunchDaemons needs administrator rights",
     );
     if !rights.held() {
-        ui::warn("the background agent stays, because no administrator rights were given");
+        ui::warn("the background agent remains, because no administrator rights were given");
         return Ok(Removal::Stays);
     }
     let _ = as_root(

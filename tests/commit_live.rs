@@ -1153,7 +1153,7 @@ fn a_heimr_toml_git_has_in_other_letters_is_named_with_the_way_out() {
     let id = w.git("", &["rev-parse", "HEAD:heimr.toml"]);
     let second = format!("100644,{id},HEIMR.toml");
     w.git("", &["update-index", "--add", "--cacheinfo", &second]);
-    let way = format!("`git -C {top} rm --cached -- HEIMR.toml` takes it out of Git");
+    let way = format!("`git -C {top} rm --cached -- HEIMR.toml` removes it from Git");
     let staged = "staged heimr.toml: the file HEIMR.toml has to be called";
     w.refused_everywhere("repo", staged, &way);
     w.git("", &["rm", "--quiet", "--cached", "--", "HEIMR.toml"]);
@@ -1748,7 +1748,7 @@ fn a_shallow_submodule_is_left_out_until_its_history_tells_which_commit_is_newer
     w.git("", &[&update[..], &["--remote"]].concat());
     assert_eq!(w.git(folder, &["rev-parse", "HEAD"]), newest);
     let said = w.commits();
-    let left = format!("left out of the commit: {folder}; this submodule is a shallow clone, so Git cannot tell whether the commit checked out here contains the one the repository records for it; `git -C {path}/repo/{folder} fetch --unshallow` gets the missing history, `git -C {path}/repo add -- {folder}` records the one checked out here as it is");
+    let left = format!("left out of the commit: {folder}; this submodule is a shallow clone, so Git cannot determine whether the commit checked out here contains the one the repository records for it; `git -C {path}/repo/{folder} fetch --unshallow` fetches the missing history, `git -C {path}/repo add -- {folder}` records the one checked out here as it is");
     assert!(said.contains(&left), "{said}");
     assert_eq!(recorded(&w), before);
     w.git(folder, &["fetch", "--quiet", "--unshallow"]);
@@ -1835,7 +1835,7 @@ fn files_in_a_submodule_without_its_git_are_named_with_a_way_out() {
         let (code, said) = w.commit_in("new", PATH);
         assert_eq!(code, 0, "{folder} {said}");
         let repo = w.dir.join("new").to_string_lossy().into_owned();
-        let way = format!("left out of the commit: {new}; {folder} is a submodule without its Git repository here; move the folder elsewhere, run `git -C {repo} submodule update --init -- {folder}` and put the files back, or take the submodule out of .gitmodules and run `git -C {repo} add .gitmodules` to commit them here");
+        let way = format!("left out of the commit: {new}; {folder} is a submodule without its Git repository here; move the folder elsewhere, run `git -C {repo} submodule update --init -- {folder}` and move the files back, or remove the submodule from .gitmodules and run `git -C {repo} add .gitmodules` to commit them here");
         assert!(said.contains(&way), "{folder} {said}");
         let there = w.dir.join("new").join(folder);
         std::fs::rename(there, w.dir.join("elsewhere")).unwrap();
@@ -2226,7 +2226,7 @@ fn files_remove_asks_when_git_lost_the_content_of_the_last_commit() {
     std::fs::write(object(".broken"), "no object").unwrap();
     for name in [".gone", ".broken"] {
         let (code, said) = w.heimr_in("repo", PATH, &["files", "remove", &format!("~/{name}")]);
-        let why = "Git does not say whether the last commit has it";
+        let why = "Git does not report whether the last commit has it";
         assert!(code == 2 && said.contains(why), "{name} {code} {said}");
         assert!(w.held_here(name), "{name}");
     }
@@ -2298,7 +2298,7 @@ fn a_token_in_the_terminal_profile_stops_the_commit() {
             let (_, first) = w.heimr_in("repo", PATH, &["check", "--staged"]);
             assert_eq!(first.matches(why).count(), 1, "{first}");
             assert!(
-                first.contains("take it out of the file, or take [terminal] out of"),
+                first.contains("remove it from the file, or remove [terminal] from"),
                 "{first}"
             );
             assert!(!first.contains(&token), "{first}");
@@ -2337,7 +2337,7 @@ fn a_staged_file_whose_line_is_gone_from_the_config_still_stops_the_commit() {
         assert!(code == 1 && said.contains(why), "{name} {said}");
         assert!(!said.contains(&token), "{said}");
         assert_eq!(w.git("", &["rev-parse", "HEAD"]), before);
-        let way = "rm --cached p/a.plist` takes the file out of the repository";
+        let way = "rm --cached p/a.plist` removes the file from the repository";
         assert!(said.contains(way), "{said}");
 
         w.git("", &["rm", "--quiet", "--cached", "p/a.plist"]);
@@ -2362,7 +2362,7 @@ fn a_staged_file_below_files_stops_the_commit_until_its_token_is_gone() {
     w.put("heimr.toml", &format!("[machine.Desk]\n\n{OFF}"));
     let (code, said) = w.commit();
     let why = format!(
-        "staged {place} holds what looks like a GitHub token; take it out of the file, then run"
+        "staged {place} holds what looks like a GitHub token; remove it from the file, then run"
     );
     assert!(code == 1 && said.contains(&why), "{said}");
     std::fs::write(&file, terminal_profile("bash", true)).unwrap();

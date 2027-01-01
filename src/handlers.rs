@@ -112,7 +112,10 @@ impl Kind {
             return if allowed(rest, "-_+~") {
                 Ok(Kind::Extension(rest.to_string()))
             } else {
-                Err("is not a file extension; macOS goes by the last part of a name, as in .md or .gz".into())
+                Err(
+                    "is not a file extension; macOS goes by the last part of a name, as in .md or .gz"
+                        .into(),
+                )
             };
         }
         let scheme = lower.strip_suffix("://").or(lower.strip_suffix(':'));
@@ -260,7 +263,7 @@ fn run(ctx: &Ctx, verb: &str, asked: &serde_json::Value, kinds: usize) -> Result
         .map_err(|_| "macOS did not answer which app opens what".to_string())?;
     if !out.ok() {
         let said = ui::foreign(out.stderr.lines().next().unwrap_or(""), 200);
-        return Err(format!("macOS did not say which app opens what: {said}"));
+        return Err(format!("macOS did not report which app opens what: {said}"));
     }
     serde_json::from_slice::<Reading>(&out.stdout)
         .ok()

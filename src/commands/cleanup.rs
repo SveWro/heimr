@@ -99,7 +99,7 @@ fn cleaned_by_homebrew(ctx: &Ctx, kind: PackageKind) -> bool {
 fn note_left_alone(ctx: &Ctx) -> bool {
     let entries = packages::Packages.entries(ctx).unwrap_or_else(|e| {
         ui::warn(&format!(
-            "heimr could not read what else is installed, so it does not list what it leaves alone: {e}"
+            "heimr could not read what else is installed, so it does not list what it leaves unchanged: {e}"
         ));
         Vec::new()
     });
@@ -114,12 +114,12 @@ fn note_left_alone(ctx: &Ctx) -> bool {
         .collect();
     if !unseen.is_empty() {
         let (them, go) = if unseen.len() == 1 {
-            ("it", "it goes")
+            ("it", "it is removed")
         } else {
-            ("them", "they go")
+            ("them", "they are removed")
         };
         ui::note(&format!(
-            "left alone: {}; Homebrew does not read {them} on this Mac, so {go} only by name, as in heimr prune <name>",
+            "left unchanged: {}; Homebrew does not read {them} on this Mac, so {go} only by name, as in heimr prune <name>",
             unseen.join(", ")
         ));
     }
@@ -137,13 +137,13 @@ fn note_left_alone(ctx: &Ctx) -> bool {
         alone.into_iter().partition(|l| l.starts_with("cargo "));
     if !named.is_empty() {
         ui::note(&format!(
-            "left alone: {}; apps installed by hand and sources the repo lists nothing from go only by name, as in heimr prune <name>",
+            "left unchanged: {}; apps installed by hand and sources the repo lists nothing from are removed only by name, as in heimr prune <name>",
             named.join(", ")
         ));
     }
     if !crates.is_empty() {
         ui::note(&format!(
-            "left alone: {}; Cargo crates go only by name, as in heimr prune <name>",
+            "left unchanged: {}; Cargo crates are removed only by name, as in heimr prune <name>",
             crates.join(", ")
         ));
     }
@@ -154,7 +154,7 @@ fn nothing_listed(ctx: &Ctx, count: usize, zap: bool) -> ui::Failure {
     ui::Failure {
         what: "Nothing removed".into(),
         why: vec![format!(
-            "{CONFIG_FILE} lists no formula and no cask for {}, so this would remove everything Homebrew installed here, {}; list what should stay first, or name what should go",
+            "{CONFIG_FILE} lists no formula and no cask for {}, so this would remove everything Homebrew installed here, {}; list what should remain first, or name what should be removed",
             ctx.machine,
             n(count, "package", "packages")
         )],
@@ -350,7 +350,7 @@ fn login_shell_line(ctx: &Ctx, installed: &packages::Installed) -> Option<(Strin
 
 fn note_login_shell(formula: &str) {
     ui::note(&format!(
-        "kept because it is your login shell: {formula}; without it new terminal windows and SSH sessions do not start. To remove it, switch to another shell with {OTHER_SHELL} first"
+        "kept because it is the login shell: {formula}; without it new terminal windows and SSH sessions do not start. To remove it, first switch to another shell with {OTHER_SHELL}"
     ));
 }
 
@@ -484,7 +484,7 @@ fn zap_notes(ctx: &Ctx, groups: &Groups) -> Result<()> {
     if casks.is_empty() {
         return Ok(());
     }
-    ui::note("--zap also lets Homebrew delete the leftovers that these casks list, outside your home folder too");
+    ui::note("--zap also lets Homebrew delete the leftovers that these casks list, outside the home folder as well");
     crate::prune::warn_before_zap(ctx, &casks)
 }
 
@@ -557,7 +557,7 @@ impl Pruning<'_> {
         let found = self.preview()?;
         if !found.answered {
             bail!(
-                "brew bundle cleanup failed, so heimr cannot tell what is left to remove{}",
+                "brew bundle cleanup failed, so heimr cannot determine what is left to remove{}",
                 if found.why.is_empty() {
                     String::new()
                 } else {
@@ -784,7 +784,7 @@ fn left_after(
         Some(Ok(p)) if p.answered => (p.groups.into_iter().flat_map(|(_, n)| n).collect(), true),
         _ => {
             ui::warn(
-                "brew bundle cleanup did not answer afterwards, so heimr cannot tell what is gone",
+                "brew bundle cleanup did not answer afterwards, so heimr cannot determine what has been removed",
             );
             (names.iter().chain(apps).cloned().collect(), false)
         }

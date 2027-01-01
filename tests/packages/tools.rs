@@ -901,7 +901,7 @@ fn a_waiting_cask_is_called_committed_only_when_git_says_so() {
         "{out}"
     );
     assert!(parts[1].contains("this cask is not committed"), "{out}");
-    assert!(parts[2].contains("git could not say"), "{out}");
+    assert!(parts[2].contains("git could not determine"), "{out}");
 }
 
 #[test]
@@ -991,7 +991,7 @@ fn upgrade_by_name_says_which_version_the_repo_asks_for() {
     let out = printed!("a_named_package_with_a_version_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
-    let why = "heimr upgrade leaves typescript alone: the repo lists it as typescript@5.8";
+    let why = "heimr upgrade leaves typescript unchanged: the repo lists it as typescript@5.8";
     for part in &parts[..2] {
         assert_eq!(part.matches(why).count(), 1, "{out}");
         assert!(part.contains("exit 0"), "{out}");
@@ -1032,7 +1032,7 @@ fn a_crate_built_from_a_folder_is_named_with_it() {
     let out = printed!("a_crate_from_a_folder_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
-    let built = "cargo built loc from ~/src/My loc, so heimr upgrade leaves it alone";
+    let built = "cargo built loc from ~/src/My loc, so heimr upgrade leaves it unchanged";
     for part in &parts[..2] {
         assert!(part.contains(built), "{out}");
         assert!(

@@ -6,6 +6,12 @@ Every release of heimr is listed here, newest first. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2027-01-01
+
+### Changed
+
+- Reword the documentation, the help texts and the messages
+
 ## [0.4.0] - 2026-12-28
 
 Work on this version started before 0.3.2 was released, and both were developed

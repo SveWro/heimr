@@ -52,7 +52,7 @@ impl Unread {
     fn word(&self) -> &'static str {
         match self.alone == 0 {
             true => "not readable",
-            false => "left alone",
+            false => "left out",
         }
     }
 }
@@ -156,7 +156,7 @@ fn service_diff(e: &Entry) {
 
 fn left_alone(e: &Entry) {
     let why = ui::sanitize(e.note.as_deref().unwrap_or_default());
-    ui::line(&ui::out().dim(&format!("  left alone: {why}")));
+    ui::line(&ui::out().dim(&format!("  left unchanged: {why}")));
 }
 
 fn file_diff(ctx: &Ctx, rel: &str) -> Result<()> {
@@ -271,7 +271,7 @@ fn wanted_mode(ctx: &Ctx, rel: &str) -> Option<String> {
 fn mode_difference(ctx: &Ctx, rel: &str, repo_file: &Path, mac_file: &Path) -> Option<String> {
     match (wanted_mode(ctx, rel), ctx.sys.mode_of(mac_file)) {
         (Some(want), Some(actual)) if areas::files::parse_mode(&want) != Some(actual) => Some(
-            format!("  mode: the repo wants {want}, the file has {actual:o}"),
+            format!("  mode: the repo expects {want}, the file has {actual:o}"),
         ),
         (None, Some(actual))
             if actual & 0o111 == 0

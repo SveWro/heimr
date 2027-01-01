@@ -287,7 +287,7 @@ fn managed_in(
 pub fn set(ctx: &Ctx, state: &mut State, setting: Setting, to: Option<&str>) -> Result<i32> {
     if setting.app.is_none() && setting.app_domain.is_some() {
         return Err(ui::wrong_use(
-            "--domain says where the app after --app keeps its settings; without --app the domain is the first argument",
+            "--domain specifies where the app after --app keeps its settings; without --app the domain is the first argument",
         ));
     }
     if setting.app.is_none() && by_area::named(setting.domain).is_some() {
@@ -484,7 +484,7 @@ fn refuse_a_list(
             .map(|p| toml_edit::Key::new(*p).to_string())
             .collect();
         return Err(ui::wrong_use(format!(
-            "{BASE_FILE} holds a list or a table for {key}, and heimr set replaces it only as a whole; pass --type list or --type dict and the new value as JSON, which goes under [{}] in {CONFIG_FILE}, or another --type for a single value there",
+            "{BASE_FILE} holds a list or a table for {key}, and heimr set replaces it only as a whole; pass --type list or --type dict and the new value as JSON, which is written under [{}] in {CONFIG_FILE}, or another --type for a single value there",
             path.join(".")
         )));
     }
@@ -748,7 +748,7 @@ fn hidden_note(ctx: &Ctx, hidden: &[String], what: &str, now: Option<Value>, set
                 let login = crate::agent::login_suffix(&plistutil::canon(v), set);
                 format!("keeps {}{login}", secrets::veil::short(ctx, v))
             })
-            .unwrap_or_else(|| "stays absent".to_string())
+            .unwrap_or_else(|| "remains absent".to_string())
     ));
 }
 
@@ -933,7 +933,10 @@ impl Unsetting<'_> {
             gets_nothing(ctx)
         } else {
             let value = single_value(&d, &id).map(|v| secrets::veil::short(ctx, &v));
-            gets(ctx, value.as_deref().unwrap_or("what it says there"))
+            gets(
+                ctx,
+                value.as_deref().unwrap_or("the value that is set there"),
+            )
         };
         Ok(Some((id, format!("{from} still decides it, so {result}"))))
     }
@@ -982,7 +985,7 @@ fn why_base_keeps(ctx: &Ctx, what: &Unsetting) -> String {
         let deciding = crate::precedence::writers(here, &domain, what.key);
         let by = deciding.first().map(|id| section_of(here, id));
         return format!(
-            "{base} sets it, but {} not get that value, because {} decides over it; nothing was changed",
+            "{base} sets it, but {} not receive that value, because {} decides over it; nothing was changed",
             if ctx.only_controls() {
                 "the Macs that use it do"
             } else {
@@ -999,7 +1002,7 @@ fn why_base_keeps(ctx: &Ctx, what: &Unsetting) -> String {
         crate::output::named_command("heimr reset", &words, host)
     );
     format!(
-        "it comes from {base}; {BASE_FILE} is a copy of another repository, so nothing was changed, and the next copy brings it again. `heimr set` gives it another value here{reset}, and to drop it for every project, take it out of the base"
+        "it comes from {base}; {BASE_FILE} is a copy of another repository, so nothing was changed, and the next copy brings it again. `heimr set` gives it another value here{reset}, and to drop it for every project, remove it from the base"
     )
 }
 
@@ -1116,7 +1119,7 @@ fn unset_key(ctx: &Ctx, state: &mut State, what: Unsetting, to: Option<&str>) ->
     };
     state.save(ctx.sys)?;
     if to.is_none() && removed.len() > 1 {
-        ui::note("it was set in several layers and is gone from all of them; --to <layer> removes it from one");
+        ui::note("it was set in several layers and has been removed from all of them; --to <layer> removes it from one");
     }
     match left {
         _ if !used => ui::note("this Mac did not use that layer, so nothing changes here"),
@@ -1254,7 +1257,7 @@ pub fn reset_key(ctx: &Ctx, state: &mut State, what: &Unsetting, to: Option<&str
 
 pub(crate) fn requires_note() -> String {
     format!(
-        "{CONFIG_FILE} now says requires = \"{}\", because an older heimr does not know [defaults_host_reset]",
+        "{CONFIG_FILE} now contains requires = \"{}\", because an older heimr does not support [defaults_host_reset]",
         crate::secrets::commands::NEEDS
     )
 }
@@ -1326,7 +1329,7 @@ fn left_the_apps(
             continue;
         };
         ui::note(&format!(
-            "the value under [apps.{app}.values] in {} is gone, because it would undo the reset",
+            "the value under [apps.{app}.values] in {} has been removed, because it would undo the reset",
             layer.label()
         ));
         if resolved_app(ctx, doc, app, value.key)?.is_none() {
@@ -1706,7 +1709,7 @@ fn store_side(
             .unwrap_or(false);
         if gone {
             ui::note(&format!(
-                "the {side_key} side now matches the layer below, so the override in {} is gone",
+                "the {side_key} side now matches the layer below, so the override in {} has been removed",
                 layer.label()
             ));
         }
@@ -1960,7 +1963,7 @@ fn start_from_this_dock(
     }
     if ctx.rank(layer).is_none() || ctx.controller().is_some() {
         ui::note(&format!(
-            "{} had no {name} side yet, so the list holds only what you add; heimr apply on a Mac that uses the layer replaces the {name} side of its Dock with that list",
+            "{} had no {name} side yet, so the list holds only the entries that this command adds; heimr apply on a Mac that uses the layer replaces the {name} side of its Dock with that list",
             layer.label()
         ));
         return Ok(false);
@@ -2350,7 +2353,7 @@ fn removed_notes(ctx: &Ctx, rel: &str, layer: &Layer, deleted: Option<&Deleted>)
         Some(_) => ui::note(&format!(
             "this Mac has no ~/{rel}, so there was nothing to delete"
         )),
-        None => ui::note("the file on this Mac stays as it is"),
+        None => ui::note("the file on this Mac remains unchanged"),
     }
     match crate::copies::deciding(ctx, rel) {
         Some(c) => match c.link {
@@ -2758,7 +2761,7 @@ fn replaces_copy(
 fn note_kept_mode(rel: &str, kept: Option<&str>) {
     if let Some(mode) = kept {
         ui::note(&format!(
-            "~/{rel} is readable by you alone; heimr records mode {mode}, so other Macs create it the same way"
+            "~/{rel} is readable only by its owner; heimr records mode {mode}, so other Macs create it the same way"
         ));
     }
 }
@@ -2864,11 +2867,11 @@ pub(crate) fn folder_link_note(ctx: &Ctx, link: &std::path::Path, rel: &str) {
     let shown = crate::ui::tilde(&ctx.home, link);
     let way = match *link == ctx.home.join(rel) {
         true => format!(
-            "`rm {}` takes only the link away, then `heimr apply files {} --all` writes the files heimr has",
+            "`rm {}` removes only the link, then `heimr apply files {} --all` writes the files heimr has",
             crate::areas::files::quoted_home(&shown),
             crate::areas::files::quoted_home(&format!("~/{rel}"))
         ),
-        false => "`heimr apply` leaves what is below it alone until a folder is there".to_string(),
+        false => "`heimr apply` leaves what is below it unchanged until a folder is there".to_string(),
     };
     ui::note(&format!(
         "{shown} is a link to a folder, and heimr does not write through it; {way}"

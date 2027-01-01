@@ -159,7 +159,7 @@ impl Base {
                 crate::ctx::CONFIG_FILE
             )),
             Copy::Unsigned => Some(format!(
-                "{BASE_FILE} does not start with the line {UPDATE} writes, so heimr cannot tell where it comes from; shared sections of your own belong in {}",
+                "{BASE_FILE} does not start with the line {UPDATE} writes, so heimr cannot determine where it comes from; shared sections of this repository belong in {}",
                 crate::ctx::CONFIG_FILE
             )),
         }

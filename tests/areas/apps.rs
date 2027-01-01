@@ -648,7 +648,7 @@ fn unclear_process_scenario() {
 fn an_app_pgrep_cannot_look_up_is_named() {
     let out = printed!("unclear_process_scenario");
     assert!(
-        out.contains("could not tell whether Foo is running"),
+        out.contains("could not determine whether Foo is running"),
         "{out}"
     );
     assert!(out.contains("opened false"), "{out}");

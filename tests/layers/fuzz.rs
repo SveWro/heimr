@@ -2009,7 +2009,7 @@ fn check_precedence(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
                 return Err(v(
                     "p:base-over-project",
                     format!(
-                        "{m}: heimr.toml says {wanted:?} for {at}, this Mac gets {:?}",
+                        "{m}: heimr.toml shows {wanted:?} for {at}, this Mac receives {:?}",
                         all.get(at)
                     ),
                 ));
@@ -2593,12 +2593,12 @@ fn check_headers(text: &str, cfg: &ConfigSpec) -> Result<(), Violation> {
     let mut bad = Vec::new();
     for (m, _) in &cfg.machines {
         if !text.lines().any(|l| l.trim() == format!("[machine.{m}]")) {
-            bad.push(format!("[machine.{m}] header is gone"));
+            bad.push(format!("[machine.{m}] header has been removed"));
         }
     }
     for p in &cfg.profiles {
         if !text.lines().any(|l| l.trim() == format!("[profile.{p}]")) {
-            bad.push(format!("[profile.{p}] header is gone"));
+            bad.push(format!("[profile.{p}] header has been removed"));
         }
     }
     let known: BTreeSet<&str> = cfg.machines.iter().map(|(m, _)| m.as_str()).collect();
@@ -3337,14 +3337,14 @@ fn run_op(
             );
             if let Err(e) = &result {
                 let msg = format!("{e:#}");
-                if msg.contains("would change what other Macs get")
-                    || msg.contains("would change what this Mac and other Macs get")
+                if msg.contains("would change what other Macs receive")
+                    || msg.contains("would change what this Mac and other Macs receive")
                 {
                     return Ok(OpResult::Refused(
-                        "capture refused: another Mac would get a third value".into(),
+                        "capture refused: another Mac would receive a third value".into(),
                     ));
                 }
-                if msg.contains("would change what this Mac gets") {
+                if msg.contains("would change what this Mac receives") {
                     return Ok(OpResult::Refused(
                         "capture refused: this Mac's own value would change".into(),
                     ));
@@ -4417,7 +4417,7 @@ fn check_dock_edit(
     Err(v(
         "l:dock",
         format!(
-            "{op:?} on {me} edits {}: before left {base_left:?} right {base_right:?}; expected left {expected_left:?} right {expected_right:?}; got left {left:?} right {right:?}{}",
+            "{op:?} on {me} edits {}: before left {base_left:?} right {base_right:?}; expected left {expected_left:?} right {expected_right:?}; received left {left:?} right {right:?}{}",
             layer.label(),
             if copied || already_here {
                 "; the result is this Mac's own list with the edit"
@@ -4645,7 +4645,7 @@ fn check_moved(sys: &FakeSystem, me: &str, op: &Op, keys: &[String]) -> Result<u
     let mut checked = 0;
     for k in keys {
         let Some(r) = rows.iter().find(|r| &r.entry.key() == k) else {
-            bad.push(format!("{k}: the row is gone"));
+            bad.push(format!("{k}: the row has been removed"));
             continue;
         };
         if let Some(f) = filter {
@@ -4889,7 +4889,7 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
                     v(
                         "m:failed-capture-wrote",
                         format!(
-                            "{} but the repository changed anyway: {changed:?}",
+                            "{} but the repository changed nevertheless: {changed:?}",
                             e.detail
                         ),
                     )
@@ -5034,7 +5034,7 @@ fn run_case(case: &Case, tally: &mut Tally, stop: &dyn Fn(&Violation) -> bool) -
                 }
                 Op::Undo => {
                     let n = check_undo(&sys, &case.me, &had)?;
-                    tally.add("rows taken back", n);
+                    tally.add("rows reverted", n);
                 }
                 Op::BadProfile(_) | Op::Drift(_) => {}
             }

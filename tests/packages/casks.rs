@@ -394,11 +394,11 @@ fn pin_for_all_what_one_mac_lists_with_other_tap_scenario() {
 
 #[test]
 fn a_cask_pinned_into_one_more_layer_names_the_way_for_both_kinds_of_macs() {
-    let has_it = "Macs that have the cask get the new version with";
+    let has_it = "Macs that have the cask receive the new version with";
     let own =
-        "heimr sync and heimr upgrade, Macs without it get it with heimr sync and heimr apply";
+        "heimr sync and heimr upgrade, Macs without it receive it with heimr sync and heimr apply";
     let other =
-        "heimr upgrade, Macs without it get it with heimr sync, brew update and heimr apply";
+        "heimr upgrade, Macs without it receive it with heimr sync, brew update and heimr apply";
     for (scenario, way) in [
         ("pin_here_what_shared_lists_scenario", own),
         ("pin_for_all_what_one_mac_lists_scenario", own),
@@ -439,7 +439,7 @@ fn pinning_the_next_major_version_names_the_pin_with_the_same_app() {
     for command in [
         "heimr remove me/mac/nova@12 --type cask",
         "brew uninstall --cask nova@12",
-        "`heimr commit --push` shares Casks/nova@13.rb; the other Macs get it",
+        "`heimr commit --push` shares Casks/nova@13.rb; the other Macs receive it",
     ] {
         assert!(out.contains(command), "{command}: {out}");
     }
@@ -1116,7 +1116,7 @@ fn check_names_every_mac_that_gets_both() {
     assert!(
         problems
             .iter()
-            .any(|p| p.contains("Other, TestMac get both")),
+            .any(|p| p.contains("Other, TestMac receive both")),
         "{problems:?}"
     );
 }
@@ -1585,7 +1585,7 @@ fn untrusted_cask_scenario() {
 fn a_cask_from_an_untrusted_tap_gets_the_words_a_formula_gets() {
     let out = printed!("untrusted_cask_scenario");
     assert!(
-        out.contains("cask/third/x/fine: Homebrew installs nothing from the tap third/x until you trust it on this Mac; look at what it offers, then run `brew trust --tap third/x` and apply again"),
+        out.contains("cask/third/x/fine: Homebrew installs nothing from the tap third/x until it is trusted on this Mac; check what it offers, then run `brew trust --tap third/x` and apply again"),
         "{out}"
     );
     assert!(!out.contains("brew bundle install failed"), "{out}");
@@ -1695,7 +1695,7 @@ fn unchecked_cask_scenario() {
 #[test]
 fn a_cask_that_is_not_checked_comes_with_the_trust_command() {
     let out = printed!("unchecked_cask_scenario");
-    let start = "Homebrew installs nothing from the tap third/x until you trust it on this Mac; look at what it offers, then run `brew trust --tap https://git.example/third/x` and";
+    let start = "Homebrew installs nothing from the tap third/x until it is trusted on this Mac; check what it offers, then run `brew trust --tap https://git.example/third/x` and";
     for again in ["upgrade again", "check again"] {
         assert!(out.contains(&format!("{start} {again}")), "{out}");
     }
@@ -1795,7 +1795,7 @@ fn a_token_in_an_address_is_not_printed() {
 #[test]
 fn a_tap_with_a_login_is_added_before_it_is_trusted_by_name() {
     let out = printed!("login_tap_scenario");
-    let start = "Homebrew installs nothing from the tap third/x until you trust it on this Mac; add it with `heimr apply packages tap/third/homebrew-x`, look at what it offers, then run ";
+    let start = "Homebrew installs nothing from the tap third/x until it is trusted on this Mac; add it with `heimr apply packages tap/third/homebrew-x`, check what it offers, then run ";
     for end in [
         "`brew trust --tap third/x` and upgrade again",
         "brew trust --tap third/x\n",

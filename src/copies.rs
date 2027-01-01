@@ -251,7 +251,7 @@ impl Stored {
         let taken = taken.join("/");
         match &self.to {
             Some(layer) => format!(
-                "`heimr files remove {} --to {}` takes it out",
+                "`heimr files remove {} --to {}` removes it",
                 quoted_home(&format!("~/{taken}")),
                 shell_quote(&layer.label())
             ),

@@ -142,7 +142,7 @@ fn still_named(mac: &Dictionary, p: &PutBack) -> Option<String> {
     let key = PROFILE_CHOICES
         .iter()
         .find(|key| mac.get(key).and_then(Value::as_string) == Some(name))?;
-    Some(format!("Terminal uses this profile by now, as {key}"))
+    Some(format!("Terminal now uses this profile, as {key}"))
 }
 
 fn lost_profile(ctx: &Ctx, there: &Dictionary, sel: &[&PutBack], p: &PutBack) -> Option<String> {
@@ -204,7 +204,7 @@ pub fn staying(ctx: &Ctx, sel: &[&PutBack]) -> Vec<Option<String>> {
 pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
     let mut done = Done::default();
     let Some(mut mac) = try_read_domain(ctx.sys, DOMAIN, false) else {
-        bail!("cannot read {DOMAIN}; Terminal was left alone");
+        bail!("cannot read {DOMAIN}; Terminal was left unchanged");
     };
     let why = stay(ctx, &mac, sel);
     for (p, why) in sel.iter().zip(&why) {
@@ -335,7 +335,7 @@ impl Area for Terminal {
             return Ok(done);
         }
         let Some(mut mac) = try_read_domain(ctx.sys, DOMAIN, false) else {
-            bail!("cannot read {DOMAIN}; Terminal was left alone");
+            bail!("cannot read {DOMAIN}; Terminal was left unchanged");
         };
         let mut prof = profiles(&mac);
         let mut named = Vec::new();

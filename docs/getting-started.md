@@ -1,44 +1,49 @@
 # Getting started
 
-This page sets up two Macs from scratch. The first is called Laptop. It gets
-two programs, a Dock, two settings and a dotfile, and heimr writes all of that
-into a new Git repository. The second, Studio, is then built from the
-repository.
+This page describes the setup of two Macs with heimr. The first Mac, called
+Laptop, receives two programs, a configured Dock, two settings and a dotfile,
+and heimr records this state in a new Git repository. The second Mac, called
+Studio, is then configured from the repository alone.
 
-Everything below ran on two fresh installations of macOS 27.3 with nothing
-added beforehand, and the output and pictures come from there. You need an
-administrator account on each Mac and an empty private repository on a Git
-host. It is called `git@git.example:me/mac-config.git` here.
+The procedure was carried out on two fresh installations of macOS 27.3 without
+additional software, and the output and the pictures were taken from these
+runs. It requires an administrator account on each Mac and an empty private
+repository on a Git host, which is called `git@git.example:me/mac-config.git`
+in the following.
 
-If your Mac has been in use for years, the steps are the same. `heimr status`
-then lists more, and nothing on the Mac changes until you run `apply`.
-[Coming from another tool](coming-from.md) shows how to take over a Brewfile or
-the files of another dotfile manager.
+The same steps apply to a Mac that has been in use for some time. In this case
+`heimr status` lists more entries, and nothing on the Mac changes until
+`apply` is run. The transfer of an existing Brewfile, or of the files of
+another dotfile manager, is described in [Coming from another
+tool](coming-from.md).
 
 ## The first Mac
 
 ### Install Homebrew and heimr
 
-heimr installs software through [Homebrew](https://brew.sh). Open Terminal and
-run the command from its website:
+heimr installs software through [Homebrew](https://brew.sh), which is
+therefore installed first. The following command is taken from the website of
+Homebrew and is run in Terminal:
 
 ```bash
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
 
-On a Mac with an Intel processor this command stops, and
-[Intel Macs](packages.md#intel-macs) says what to do there.
+On a Mac with an Intel processor this command stops, since the installer no
+longer supports these Macs. The alternative is described under [Intel
+Macs](packages.md#intel-macs).
 
-It asks for your password and also installs Apple's Command Line Tools, which
-bring Git. You can skip the "Next steps" it prints at the end, because heimr
-takes care of them below. Only a new Terminal window finds `brew`. Open one and
-install heimr:
+The installer asks for the password of the account and also installs the
+Command Line Tools of Apple, which contain Git. The "Next steps" that it
+prints at the end can be skipped, because `heimr bootstrap` performs them
+below. Since the command `brew` is only found in a new Terminal window, a new
+window is opened before heimr is installed:
 
 ```bash
 brew install SveWro/tap/heimr
 ```
 
-Homebrew asks once whether it should trust this formula. Answer `y`.
+Homebrew asks once whether this formula should be trusted. Answer `y`.
 
 ### Prepare Git
 
@@ -46,21 +51,22 @@ Homebrew asks once whether it should trust this formula. Answer `y`.
 heimr bootstrap --ssh-key id_ed25519
 ```
 
-`bootstrap` checks that the Command Line Tools and Homebrew are there, offers
-to load Homebrew in every new terminal and creates an SSH key for your Git
-host, unless `~/.ssh/id_ed25519` exists already. Near the end it prints the
-public key:
+`bootstrap` checks that the Command Line Tools and Homebrew are present and
+offers to load Homebrew in every new terminal. It also creates an SSH key for
+the Git host, unless `~/.ssh/id_ed25519` already exists. The public key is
+printed near the end of the output:
 
 ```text
-run heimr init <url> after adding this public key to your Git host:
+run heimr init <url> after adding this public key to the Git host:
   ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFG3jKgiFypDm5rc55SFmeHvMeg5xwYjU5EgzEbCBM0A Laptop
 ```
 
-SSH tries a key with this name on its own. If you choose another name,
-`bootstrap` also prints the lines `~/.ssh/config` needs for it.
+SSH tries a key with this name automatically. If another name is chosen,
+`bootstrap` also prints the lines that `~/.ssh/config` requires for it.
 
-Add the public key to the SSH keys of your account on the Git host. Git also
-wants to know who you are, since every commit carries a name and an address:
+The public key is added to the SSH keys of the account on the Git host. Since
+every commit carries a name and an address, both have to be configured in Git
+as well:
 
 ```bash
 git config --global user.name "Alex Example"
@@ -82,13 +88,13 @@ installed a pre-commit hook
   every commit in this clone
 ```
 
-The name Laptop is the computer name from System Settings, General, About.
-Later, heimr uses it to find the settings meant for this Mac alone.
+Laptop is the computer name as shown in System Settings under General, About.
+heimr uses this name to select the settings that apply to this Mac alone.
 
 ### Add programs
 
-`capture packages` records what Homebrew has installed so far, which is only
-heimr:
+The command `capture packages` records the packages that Homebrew has
+installed so far. At this point, heimr is the only one:
 
 ```console
 $ heimr capture packages
@@ -99,8 +105,8 @@ added formula svewro/tap/heimr to shared
 ✓ 1 entry written to ~/.config/heimr/repo.
 ```
 
-`search` looks in Homebrew and the App Store, and `add` puts a program on the
-list:
+The command `search` searches Homebrew and the App Store, and `add` adds a
+program to the list in the repository:
 
 ```console
 $ heimr search rectangle
@@ -117,20 +123,23 @@ $ heimr add ripgrep
 ✓ Added formula ripgrep to shared in heimr.toml.
 ```
 
-So far only the repository has changed. Next, hand heimr a dotfile. `bootstrap`
-has just written `~/.zprofile`, and the second Mac needs the same one:
+So far, these commands have changed only the repository. In the next step, a
+dotfile is added to the repository. The file `~/.zprofile` was written by
+`bootstrap`, and the second Mac requires the same file:
 
 ```console
 $ heimr files add ~/.zprofile
 ✓ ~/.zprofile is now managed (files/home/.zprofile).
 ```
 
-Skip this if one Mac has an Intel processor and the other Apple silicon.
-Homebrew is in `/usr/local` on Intel and in `/opt/homebrew` on Apple silicon, so
-`bootstrap` writes a different line on each.
+This step should be omitted if one Mac has an Intel processor and the other
+Apple silicon. Homebrew is located in `/usr/local` on Intel and in
+`/opt/homebrew` on Apple silicon, and therefore `bootstrap` writes a different
+line on each of them.
 
-`apply` brings the Mac in line with the repository. It shows what it is going
-to do and waits for your answer:
+The command `apply` brings the Mac into the state described by the repository.
+It lists the intended changes and asks for confirmation before it carries them
+out:
 
 ```console
 $ heimr apply
@@ -148,19 +157,21 @@ rectangle
 
 ### Record a setting
 
-You don't need to know what macOS calls a setting. `heimr record` notes every
-preference, waits while you change something and shows what moved.
+The internal name of a setting does not have to be known. `heimr record`
+stores the current value of every preference, waits while a setting is
+changed, and then lists the preferences whose values differ.
 
-Open System Settings on the page you want, here Desktop & Dock, before you
-start recording. On a new Mac, System Settings writes a few dozen values of its
-own the first time a page opens, and they would all end up in the list.
+The page of System Settings on which the setting is located, in this case
+Desktop & Dock, should be opened before the recording starts. On a new Mac,
+System Settings writes several dozen values of its own when a page is opened
+for the first time, and these values would otherwise appear in the list.
 
-Then run `heimr record`, and when it asks, turn off "Show suggested and recent
-apps in Dock":
+Next, start `heimr record`, and turn off "Show suggested and recent apps in
+Dock" when it asks for the change:
 
 ![Terminal waiting in heimr record next to the Desktop & Dock page of System Settings](images/record-setting.png)
 
-Go back to Terminal and press Return:
+The recording ends when Return is pressed in Terminal:
 
 ```text
 #  DOMAIN          KEY           OLD           NEW        TYPE
@@ -170,18 +181,19 @@ Go back to Terminal and press Return:
 3 noisy keys ignored
 ```
 
-Two keys changed. `show-recents` is the switch, and `recent-apps` is the list
-of recent apps, which the Dock emptied as a result. Type `2` to keep only the
-switch:
+Two keys have changed. `show-recents` is the setting itself, and `recent-apps`
+is the list of recent apps, which the Dock emptied as a consequence. Therefore
+only the second entry is selected, by entering `2`:
 
 ```text
 ~ Track which? 1-2, all or none (none) 2
 ✓ Tracked 1 key in shared (all Macs).
 ```
 
-When you do know the key, `set` is quicker. While the Mac has no value of its
-own yet, heimr guesses the type from what you write, and `48` would become an
-integer. `--type float` names the one the Dock uses:
+If the key is known, it can be entered directly with `set`. As long as the Mac
+has no value for the key, heimr derives the type from the notation of the
+value, so that `48` would be treated as an integer. The option `--type float`
+selects the type that the Dock uses:
 
 ```console
 $ heimr set com.apple.dock tilesize 48 --type float
@@ -200,8 +212,8 @@ heimr apply restarts the Dock, so that these values take effect
 
 ### Take over the Dock
 
-Arrange the Dock as you like it. On Laptop, Notes, TV and Music were dragged
-out. Then capture it:
+The Dock is first arranged by hand. On Laptop, Notes, TV and Music were
+removed from it. The result is then captured:
 
 ```console
 $ heimr capture dock
@@ -211,11 +223,13 @@ $ heimr capture dock
 ↑↓ move · space on/off · ctrl-a all · ↵ confirm · esc cancel
 ```
 
-Both halves are already selected. Press Return.
+Both halves of the Dock are selected already, and the selection is confirmed
+with Return.
 
 ### Look at the result
 
-`~/.config/heimr/repo/heimr.toml` now describes this Mac:
+After these steps, `~/.config/heimr/repo/heimr.toml` describes the
+configuration of this Mac:
 
 ```toml
 [machine.Laptop]
@@ -238,13 +252,14 @@ left = [
 right = ["~/Downloads"]
 ```
 
-The file is yours to edit. heimr keeps your comments and the order of the
-entries. All keys are listed in [heimr.toml](config.md).
+The file can also be edited by hand, since heimr preserves comments and the
+order of the entries. All keys are listed in [heimr.toml](config.md).
 
 `heimr status` compares the repository with the Mac. On a new Mac it also
-lists the parts you haven't decided about, as `unmanaged`: the appearance and
-the profiles of Terminal. `heimr capture appearance` would take the first
-over. To hide both for now, add this to `heimr.toml`:
+lists as `unmanaged` the areas for which no decision has been made, here the
+appearance and the profiles of Terminal. The appearance could be recorded with
+`heimr capture appearance`. To exclude both areas for now, the following lines
+are added to `heimr.toml`:
 
 ```toml
 [manage]
@@ -252,7 +267,7 @@ appearance = false
 terminal = false
 ```
 
-After that, `status` has nothing left to report:
+With these lines, `status` reports no remaining difference:
 
 ```console
 $ heimr status
@@ -268,36 +283,41 @@ $ heimr commit
 ✓ Committed: 048d1ab heimr: defaults, dock, machine, manage, packages and 1 more
 ```
 
-`heimr commit` checks the configuration first and writes the message itself.
-It also mentions that heimr comes from a tap the file doesn't list. That is
-fine, since Homebrew finds the tap on its own.
+`heimr commit` checks the configuration before the commit and generates the
+commit message. It also reports that heimr comes from a tap that the file does
+not list. This has no consequence here, since Homebrew finds the tap by the
+full name of the formula.
 
-Tell the new repository once where your Git host is, then push:
+The address of the Git host has to be added to the new repository once.
+Afterwards the commits can be pushed:
 
 ```bash
 git -C ~/.config/heimr/repo remote add origin git@git.example:me/mac-config.git
 heimr commit --push
 ```
 
-SSH asks whether you trust the host the first time. Compare the fingerprint
-with the one your Git host publishes, then answer `yes`.
+On the first connection, SSH asks whether the host is trusted. The fingerprint
+should be compared with the one published by the Git host before the question
+is answered with `yes`.
 
 ## The second Mac
 
-Studio is just as new as Laptop was. Install Homebrew and heimr and prepare
-Git as above, up to the two `git config` lines. `heimr bootstrap` prints a
-different key here, and your Git host needs that one too.
+Studio is a fresh installation, as Laptop was at the beginning. Homebrew and
+heimr are installed and Git is prepared as described above, up to and including
+the two `git config` lines. `heimr bootstrap` generates a different key on this
+Mac, which also has to be added to the Git host.
 
-Now clone the repository instead of starting one:
+Instead of starting a new repository, the existing one is cloned:
 
 ```bash
 heimr init git@git.example:me/mac-config.git
 ```
 
-heimr adds an empty `[machine.Studio]` section for this Mac. It has never
-compared Studio with the repository, so it doesn't know which side is right
-and treats every difference as new. `plan --all` shows what would happen if
-the repository wins everywhere. It changes nothing:
+heimr adds an empty section `[machine.Studio]` for this Mac. Since Studio has
+never been compared with the repository, heimr cannot determine which side has
+changed, and therefore treats every difference as new. The command `plan --all`
+shows the changes that would result if the repository took precedence in every
+case. It does not change anything:
 
 ```console
 $ heimr plan --all
@@ -311,9 +331,9 @@ dock      Dock, left (apps)            rebuild Dock, left (apps) (18 to 15 entri
 5 changes to apply.
 ```
 
-The dotfile is missing from the list because both Macs have Apple silicon, so
-`bootstrap` wrote the same `~/.zprofile` on both. If you agree with the plan,
-carry it out:
+The dotfile does not appear in the list. Both Macs have Apple silicon, and
+therefore `bootstrap` has written the same `~/.zprofile` on both. The plan is
+carried out with `apply --all`:
 
 ```console
 $ heimr apply --all
@@ -328,17 +348,19 @@ restarting the Dock
 ✓ Applied 5 of 5.
 ```
 
-The Dock on Studio before and after:
+The following pictures show the Dock on Studio before and after this step:
 
 ![The Dock of a new Mac with Notes, TV and Music](images/dock-before.png)
 
 ![The same Dock without the three apps and without the section for recent apps](images/dock-after.png)
 
-On a Mac you already use, look at the plan more closely. `--all` also replaces
-settings you changed on that Mac. Answer `p` to choose, or name one area at a
-time, as in `heimr apply packages --all`.
+On a Mac that is already in use, the plan should be examined more closely,
+because `--all` also replaces settings that were changed on that Mac. Single
+entries can be selected by answering `p`, and a single area can be applied by
+naming it, as in `heimr apply packages --all`.
 
-Last, push the new section. Laptop then knows about Studio:
+Finally the new section is pushed, so that Laptop receives it with the next
+`heimr sync`:
 
 ```console
 $ heimr commit --push
@@ -349,9 +371,9 @@ committed: b95b4b1 heimr: machine.Studio
 
 ## Where to go next
 
-[Everyday use](everyday.md) continues with the same two Macs: carrying a change
-across, keeping something on one Mac only, settling a conflict and letting
-heimr run in the background. [Example configurations](examples.md) has ready
-files for a developer's Mac, a Mac mini without a display and others. If
-something doesn't behave as described here, see
+[Everyday use](everyday.md) continues with the same two Macs. It covers the
+transfer of a change, entries for a single Mac, the resolution of a conflict
+and the operation in the background. [Example configurations](examples.md)
+contains complete files for typical cases, such as the Mac of a developer or a
+Mac mini without a display. Known problems and their causes are listed under
 [Troubleshooting](troubleshooting.md).

@@ -1,18 +1,18 @@
-name: Something doesn't work
-description: heimr fails or does something you didn't expect
+name: Bug report
+description: heimr fails or does not behave as documented
 body:
   - type: textarea
     id: what
     attributes:
-      label: What happened?
-      description: The command you ran, what heimr printed and what you expected.
+      label: Description of the problem
+      description: The command, its output and the expected behavior.
     validations:
       required: true
   - type: textarea
     id: config
     attributes:
       label: The matching part of heimr.toml
-      description: Leave out names, addresses and anything else that shouldn't be public.
+      description: Names, addresses and other private information should be removed.
       render: toml
   - type: input
     id: version
@@ -32,5 +32,5 @@ body:
     id: doctor
     attributes:
       label: Output of heimr doctor
-      description: Look through it first and remove what shouldn't be public.
+      description: Private information should be removed from the output.
       render: text

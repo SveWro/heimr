@@ -117,7 +117,7 @@ pub fn to_val(key: &str, v: &toml::Value) -> Result<Val> {
             plistutil::shown_toml(other)
         ),
         (k, _) => bail!(
-            "headless {k}: unknown setting; heimr knows {}",
+            "headless {k}: unknown setting; the known ones are {}",
             KEYS.join(", ")
         ),
     }
@@ -546,7 +546,7 @@ fn refusal(ctx: &Ctx, seen: &Seen, e: &Entry) -> Option<String> {
     if key == "auto_login" && text_of(repo).is_some() && seen.filevault != Some(false) {
         return Some(match seen.filevault {
             Some(true) => format!("headless auto_login is left out because {VAULT_ON}"),
-            _ => "headless auto_login is left out because fdesetup isactive gave no answer, so heimr cannot tell whether FileVault is off".into(),
+            _ => "headless auto_login is left out because fdesetup isactive gave no answer, so heimr cannot determine whether FileVault is off".into(),
         });
     }
     if key == "auto_login" && text_of(repo).is_some() && login_password::is_refused_here(ctx.sys) {
@@ -659,7 +659,7 @@ fn login_as_it_was(ctx: &Ctx, seen: &Seen, user: &str) -> Option<String> {
         return None;
     }
     let Some(now) = login_window_now(ctx.sys) else {
-        return Some(format!("headless auto_login: macOS did not store the password, and heimr could not read which account it logs in now, so automatic login stays on; look at it in System Settings, Users & Groups, before the next restart, and {AT_THE_SCREEN}"));
+        return Some(format!("headless auto_login: macOS did not store the password, and heimr could not read which account it logs in now, so automatic login remains on; check it in System Settings, Users & Groups, before the next restart, and {AT_THE_SCREEN}"));
     };
     let now = logged_in(&now)?;
     let same = now != user && earlier.is_none_or(|earlier| earlier == Some(now));
@@ -696,7 +696,7 @@ fn run_checked(ctx: &Ctx, seen: &Seen, job: &Job, done: &mut Done) -> Result<Opt
         }
         Verdict::Wrong => (
             format!("that was not the password of {user}"),
-            "the same command asks once more",
+            "the same command asks again",
         ),
         Verdict::NotStored | Verdict::Untouched => (
             "macOS did not store the password".to_string(),
@@ -707,7 +707,7 @@ fn run_checked(ctx: &Ctx, seen: &Seen, job: &Job, done: &mut Done) -> Result<Opt
 }
 
 fn unchecked_login(user: &str) -> String {
-    format!("headless auto_login: automatic login for {user} is on, but heimr could not check the password you typed; if it was wrong, the Mac stops at the login window after a restart")
+    format!("headless auto_login: automatic login for {user} is on, but heimr could not check the password that was entered; if it was wrong, the Mac stops at the login window after a restart")
 }
 
 pub fn apply_entries(ctx: &Ctx, sel: &[&Entry]) -> Result<Done> {
@@ -839,7 +839,7 @@ impl Area for Headless {
             };
             if let Some(note) = e.note.as_ref().filter(|n| *n != VAULT_ON) {
                 done.notes.push(format!(
-                    "{}: {note}; left as is, `heimr apply headless --all` applies what the repository says",
+                    "{}: {note}; left as is, `heimr apply headless --all` applies what the repository specifies",
                     e.label
                 ));
                 continue;

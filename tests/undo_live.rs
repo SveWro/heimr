@@ -204,7 +204,7 @@ fn a_mac_names_the_run_only_when_another_one_asks_for_it() {
     ] {
         let out = ran(args, false);
         assert!(!out.contains("this was "), "{args:?}: {out}");
-        assert!(!out.contains("taken back here"), "{args:?}: {out}");
+        assert!(!out.contains("reverted here"), "{args:?}: {out}");
         assert!(!out.contains("applied before"), "{args:?}: {out}");
     }
 }
@@ -269,7 +269,7 @@ fn an_undo_killed_in_the_middle_is_finished_before_an_older_run_goes() {
     assert_eq!(m.text("home/.zshrc").as_deref(), Some("export A=1\n"));
     assert!(m.text("home/.new").is_some(), "{out}");
     assert!(out.contains("has its earlier values already"), "{out}");
-    assert!(out.contains("goes on with the run before it"), "{out}");
+    assert!(out.contains("continues with the run before it"), "{out}");
     let (_, out) = m.heimr(&["undo", "--list"]);
     assert!(out.contains("1 run recorded"), "{out}");
     let (code, out) = m.heimr(&["undo", "--yes"]);
@@ -312,7 +312,7 @@ fn undo_works_while_the_config_does_not_load() {
     m.write("repo/heimr.toml", "[machine\n");
     let (code, out) = m.heimr(&["undo", "--yes"]);
     assert_eq!(code, 0, "{out}");
-    assert!(out.contains("goes on without it"), "{out}");
+    assert!(out.contains("continues without it"), "{out}");
     assert!(m.holds(7), "{out}");
 }
 
@@ -373,7 +373,7 @@ fn a_dotfile_whose_name_begins_with_a_tilde_comes_back() {
     m.write("home/~root/x", "mine\n");
     let (code, out) = m.heimr(&["apply", "--all", "--yes"]);
     assert_eq!(code, 0, "{out}");
-    assert!(!out.contains("cannot bring back"), "{out}");
+    assert!(!out.contains("cannot restore"), "{out}");
     assert_eq!(m.text("home/~").as_deref(), Some("new\n"), "{out}");
     assert_eq!(m.text("home/~root/x").as_deref(), Some("new\n"), "{out}");
     let (code, out) = m.heimr(&["undo", "--yes"]);

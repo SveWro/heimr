@@ -763,7 +763,7 @@ fn heimr_waits_until_the_question_of_macos_is_answered() {
 #[test]
 fn what_changed_before_an_interrupted_question_can_be_taken_back() {
     let world = world_that_asks("interrupted");
-    let mut pty = world.waits_for_an_answer("waiting for your answer about browser");
+    let mut pty = world.waits_for_an_answer("waiting for an answer about browser");
     unsafe { libc::kill(pty.child.id() as libc::pid_t, libc::SIGINT) };
     assert!(!pty.ended().success());
     assert_eq!(world.opens("http"), "old");

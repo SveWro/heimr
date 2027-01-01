@@ -478,7 +478,7 @@ pub fn list(sys: &dyn System, machine: Option<String>) -> Result<i32> {
             Role::Controls => "only controls",
             Role::Managed | Role::Everyone => "is managed",
             Role::Unlisted => "has no section",
-            Role::Gone => "folder is gone",
+            Role::Gone => "folder no longer exists",
             Role::Broken(_) => "heimr.toml does not load",
         };
         t.row(vec![
@@ -525,7 +525,7 @@ pub fn remove(sys: &dyn System, name: &str) -> Result<i32> {
     ui::done(
         Mark::Ok,
         &format!(
-            "{name} is off the list; {} stays as it is.",
+            "{name} has been removed from the list; {} remains unchanged.",
             ui::tilde(&sys.home(), &repo)
         ),
     );

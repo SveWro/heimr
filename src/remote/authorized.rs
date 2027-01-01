@@ -91,7 +91,7 @@ fn quoted(what: &str, word: &str) -> Result<String> {
         .chars()
         .any(|c| c.is_control() || matches!(c, '"' | '\\' | '\u{2028}' | '\u{2029}'));
     if odd {
-        bail!("{what} {word:?} holds a character that a line of authorized_keys can't carry");
+        bail!("{what} {word:?} contains a character that is not possible in a line of authorized_keys");
     }
     Ok(shell_quote(word))
 }
@@ -102,7 +102,7 @@ fn command(ctx: &Ctx, binary: &str) -> Result<String> {
         quoted(what, &path.to_string_lossy())
     };
     if !Path::new(binary).is_absolute() || !ctx.sys.exists(Path::new(binary)) {
-        bail!("heimr does not know the full path it runs from: {binary:?}");
+        bail!("heimr cannot determine the full path it runs from: {binary:?}");
     }
     let mut words = vec![
         quoted("the path of heimr", binary)?,
@@ -384,7 +384,7 @@ pub fn open(ctx: &Ctx, access: &Access, binary: &str) -> Result<i32> {
     ]);
     if !ctx.sys.person(ctx.interactive) {
         return Ok(not_opened(
-            "a person at this Mac allows it, so heimr remote direct on asks in a terminal and has no --yes".into(),
+            "a user at this Mac allows it, so heimr remote direct on asks in a terminal and has no --yes".into(),
             Vec::new(),
         ));
     }
@@ -637,7 +637,7 @@ pub fn close_along(ctx: &Ctx) {
             tell_left(ctx, &closed.left);
         }
         Err(e) => ui::warn(&format!(
-            "the line for direct requests stays in {}: {e:#}",
+            "the line for direct requests remains in {}: {e:#}",
             shown_file(ctx)
         )),
     }

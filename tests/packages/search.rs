@@ -241,7 +241,7 @@ fn the_indexed_taps_and_the_stale_copy_of_the_repos_own_tap_are_not_read() {
 fn a_cask_in_the_repository_is_found_with_the_repo_as_the_source() {
     let out = section(&printed!("packages_scenario"), "editor");
     let line = row(&out, "me/mac/editor@2");
-    assert!(line.starts_with("your repo "), "{out}");
+    assert!(line.starts_with("repository "), "{out}");
     assert!(line.contains("2.9"), "{out}");
     assert!(line.contains("repo (shared), installed"), "{out}");
     assert!(line.contains("no auto-updates"), "{out}");

@@ -87,7 +87,7 @@ fn high_power_note(mode: &str, now: &[(&str, i64)]) -> Option<String> {
         .collect();
     (!places.is_empty()).then(|| {
         format!(
-            "High Power Mode goes off {}, and heimr cannot switch it on again; System Settings does that",
+            "High Power Mode is switched off {}, and heimr cannot switch it on again; System Settings does that",
             places.join(" and ")
         )
     })
@@ -165,10 +165,10 @@ fn note_for(ctx: &Ctx, e: &Entry) -> Option<String> {
     let wanted = e.repo.as_ref();
     match key.as_str() {
         "firewall" if is_off(wanted) => {
-            Some("the firewall goes off, and this Mac then takes every connection from the network that a program on it waits for".into())
+            Some("the firewall is switched off, and this Mac then takes every connection from the network that a program on it waits for".into())
         }
         "firewall_stealth" if is_off(wanted) => {
-            Some("stealth mode goes off, and this Mac then answers a ping again".into())
+            Some("stealth mode is switched off, and this Mac then answers a ping again".into())
         }
         "timezone" if e.note.as_deref() == Some(AUTOMATIC) => Some(format!(
             "{AUTOMATIC} and can change it again; System Settings, General, Date & Time switches that off"
@@ -188,11 +188,11 @@ fn note_for(ctx: &Ctx, e: &Entry) -> Option<String> {
                     ))
                 }
                 Place::Homebrew => format!(
-                    "; {shell} has to go into {SHELLS} for that, and {}",
+                    "; {shell} has to be added to {SHELLS} for that, and {}",
                     match ctx.new_shell {
                         NewShell::Ask => "heimr apply asks before it adds the line",
                         NewShell::Add => "heimr adds the line",
-                        NewShell::Leave => "without --add-shell heimr leaves both as they are",
+                        NewShell::Leave => "without --add-shell heimr leaves both unchanged",
                     }
                 ),
             };
@@ -234,7 +234,7 @@ fn job<'e>(ctx: &Ctx, e: &'e Entry) -> Result<std::result::Result<Job<'e>, Strin
             }
             Place::Homebrew => {
                 return Ok(Err(format!(
-                    "{}: {word} is not in {SHELLS}, so the login shell stays as it is; `heimr apply {SECTION} shell --add-shell` in a terminal adds the line and changes the shell",
+                    "{}: {word} is not in {SHELLS}, so the login shell remains unchanged; `heimr apply {SECTION} shell --add-shell` in a terminal adds the line and changes the shell",
                     e.label
                 )))
             }
@@ -285,7 +285,9 @@ fn run_steps(ctx: &Ctx, job: &Job) -> Result<(Vec<String>, Option<String>)> {
         }
         let shell = text(Some(job.wanted)).unwrap_or_default();
         if step.input.is_some() && !shells::listed(ctx.sys, shell) {
-            let why = format!("{SHELLS} still does not list {shell}, so the login shell stays");
+            let why = format!(
+                "{SHELLS} still does not list {shell}, so the login shell remains unchanged"
+            );
             return Ok((Vec::new(), Some(why)));
         }
     }
@@ -322,7 +324,7 @@ fn run_job(ctx: &Ctx, job: &Job) -> Result<Option<String>> {
     let mut why = failed.unwrap_or_else(|| {
         let has = match &now {
             Ok(v) => format!("still has {}", crate::secrets::veil::short(ctx, v)),
-            Err(gone) => format!("does not say what it has now: {}", gone.why()),
+            Err(gone) => format!("does not report what it has now: {}", gone.why()),
         };
         let said = said.last().map(|s| format!(" ({s})")).unwrap_or_default();
         format!("the command ran, but this Mac {has}{said}")

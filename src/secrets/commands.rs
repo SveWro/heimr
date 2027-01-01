@@ -26,7 +26,7 @@ pub fn references(
     let private = !added.is_empty() || super::listed(ctx, rel);
     match mode.filter(open).filter(|_| private) {
         Some(m) => Err(ui::wrong_use(format!(
-            "--mode {m} lets others read the file, and a file with references is for you alone; use 600, or leave --mode out"
+            "--mode {m} lets others read the file, and a file with references may be read only by its owner; use 600, or leave --mode out"
         ))),
         None => Ok(added),
     }
@@ -35,7 +35,7 @@ pub fn references(
 fn plain_text(ctx: &Ctx, rel: &str, data: &[u8]) -> Result<()> {
     if super::listed(ctx, rel) {
         return Err(ui::wrong_use(format!(
-            "--plain is for a file without references, and files.secrets lists {rel} for this Mac; take it off that list first, or put \"-{rel}\" into the files.secrets of {} if only this Mac stores it plain",
+            "--plain is for a file without references, and files.secrets lists {rel} for this Mac; remove it from that list first, or put \"-{rel}\" into the files.secrets of {} if only this Mac stores it plain",
             Layer::Machine(ctx.machine.clone()).label()
         )));
     }
@@ -55,7 +55,7 @@ fn plain_text(ctx: &Ctx, rel: &str, data: &[u8]) -> Result<()> {
     };
     match seen.left_in(rel, &[&text], &[]).or_else(asked) {
         Some(name) => bail!(
-            "~/{rel} still has a value of {name}, so nothing was added; take it out of the file first, or {}",
+            "~/{rel} still has a value of {name}, so nothing was added; remove it from the file first, or {}",
             super::if_no_secret(std::slice::from_ref(&name))
         ),
         None => super::refuse_values_of_others(ctx, rel, data)
@@ -113,7 +113,7 @@ pub fn raise_for_login(doc: &mut DocumentMut, rel: &str, data: &[u8]) -> Result<
     let raised = files::login_in_a_variable(rel, data) && raise_requires(doc)?;
     Ok(raised.then(|| {
         format!(
-            "{CONFIG_FILE} now says requires = \"{NEEDS}\", because an older heimr takes the variable or command in ~/{rel} for a login and refuses the file"
+            "{CONFIG_FILE} now contains requires = \"{NEEDS}\", because an older heimr takes the variable or command in ~/{rel} for a login and refuses the file"
         )
     }))
 }
@@ -139,7 +139,7 @@ pub fn raise_for_values<'v>(
     let raised = written.any(crate::values::needs_newer_heimr) && raise_requires(doc)?;
     Ok(raised.then(|| {
         format!(
-            "{CONFIG_FILE} now says requires = \"{NEEDS}\", because an older heimr cannot read dates and binary data"
+            "{CONFIG_FILE} now contains requires = \"{NEEDS}\", because an older heimr cannot read dates and binary data"
         )
     }))
 }
@@ -156,11 +156,11 @@ pub fn declare(
     }
     let after = ctx.with_config(ctx.config.beside(&doc.to_string())?)?;
     if along && !super::listed(&after, rel) {
-        bail!("a layer above {} takes {rel} off files.secrets with \"-{rel}\", so nothing was added; remove that line first", layer.label());
+        bail!("a layer above {} removes {rel} from files.secrets with \"-{rel}\", so nothing was added; remove that line first", layer.label());
     }
     Ok(raise_requires(doc)?.then(|| {
         format!(
-            "{CONFIG_FILE} now says requires = \"{NEEDS}\", because an older heimr would write the references into the file as they stand"
+            "{CONFIG_FILE} now contains requires = \"{NEEDS}\", because an older heimr would write the references into the file as they stand"
         )
     }))
 }
@@ -294,7 +294,7 @@ fn no_person() -> ui::Failure {
     ui::Failure {
         what: "Nothing written".into(),
         why: vec![
-            "heimr reads the values of references only while a person is at the terminal".into(),
+            "heimr reads the values of references only while a user is at the terminal".into(),
         ],
         commands: vec!["heimr files refresh".into()],
     }
@@ -340,7 +340,7 @@ pub fn refresh(ctx: &Ctx, state: &mut State, given: &[String]) -> Result<i32> {
         parts.push(format!("{current} already current"));
     }
     if left > 0 {
-        parts.push(format!("{left} left out, the notes above say why"));
+        parts.push(format!("{left} left out, the notes above show the reason"));
     }
     let mark = if left > 0 { Mark::Warn } else { Mark::Ok };
     ui::done(mark, &format!("{}.", parts.join(", ")));

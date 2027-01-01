@@ -459,7 +459,7 @@ fn unsetting_a_value_of_the_base_says_so_a_scenario() {
 fn unsetting_a_value_of_the_base_names_the_base() {
     let out = printed!("unsetting_a_value_of_the_base_says_so_a_scenario");
     assert!(out.contains("it comes from base;"), "{out}");
-    assert!(out.contains("take it out of the base"), "{out}");
+    assert!(out.contains("remove it from the base"), "{out}");
 }
 
 #[test]
@@ -1227,13 +1227,13 @@ fn an_unset_on_a_mac_that_only_controls_speaks_of_the_other_macs() {
         "base still sets it, so the Macs that use it get 1",
         "base still resets it, so the key must be absent on the Macs that use it",
         "the key is no longer managed; the Macs keep their values",
-        "base sets it, but the Macs that use it do not get that value",
+        "base sets it, but the Macs that use it do not receive that value",
     ] {
         assert!(out.contains(said), "{said}: {out}");
     }
     let why = "Air only controls the other Macs of this repository";
     assert_eq!(out.matches(why).count(), 3, "{out}");
-    for wrong in ["this Mac gets", "this Mac does", "heimr plan"] {
+    for wrong in ["this Mac receives", "this Mac does", "heimr plan"] {
         assert!(!out.contains(wrong), "{wrong}: {out}");
     }
 }

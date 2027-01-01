@@ -2637,7 +2637,7 @@ fn the_page_of_an_earlier_git_host_is_named_with_the_doubt_about_it() {
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let place = "Add it in the settings of the repository on git.example.com";
     assert!(out.contains(place), "{out}");
-    let doubt = "heimr noted https://old.example/me/cfg/settings/keys as the page for it, and cannot tell whether that is the right server; --web names the right one on the next run";
+    let doubt = "heimr noted https://old.example/me/cfg/settings/keys as the page for it, and cannot determine whether that is the right server; --web names the right one on the next run";
     assert!(out.contains(doubt), "{out}");
 }
 
@@ -3699,7 +3699,7 @@ fn a_login_in_the_source_of_heimr_stays_on_this_mac() {
     let install = "cargo install --git https://git.example.com/me/heimr.git --tag v0.2.8";
     assert!(out.matches(install).count() >= 2, "{out}");
     assert!(
-        out.contains("carries a login, which stays on this Mac; Mini reads https://git.example.com/me/heimr.git with its own"),
+        out.contains("carries a login, which remains on this Mac; Mini reads https://git.example.com/me/heimr.git with its own"),
         "{out}"
     );
 }
@@ -4361,7 +4361,7 @@ fn an_agent_that_cannot_start_leaves_remote_control_as_it_was() {
     let (ctx, _) = load(&sys);
     let err = setup::setup(&ctx, with_key("settings"), "/bin/heimr").expect_err("no agent");
     assert!(
-        format!("{err:#}").contains("remote control stays as it was"),
+        format!("{err:#}").contains("remote control remains unchanged"),
         "{err:#}"
     );
     assert!(grant_of(&sys).is_none());
@@ -4467,7 +4467,7 @@ fn the_key_of_a_setup_that_failed_does_not_stay_trusted() {
             sys.set_output_full(failing, 5, "", "Bootstrap failed: 5: Input/output error\n");
             sys.set_answers(&["y"]);
             let err = setup::setup(&ctx, manage_with(FLEET_KEY), "/bin/heimr").unwrap_err();
-            assert!(format!("{err:#}").contains("stays as it was"), "{err:#}");
+            assert!(format!("{err:#}").contains("remains unchanged"), "{err:#}");
             let log = Path::new("/Users/test/Library/Logs/heimr/remote.log");
             let log = sys.file_text(log).unwrap();
             let last = log.lines().last().unwrap();
@@ -4587,7 +4587,7 @@ fn a_failed_setup_leaves_both_jobs_to_the_other_repository() {
         let kept = out.matches(&format!("{job} fails, kept true")).count();
         assert_eq!(kept, 2, "{out}");
     }
-    assert_eq!(out.matches("stays as it was").count(), 2, "{out}");
+    assert_eq!(out.matches("remains unchanged").count(), 2, "{out}");
     let told = "worked for /other until now";
     assert_eq!(out.matches(told).count(), 2, "{out}");
     for again in out.split("AGAIN").skip(1) {
@@ -5483,7 +5483,7 @@ fn a_mac_with_another_name_is_offered_its_name_from_heimr_toml() {
         let _ = setup::add(&ctx, args);
         assert_eq!(sys.called(&rename), renamed, "{:?}", sys.calls());
         assert!(
-            sys.questions()[1].contains("calls itself \"Mac mini\""),
+            sys.questions()[1].contains("has the name \"Mac mini\""),
             "{:?}",
             sys.questions()
         );
@@ -5491,7 +5491,7 @@ fn a_mac_with_another_name_is_offered_its_name_from_heimr_toml() {
         assert_eq!(
             sys.called(meet),
             renamed,
-            "the new address is met while someone can accept its host key: {:?}",
+            "the new address is met while a user can accept its host key: {:?}",
             sys.calls()
         );
         let kept = if renamed { "me@Mini.local" } else { target };
@@ -5799,7 +5799,7 @@ fn a_key_whose_time_is_over_is_not_said_to_lose_rights() {
     let out = printed!("earlier_limits_scenario");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let (over, running) = out.split_once("== running").unwrap();
-    assert!(over.contains("would get more rights here too"), "{out}");
+    assert!(over.contains("would receive more rights here too"), "{out}");
     assert!(!over.contains("would lose rights here"), "{out}");
     assert!(running.contains("would lose rights here"), "{out}");
 }
@@ -6117,7 +6117,7 @@ fn a_probe_without_an_answer_stops_instead_of_guessing() {
     assert_eq!(
         setup::add(&ctx, add_mini()).unwrap(),
         1,
-        "only this Mac fails, the run goes on to the next one"
+        "only this Mac fails, the run continues to the next one"
     );
     assert!(
         !sys.calls().iter().any(|c| c.contains("cargo install")),
@@ -6177,7 +6177,7 @@ fn half_rename_scenario() {
 fn a_rename_that_stops_halfway_names_what_the_mac_calls_itself_now() {
     let out = crate::support::printed!("half_rename_scenario");
     assert!(
-        out.contains("the rename on Mini ended with exit 1; it calls itself \"Mini\""),
+        out.contains("the rename on Mini ended with exit 1; it has the name \"Mini\""),
         "{out}"
     );
 }
@@ -6202,7 +6202,7 @@ fn held_back_there_scenario() {
 fn a_mac_whose_agent_holds_back_is_not_called_ready() {
     let out = crate::support::printed!("held_back_there_scenario");
     assert!(
-        out.contains("holds back until a signed commit it may take arrives"),
+        out.contains("applies nothing until a signed commit it may take arrives"),
         "{out}"
     );
     assert!(!out.contains("takes requests from this Mac"), "{out}");
@@ -6522,7 +6522,7 @@ fn no_answer_about_pushes_scenario() {
 #[test]
 fn a_mac_that_does_not_say_where_it_pushes_is_named() {
     let out = printed!("no_answer_about_pushes_scenario");
-    assert!(out.contains("Mini did not say which server"), "{out}");
+    assert!(out.contains("Mini did not report which server"), "{out}");
     assert!(
         out.contains("`heimr fleet add Mini` asks it again"),
         "{out}"
@@ -7533,10 +7533,9 @@ fn a_key_left_before_the_clone_scenario() {
 
 #[test]
 fn a_setup_that_ends_early_says_that_the_deploy_key_stays() {
-    let way =
-        "can use the repository with it; `heimr fleet remove Mini --keep-section` takes it away";
-    let there = "the deploy key of Mini stays on your Git host";
-    let perhaps = "if the deploy key of Mini is on your Git host by now, it stays there";
+    let way = "can use the repository with it; `heimr fleet remove Mini --keep-section` removes it";
+    let there = "the deploy key of Mini remains on the Git host";
+    let perhaps = "if the deploy key of Mini is already on the Git host, it remains there";
     for (out, said, times) in [
         (printed!("a_key_left_on_the_git_host_scenario"), there, 2),
         (printed!("a_key_left_before_the_clone_scenario"), there, 1),
@@ -7598,23 +7597,23 @@ fn a_noted_key_is_named_whichever_run_offered_it() {
     let out = printed!("a_noted_key_that_works_by_now_scenario");
     let said: Vec<&str> = out
         .lines()
-        .filter(|line| line.contains(" on your Git host"))
+        .filter(|line| line.contains(" on the Git host"))
         .collect();
     let there =
-        "the deploy key of Mini stays on your Git host, and Mini can use the repository with it; ";
-    let command = "`heimr fleet remove Mini --keep-section` takes it away";
+        "the deploy key of Mini remains on the Git host, and Mini can use the repository with it; ";
+    let command = "`heimr fleet remove Mini --keep-section` removes it";
     let ways = [
         command,
         command,
         "Air uses the same one, so leave it there",
         "Mini also writes reports into the repository, so another Mac may control it with this key",
-        "if no other Mac controls Mini, `heimr fleet remove Mini --keep-section` takes it away",
+        "if no other Mac controls Mini, `heimr fleet remove Mini --keep-section` removes it",
     ];
     assert_eq!(said.len(), ways.len() + 2, "{out}");
     for (line, way) in said.iter().zip(ways) {
         assert!(line.ends_with(&format!("{there}{way}")), "{way}: {line}");
     }
-    let own = format!("the deploy key of Mini, {}, stays on your Git host, and Mini can use the repository with it; Mini stays under control as before. `heimr fleet add Mini` finishes the setup", print(GIT_KEY));
+    let own = format!("the deploy key of Mini, {}, remains on the Git host, and Mini can use the repository with it; Mini remains under control as before. `heimr fleet add Mini` finishes the setup", print(GIT_KEY));
     assert!(said[ways.len()].ends_with(&own), "{out}");
     let last = "finishes the setup with the new key; Air uses the same one, so leave it there";
     assert!(said[ways.len() + 1].ends_with(last), "{out}");
@@ -7655,7 +7654,7 @@ fn a_key_that_may_write_by_hand_scenario() {
 #[test]
 fn a_key_that_got_write_access_by_hand_is_noted_as_an_offer() {
     let out = printed!("a_key_that_may_write_by_hand_scenario");
-    let way = "the deploy key of Mini stays on your Git host, and Mini can use the repository with it; `heimr fleet remove Mini --keep-section` takes it away";
+    let way = "the deploy key of Mini remains on the Git host, and Mini can use the repository with it; `heimr fleet remove Mini --keep-section` removes it";
     assert_eq!(out.matches(way).count(), 1, "{out}");
 }
 
@@ -7678,13 +7677,13 @@ fn a_controlled_mac_keeps_its_noted_key_until_a_setup_with_the_new_one_ends_well
     let out = printed!("a_new_key_for_a_controlled_mac_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let key = format!("the new deploy key of Mini, {},", print(GIT_KEY));
-    let way = "Mini stays under control as before. `heimr fleet add Mini` finishes the setup with the new key; to take it away, delete the key with this fingerprint";
+    let way = "Mini remains under control as before. `heimr fleet add Mini` finishes the setup with the new key; to remove it, delete the key with this fingerprint";
     assert!(
-        flat.contains(&format!("{key} stays on your Git host")),
+        flat.contains(&format!("{key} remains on the Git host")),
         "{out}"
     );
     assert!(
-        flat.contains(&format!("if {key} is on your Git host by now")),
+        flat.contains(&format!("if {key} is already on the Git host")),
         "{out}"
     );
     assert_eq!(flat.matches(way).count(), 2, "{out}");
@@ -7732,7 +7731,7 @@ fn a_key_that_worked_before_scenario() {
 fn a_key_that_worked_before_is_not_called_left_over() {
     let out = printed!("a_key_that_worked_before_scenario");
     assert_eq!(out.matches("Mini unchanged").count(), 4, "{out}");
-    assert!(!out.contains("stays"), "{out}");
+    assert!(!out.contains("remains"), "{out}");
     assert!(!out.contains("fleet remove"), "{out}");
 }
 
@@ -7868,7 +7867,7 @@ fn same_deploy_key_scenario() {
 #[test]
 fn a_mac_added_again_with_a_new_key_names_the_old_one() {
     let other = printed!("new_deploy_key_scenario");
-    let said = other.lines().find(|l| l.contains("until you delete it"));
+    let said = other.lines().find(|l| l.contains("until it is deleted"));
     assert!(
         said.is_some_and(|l| l.contains(&print(REPORT_KEY))),
         "{other}"
@@ -7879,7 +7878,7 @@ fn a_mac_added_again_with_a_new_key_names_the_old_one() {
     );
     let same = printed!("same_deploy_key_scenario");
     assert!(same.contains("takes requests from this Mac"), "{same}");
-    assert!(!same.contains("until you delete it"), "{same}");
+    assert!(!same.contains("until it is deleted"), "{same}");
 }
 
 #[test]

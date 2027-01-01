@@ -442,7 +442,7 @@ fn the_mode_of_a_file_with_references_is_never_open_to_others() {
         let (ctx, _) = load(&sys);
         let noted = commands::config_notes(&ctx)
             .iter()
-            .any(|n| n.contains("only you can read it"));
+            .any(|n| n.contains("only its owner can read it"));
         assert_eq!(noted, declared == "644" || declared == "755", "{declared}");
     }
 }
@@ -464,7 +464,7 @@ fn without_a_person_the_file_waits_and_the_others_are_written() {
         assert!(done.keys.contains("files/.zshrc"));
         assert!(!done.keys.contains(KEY));
         let notes = done.notes.join("\n");
-        assert!(notes.contains("while a person is at this Mac"), "{notes}");
+        assert!(notes.contains("while a user is at this Mac"), "{notes}");
         assert!(notes.contains("heimr apply files ~/.npmrc"), "{notes}");
     }
     assert!(!read_a_secret(&sys));
@@ -552,7 +552,7 @@ fn gone_item(vault: &str, item: &str) -> FakeSystem {
     sys.add_file(Path::new("/repo/heimr.toml"), both.as_bytes());
     sys.add_file(Path::new("/repo/files/home/.other"), COPY.as_bytes());
     let said = format!(
-        "[ERROR] could not read secret '{named}': could not get item {vault}/{item}: \"{item}\" isn't an item in the \"{vault}\" vault. Specify the item with its UUID, name, or domain."
+        "[ERROR] could not read secret '{named}': could not receive item {vault}/{item}: \"{item}\" isn't an item in the \"{vault}\" vault. Specify the item with its UUID, name, or domain."
     );
     sys.set_output_full(&format!("op read --no-newline {named}"), 1, "", &said);
     committed(&sys, &["files/home/.npmrc"]);
@@ -806,7 +806,7 @@ fn capture_needs_a_person_and_a_readable_vault() {
     status(&sys);
     sys.add_file(Path::new(MAC), format!("{FILLED}a=1\n").as_bytes());
     let (mut ctx, _) = load(&sys);
-    assert!(notes_of_capture(&ctx, None).contains("person at a terminal"));
+    assert!(notes_of_capture(&ctx, None).contains("user at a terminal"));
     assert!(!read_a_secret(&sys));
     ctx.interactive = true;
     sys.without_tool("op");
@@ -1247,7 +1247,7 @@ fn undo_removes_a_file_with_references_that_was_not_there_before() {
     sys.add_file(Path::new(MAC), mine.as_bytes());
     status(&sys);
     assert_eq!(undone(&sys), 1);
-    assert_eq!(mac_text(&sys), mine, "a value typed by hand stays");
+    assert_eq!(mac_text(&sys), mine, "a value typed by hand remains");
 }
 
 #[test]
@@ -1369,7 +1369,7 @@ fn capture_finds_a_value_typed_by_hand_where_the_reference_is_gone() {
     sys.add_file(Path::new(REPO), b"host={{secret op://v/i/b}}\n");
     refused(&sys, "op://v/i/a", "alpha-value-new");
     sys.set_output(READ_A, 7, "");
-    refused(&sys, "cannot tell", "alpha-value-new");
+    refused(&sys, "cannot determine", "alpha-value-new");
 }
 
 #[test]
@@ -2104,7 +2104,7 @@ fn a_line_keeps_its_own_reference_wherever_it_moves() {
         sys.add_file(Path::new(MAC), mac.as_bytes());
         refused(
             &sys,
-            "cannot tell which place belongs to which",
+            "cannot determine which place belongs to which",
             "shared-pass-1",
         );
         let by_hand = mac
@@ -2436,7 +2436,7 @@ fn the_values_of_earlier_files_are_bounded_and_older_notes_stay_readable() {
     assert_eq!(refreshed(&sys, &[]).unwrap(), 0);
     let kept = read()["retired"].as_array().unwrap().clone();
     assert_eq!(kept.len(), 500);
-    assert_eq!(kept.last(), Some(&mark), "the latest one stays");
+    assert_eq!(kept.last(), Some(&mark), "the latest one remains");
     stays_out_of_zshrc(&sys);
 }
 
@@ -2980,7 +2980,7 @@ fn capture_names_plain_only_when_no_unknown_text_took_the_place() {
     let out = printed!("capture_names_plain_only_when_no_unknown_text_took_the_place");
     let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let way =
-        "take .npmrc off files.secrets in heimr.toml, then `heimr files add ~/.npmrc --plain`";
+        "remove .npmrc from files.secrets in heimr.toml, then `heimr files add ~/.npmrc --plain`";
     assert_eq!(out.matches(way).count(), 1, "{out}");
     assert_eq!(out.matches("is not in the file").count(), 1, "{out}");
 }
@@ -3065,7 +3065,7 @@ fn files_add_stops_when_this_mac_takes_the_file_off_the_list() {
     sys.add_file(Path::new("/repo/heimr.toml"), config.as_bytes());
     let given = ["op://Private/npm/token"];
     let why = format!("{:#}", added(&sys, &given, Some("shared")).unwrap_err());
-    assert!(why.contains("off files.secrets"), "{why}");
+    assert!(why.contains("from files.secrets"), "{why}");
     assert_eq!(text(&sys), config);
     assert!(sys.file(Path::new(REPO)).is_none());
 }

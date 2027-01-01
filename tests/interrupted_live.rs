@@ -121,7 +121,10 @@ fn commit_leaves_out_what_an_interrupted_write_left() {
         "files/home/.gitignore\nfiles/home/.zshrc\n"
     );
     let there = |rel: &String| Path::new(&m.dir.join(rel)).exists();
-    assert!(!left.iter().any(there), "the process that wrote it is gone");
+    assert!(
+        !left.iter().any(there),
+        "the process that wrote it has been removed"
+    );
     assert!(there(&written_now), "its process still runs");
     m.write("repo/files/home/.gitignore", "");
     let (_, out, err) = m.heimr(&["commit", "-m", "the rule went"]);
@@ -172,8 +175,8 @@ fn switching_off_and_doctor_run_with_a_damaged_state_file() {
         let doctor = command[0] == "doctor";
         assert!(code == 0 || doctor, "{command:?}: {out}{err}");
         assert!(!out.trim().is_empty(), "{command:?}: {err}");
-        assert!(err.contains("goes on without it"), "{command:?}: {err}");
-        assert!(err.contains("you can delete it"), "{command:?}: {err}");
+        assert!(err.contains("continues without it"), "{command:?}: {err}");
+        assert!(err.contains("it can be deleted"), "{command:?}: {err}");
     }
     let (code, _, err) = m.heimr(&["status"]);
     assert_eq!(code, 1);

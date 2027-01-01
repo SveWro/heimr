@@ -83,7 +83,12 @@ impl Program {
                 }
                 Ok(())
             }
-            Program::Unknown(path) => bail!("heimr does not know how {} got here", path.display()),
+            Program::Unknown(path) => {
+                bail!(
+                    "heimr cannot determine how {} was installed",
+                    path.display()
+                )
+            }
         }
     }
 }

@@ -134,7 +134,7 @@ pub fn way_back(ctx: &Ctx) -> Option<String> {
     let there = git(ctx, &["cat-file", "-e", &committed]).is_ok_and(|o| o.ok());
     (there && uncommitted(ctx, BASE_FILE).unwrap_or(false)).then(|| {
         format!(
-            "`git -C {} checkout HEAD -- {BASE_FILE}` brings back the committed file",
+            "`git -C {} checkout HEAD -- {BASE_FILE}` restores the committed file",
             shell_quote(&ctx.repo.to_string_lossy())
         )
     })
@@ -393,7 +393,7 @@ fn refuse_known_values(
     let found = commands::values_brought_in(&own, BASE_FILE, (before, text.as_bytes()));
     if let Some((names, mark)) = found {
         bail!(
-            "the base holds a value heimr knows for {}; take it out of {BASE_FILE} there, or {mark} if it is no secret, then commit that",
+            "the base holds a value heimr knows for {}; remove it from {BASE_FILE} there, or {mark} if it is no secret, then commit that",
             crate::agent::listing(&names)
         );
     }
@@ -447,10 +447,10 @@ fn refuse_a_lost_folder(sys: &dyn System, a: &Assigned) -> Result<()> {
     let shown = ui::tilde(&sys.home(), &a.repo);
     let what = match sys.exists(&a.repo) {
         true => format!("there is no {CONFIG_FILE} in {shown} any more"),
-        false => format!("its folder {shown} is gone"),
+        false => format!("its folder {shown} no longer exists"),
     };
     bail!(
-        "{what}; `heimr projects remove {}` takes the project off the list",
+        "{what}; `heimr projects remove {}` removes the project from the list",
         shell_quote(&a.project)
     )
 }
@@ -522,14 +522,14 @@ pub fn has_copy(sys: &dyn System, project: &str, repo: &Path) -> Result<bool> {
     let name = shell_quote(project);
     if !sys.is_dir(repo) {
         bail!(
-            "{project} keeps its base, because there is no folder {} to look at; `heimr projects remove {name}` takes the project off the list together with its base",
+            "{project} keeps its base, because the folder {} does not exist; `heimr projects remove {name}` removes the project from the list together with its base",
             ui::tilde(&sys.home(), repo)
         );
     }
     let ctx = bare(sys, repo)?;
     if line(&ctx, &["ls-tree", "HEAD", "--", BASE_FILE])?.is_some() {
         bail!(
-            "{project} keeps its base, because {BASE_FILE} is gone there but still in its last commit; `heimr --project {name} commit` commits the removal, then run this command again"
+            "{project} keeps its base, because {BASE_FILE} is missing there but still in its last commit; `heimr --project {name} commit` commits the removal, then run this command again"
         );
     }
     Ok(false)
@@ -699,7 +699,7 @@ fn ask_each(sys: &dyn System, changes: Vec<Change>) -> Result<Vec<Change>> {
         if let Some(doubt) = &change.doubt {
             ui::blank();
             let question = format!(
-                "{}: {}. Replace it with the base from commit {} all the same? y yes, n no",
+                "{}: {}. Replace it with the base from commit {} anyway? y yes, n no",
                 change.project,
                 doubt.why(),
                 base::short(&change.commit)

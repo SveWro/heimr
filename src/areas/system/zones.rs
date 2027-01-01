@@ -130,7 +130,7 @@ fn guessed(sys: &dyn System, zone: &str) -> Zone {
         return Zone::Taken;
     }
     Zone::Unsure(format!(
-        "{zone:?} is not among the time zones here; `heimr check` on a Mac says whether macOS takes it"
+        "{zone:?} is not among the time zones here; `heimr check` on a Mac shows whether macOS takes it"
     ))
 }
 

@@ -681,7 +681,7 @@ fn headless_off_keeps_the_old_values_when_a_step_fails() {
     assert!(sys.file(&commands::before_path(&ctx)).is_some());
 }
 
-const UNREAD: &str = "heimr could not read disk_sleep, restart_after_power_loss, sleep, wake_on_network on this Mac, so heimr headless off cannot bring the old values back; note them yourself if you need them later";
+const UNREAD: &str = "heimr could not read disk_sleep, restart_after_power_loss, sleep, wake_on_network on this Mac, so heimr headless off cannot restore the old values; note them by hand if needed later";
 
 #[test]
 fn unread_values_scenario() {
@@ -732,7 +732,7 @@ fn one_unread_value_scenario() {
 fn headless_on_names_the_one_value_it_could_not_read() {
     let out = printed!("one_unread_value_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "heimr could not read updates on this Mac, so heimr headless off cannot bring the old value back; note it yourself if you need it later";
+    let why = "heimr could not read updates on this Mac, so heimr headless off cannot restore the old value; note it by hand if needed later";
     assert!(flat.contains(why), "{out}");
 }
 
@@ -742,9 +742,9 @@ fn headless_on_names_the_values_it_could_not_read() {
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(flat.matches(UNREAD).count(), 1, "{out}");
     assert_eq!(flat.matches("could not read").count(), 1 + 4, "{out}");
-    let why = "headless sleep: heimr could not read the previous value when heimr headless on ran, so it stays as it is";
+    let why = "headless sleep: heimr could not read the previous value when heimr headless on ran, so it remains unchanged";
     assert!(flat.contains(why), "{out}");
-    let end = "0 settings restored; headless disk_sleep, headless restart_after_power_loss, headless sleep, headless wake_on_network had no saved value and stay as they are.";
+    let end = "0 settings restored; headless disk_sleep, headless restart_after_power_loss, headless sleep, headless wake_on_network had no saved value and remain unchanged.";
     assert!(flat.contains(end) && flat.contains("exit 1"), "{out}");
     assert!(!flat.contains("no previous value was recorded"), "{out}");
 }
@@ -1363,7 +1363,7 @@ fn headless_off_without_a_saved_value_scenario() {
 fn headless_off_says_which_setting_it_could_not_restore() {
     let out = printed!("headless_off_without_a_saved_value_scenario");
     assert!(
-        out.contains("headless updates had no saved value and stays as it is."),
+        out.contains("headless updates had no saved value and remains unchanged."),
         "{out}"
     );
     assert!(!out.contains("back to its previous values"), "{out}");
@@ -1689,7 +1689,7 @@ fn a_wrong_password_for_auto_login_is_not_applied_and_is_taken_back() {
     assert!(done.keys.is_empty(), "{:?}", done.keys);
     assert_eq!(
         done.notes,
-        ["headless auto_login: that was not the password of admin, so automatic login is off again; the same command asks once more"]
+        ["headless auto_login: that was not the password of admin, so automatic login is off again; the same command asks again"]
     );
     assert!(sys.called(NO_LOGIN), "{:?}", sys.calls());
     assert_eq!(apply_here(&sys, true), 1);
@@ -1713,7 +1713,7 @@ fn a_wrong_password_names_the_account_that_was_logged_in_automatically_before() 
     assert!(done.keys.is_empty(), "{:?}", done.keys);
     assert_eq!(
         done.notes,
-        ["headless auto_login: that was not the password of admin, so automatic login is off now, also for kiosk, who was logged in automatically until now; the same command asks once more"]
+        ["headless auto_login: that was not the password of admin, so automatic login is off now, also for kiosk, who was logged in automatically until now; the same command asks again"]
     );
 }
 
@@ -1766,7 +1766,7 @@ fn a_password_macos_did_not_store_is_not_called_wrong() {
 #[test]
 fn an_automatic_login_macos_left_as_it_was_stays_on() {
     let kept = "headless auto_login: macOS did not store the password, so nothing changed, and kiosk is still logged in automatically; run the same command in a terminal at the screen of this Mac, outside tmux";
-    let unread = "headless auto_login: macOS did not store the password, and heimr could not read which account it logs in now, so automatic login stays on; look at it in System Settings, Users & Groups, before the next restart, and run the same command in a terminal at the screen of this Mac, outside tmux";
+    let unread = "headless auto_login: macOS did not store the password, and heimr could not read which account it logs in now, so automatic login remains on; check it in System Settings, Users & Groups, before the next restart, and run the same command in a terminal at the screen of this Mac, outside tmux";
     for answer in ["wrong\n", "unknown\n"] {
         for (now, said) in [(Some(login_window("kiosk")), kept), (None, unread)] {
             let sys = login_mac(None, (0, answer));
@@ -1936,7 +1936,7 @@ fn a_login_password_that_cannot_be_checked_counts_and_is_named() {
         assert_eq!(done.notes.len(), 1);
         assert!(
             done.notes[0].contains(
-                "automatic login for admin is on, but heimr could not check the password you typed"
+                "automatic login for admin is on, but heimr could not check the password that was entered"
             ),
             "{:?}",
             done.notes
@@ -2363,7 +2363,7 @@ fn forgetting_says_why_the_saved_values_stay() {
         "{other}"
     );
     assert!(
-        gone.contains("cannot tell whether machine:Air replaced it"),
+        gone.contains("cannot determine whether machine:Air replaced it"),
         "{gone}"
     );
 }
@@ -2436,7 +2436,9 @@ fn forgetting_finds_the_renamed_profile_when_only_this_mac_logs_in_by_itself() {
     let (ctx, mut state) = load(&sys);
     commands::headless_on(&ctx, &mut state, Some("here"), Some("admin")).unwrap();
     assert_eq!(forget(&sys, None, true), 0);
-    let left = sys.file_text(&kept).expect("the saved values are gone");
+    let left = sys
+        .file_text(&kept)
+        .expect("the saved values have been removed");
     assert!(!left.contains("machine:TestMac"), "{left}");
     assert!(!text(&sys).contains("auto_login"), "{}", text(&sys));
     assert_eq!(forget(&sys, Some("profile:srv"), true), 0);
@@ -2851,7 +2853,7 @@ fn headless_off_names_a_value_that_was_set_since() {
         "{out}"
     );
     assert!(
-        out.contains("profile:server still sets sleep, changed since heimr headless on; `heimr unset headless sleep --to profile:server` takes it out"),
+        out.contains("profile:server still sets sleep, changed since heimr headless on; `heimr unset headless sleep --to profile:server` removes it"),
         "{out}"
     );
 }

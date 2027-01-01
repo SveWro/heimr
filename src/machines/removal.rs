@@ -367,7 +367,7 @@ impl Removal<'_> {
                 [] => "it sets nothing".to_string(),
                 sections => format!("with {}", sections.join(", ")),
             };
-            rows.push((CONFIG_FILE.into(), format!("{header} goes, {sets}")));
+            rows.push((CONFIG_FILE.into(), format!("{header} is removed, {sets}")));
         }
         for value in &self.only_there {
             rows.push(("only there".into(), value.clone()));
@@ -380,10 +380,13 @@ impl Removal<'_> {
             }
         }
         for kept in &self.kept {
-            rows.push(("files".into(), format!("{} stays, {}", kept.rel, kept.why)));
+            rows.push((
+                "files".into(),
+                format!("{} remains, {}", kept.rel, kept.why),
+            ));
         }
         if !self.unused.is_empty() {
-            rows.push(("stays unused".into(), self.unused.join(", ")));
+            rows.push(("remains unused".into(), self.unused.join(", ")));
         }
         ui::facts(&rows);
         ui::blank();
@@ -393,7 +396,9 @@ impl Removal<'_> {
     fn tell_history(&self) {
         let Some(missing) = &self.missing else {
             if self.doc.is_some() && self.sets_something {
-                ui::warn("this folder is no Git repository, so the section is gone afterwards");
+                ui::warn(
+                    "this folder is no Git repository, so the section cannot be restored with Git",
+                );
             }
             return;
         };
@@ -407,7 +412,7 @@ impl Removal<'_> {
             ui::warn("the last commit does not hold all of it; `heimr commit` first keeps what is missing there");
         }
         if !missing.open && missing.left_out.is_empty() {
-            ui::note("the last commit holds all of it, so Git can bring it back");
+            ui::note("the last commit holds all of it, so Git can restore it");
         }
     }
 
@@ -436,7 +441,7 @@ impl Removal<'_> {
                 "no files.dir names that place any more, so delete it by hand".into()
             };
             ui::warn(&format!(
-                "{} could not be moved to the Trash and stays: {e:#}; {next}",
+                "{} could not be moved to the Trash and remains: {e:#}; {next}",
                 rels.join(", ")
             ));
             return Ok(1);
@@ -474,7 +479,7 @@ fn refusal(ctx: &Ctx, remove: &Remove) -> Result<Option<ui::Failure>> {
     if !remove.trust_is_gone && remote::trusts(ctx, name)? {
         return refuse(
             format!("This Mac still controls {name}"),
-            format!("it trusts the key {name} signs its reports with; heimr fleet remove ends that first and then takes the section out"),
+            format!("it trusts the key {name} signs its reports with; heimr fleet remove ends that first and then removes the section"),
             format!("heimr fleet remove {quoted}"),
         );
     }
@@ -541,7 +546,7 @@ pub fn remove(ctx: &Ctx, remove: &Remove) -> Result<i32> {
     }
     plan.show();
     if name == ctx.machine {
-        ui::note("this is the Mac you are on; its settings stay as they are, and heimr changes nothing here until it has a section again");
+        ui::note("this is the current Mac; its settings remain unchanged, and heimr changes nothing here until it has a section again");
     } else {
         ui::note(&format!(
             "{name} keeps its settings; an agent there is ended with heimr agent uninstall on {name}"

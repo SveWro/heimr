@@ -189,7 +189,10 @@ fn a_captured_look_ends_the_reset_of_its_key() {
     let row = Some("scrollbars");
     let sys = mac(&format!("{TWO}\n{BARS}\n{RESET}"));
     let said = capture_notes(&sys, "TestMac", "appearance", row, None);
-    assert!(said.contains("the reset in shared is gone"), "{said}");
+    assert!(
+        said.contains("the reset in shared has been removed"),
+        "{said}"
+    );
 }
 
 #[test]

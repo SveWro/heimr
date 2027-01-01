@@ -165,7 +165,7 @@ pub fn contents(ctx: &Ctx, rel: &str) -> Result<Vec<String>> {
     if let Some(link) = copies::repo_link(ctx, &inside) {
         if ctx.sys.exists(&path) {
             bail!(
-                "{} is a symbolic link, and heimr leaves the files behind it alone; put a folder in its place first",
+                "{} is a symbolic link, and heimr leaves the files behind it unchanged; put a folder in its place first",
                 ui::tilde(&ctx.home, &link)
             );
         }
@@ -234,7 +234,7 @@ pub fn moves(
         }
         if is_taken(ctx, &from, &to) {
             bail!(
-                "{from} and {to} both hold files, and heimr does not mix them\nmove what you still need from {to} into {from} and delete {to}, or the other way round, then run the command again"
+                "{from} and {to} both hold files, and heimr does not mix them\nmove what is still needed from {to} into {from} and delete {to}, or the other way round, then run the command again"
             );
         }
         out.push(Move { from, to, files });

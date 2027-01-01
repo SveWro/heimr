@@ -37,7 +37,7 @@ impl<'a> Rename<'a> {
 
 const FOLLOW: &str = " --follow";
 
-const PUBLISHES: &str = "publishes the new name; do that before you change the section any further";
+const PUBLISHES: &str = "publishes the new name; do that before the section is changed again";
 
 pub(crate) fn follow_command(old: &str, new: &str) -> String {
     named_command("heimr machine rename", &[old, new], FOLLOW)
@@ -51,18 +51,18 @@ pub fn keep(ctx: &Ctx, names: Names) -> Result<i32> {
     let known = state.owner().unwrap_or(&ctx.machine);
     if known != old {
         bail!(
-            "--keep is for the Mac that goes on as {old}, and heimr knows this one as {known}, so nothing was changed\n`{}` gives it the name {old}",
+            "--keep is for the Mac that continues as {old}, and heimr knows this one as {known}, so nothing was changed\n`{}` gives it the name {old}",
             follow_command(known, old)
         );
     }
     if !renames::leads_to(ctx, names) && !renames::is_open(ctx, old)? {
-        bail!("heimr has no note of a rename from {old} to {new}, so there is nothing to decide; `heimr sync` gets the ones from other Macs");
+        bail!("heimr has no note of a rename from {old} to {new}, so there is nothing to decide; `heimr sync` fetches the ones from other Macs");
     }
     renames::take_name(ctx, (old, old))?;
     ui::done(
         Mark::Ok,
         &format!(
-            "This Mac keeps the name {old} and goes by {}.",
+            "This Mac keeps the name {old} and uses {}.",
             Group::Machine.header(old)
         ),
     );
@@ -80,7 +80,7 @@ fn refuse_to_leave_files(ctx: &Ctx, (old, new): Names) -> Result<()> {
         return Ok(());
     }
     bail!(
-        "{} is for another Mac now, and uncommitted changes are in {}, so nothing was changed\nmove what belongs to this Mac to {} and take back the rest, then run the command again",
+        "{} is for another Mac now, and uncommitted changes are in {}, so nothing was changed\nmove what belongs to this Mac to {} and revert the rest, then run the command again",
         Group::Machine.header(old),
         crate::agent::listing(&files),
         after.join(" or ")
@@ -146,7 +146,7 @@ fn refuse_to_follow(ctx: &Ctx, names: Names) -> Result<()> {
     let (old, new) = names;
     if !Group::Machine.has(&ctx.config, new) && !renames::leads_to(ctx, names) {
         bail!(
-            "{CONFIG_FILE} has no {} yet, so there is nothing to follow; `heimr sync` gets it once the Mac that renamed {old} has pushed",
+            "{CONFIG_FILE} has no {} yet, so there is nothing to follow; `heimr sync` fetches it once the Mac that renamed {old} has pushed",
             Group::Machine.header(new)
         );
     }
@@ -161,7 +161,7 @@ fn refuse_to_follow(ctx: &Ctx, names: Names) -> Result<()> {
         }
         if let Some(end) = end {
             bail!(
-                "{old} is called {end} by now and not {new}, so nothing was changed\n`{}` takes the name here",
+                "{old} is now called {end} and not {new}, so nothing was changed\n`{}` takes the name here",
                 follow_command(old, &end)
             );
         }
@@ -210,7 +210,7 @@ fn both_there(ctx: &Ctx, group: Group, names: Names) -> anyhow::Error {
     let here = group == Group::Machine && local::is_this_mac(ctx, names).unwrap_or(false);
     let follow = if here {
         format!(
-            "\nif this Mac got the name {new} on another Mac and {before} is for a different one now, `{}` moves what heimr keeps here to {new}",
+            "\nif this Mac was given the name {new} on another Mac and {before} is for a different one now, `{}` moves what heimr keeps here to {new}",
             follow_command(old, new)
         )
     } else {
@@ -344,13 +344,16 @@ impl InRepo {
         if self.taken_again {
             rows.push((
                 CONFIG_FILE.to_string(),
-                format!("{} stays, it is for another Mac now", group.header(old)),
+                format!("{} remains, it is for another Mac now", group.header(old)),
             ));
         }
         for (rel, files) in &self.waiting {
             rows.push((
                 "files".into(),
-                format!("{rel} already holds {}, and {new} gets them", count(*files)),
+                format!(
+                    "{rel} already holds {}, and {new} receives them",
+                    count(*files)
+                ),
             ));
         }
         for step in &self.moves {
@@ -367,7 +370,7 @@ impl InRepo {
             };
             rows.push((
                 "files".into(),
-                format!("{} stays, {}{copy}", kept.rel, kept.why),
+                format!("{} remains, {}{copy}", kept.rel, kept.why),
             ));
         }
         rows
@@ -465,7 +468,7 @@ fn refuse_mixed_trust(ctx: &Ctx, (old, new): Names, fresh: bool) -> Result<()> {
                 named_command("heimr fleet remove", &[new], ""),
             );
             bail!(
-                "this Mac {what} of a Mac called {new}, and nothing it keeps is for {old}, so nothing was changed\n`{back}` first, if it is the same Mac and the rename was taken back; what this Mac keeps is for {old} again then\n`{remove}` first, if {new} was another Mac"
+                "this Mac {what} of a Mac called {new}, and nothing it keeps is for {old}, so nothing was changed\n`{back}` first, if it is the same Mac and the rename was reverted; what this Mac keeps is for {old} again then\n`{remove}` first, if {new} was another Mac"
             );
         }
         bail!(
@@ -475,7 +478,7 @@ fn refuse_mixed_trust(ctx: &Ctx, (old, new): Names, fresh: bool) -> Result<()> {
     }
     if let Some(print) = remote::trusts_apart(ctx, old, new)? {
         bail!(
-            "this Mac trusts one report key for {old} and another for {new}, so heimr cannot tell which one stays\n`heimr fleet trust {} {print}` takes the key of {old} for {new}, and then the rename works",
+            "this Mac trusts one report key for {old} and another for {new}, so heimr cannot determine which one to keep\n`heimr fleet trust {} {print}` takes the key of {old} for {new}, and then the rename works",
             quoted_names(&[new])
         );
     }
@@ -492,7 +495,7 @@ fn machine_plan<'a>(ctx: &'a Ctx<'a>, rename: &Rename<'a>) -> Result<Machine<'a>
     }
     if let Some(commit) = waves::open_with(ctx, old)?.filter(|_| own) {
         bail!(
-            "the rollout of commit {commit} is still open and names {old}, and it could not go on after the commit with the new name, so nothing was changed\n`heimr fleet rollout stop` ends it, and then the rename works"
+            "the rollout of commit {commit} is still open and names {old}, and it could not continue after the commit with the new name, so nothing was changed\n`heimr fleet rollout stop` ends it, and then the rename works"
         );
     }
     let here = local::is_this_mac(ctx, names)?;
@@ -566,7 +569,7 @@ impl Machine<'_> {
             rows.push((
                 "unlock".into(),
                 format!(
-                    "the host key noted for another Mac that was called {} goes",
+                    "the host key noted for another Mac that was called {} is deleted",
                     self.names.1
                 ),
             ));
@@ -581,7 +584,7 @@ impl Machine<'_> {
             let branch = remote::report_branch(self.names.0);
             rows.push((
                 "report".into(),
-                format!("the last one under the old name goes, {branch}"),
+                format!("the last one under the old name is deleted, {branch}"),
             ));
         }
         rows.extend(self.lost_request());
@@ -654,7 +657,7 @@ impl Machine<'_> {
         let (old, new) = self.names;
         if self.shell_says(old) {
             ui::note(&format!(
-                "HEIMR_MACHINE is {old:?} in this shell; change it to {new:?} where your shell sets it"
+                "HEIMR_MACHINE is {old:?} in this shell; change it to {new:?} where the shell sets it"
             ));
         }
         let Some(computer) = self.computer.as_deref().filter(|_| !self.found_by_itself()) else {
@@ -663,8 +666,8 @@ impl Machine<'_> {
         let known = self.local.as_ref().is_some_and(|local| local.state)
             || local::is_known_as(self.ctx, (computer, new));
         ui::note(&match known {
-            true => format!("this Mac still calls itself {computer:?}; heimr goes by {new} for this repository all the same, and one of the two ways shown at the end makes that its name everywhere"),
-            false => format!("this Mac calls itself {computer:?}, and heimr finds a section by that name; it will need the name {new:?} in one of the two ways shown at the end"),
+            true => format!("this Mac still has the name {computer:?}; heimr uses {new} for this repository anyway, and one of the two ways shown at the end makes that its name everywhere"),
+            false => format!("this Mac has the name {computer:?}, and heimr finds a section by that name; it will need the name {new:?} in one of the two ways shown at the end"),
         });
     }
 
@@ -703,7 +706,7 @@ impl Machine<'_> {
                 leaving::drop_report(ctx, old).and_then(|()| leaving::drop_request(ctx, old));
             left.extend(gone.err().map(|e| {
                 format!(
-                    "the last report of {old} stays in the repository: {e:#}; `heimr fleet remove {}` tries again",
+                    "the last report of {old} remains in the repository: {e:#}; `heimr fleet remove {}` tries again",
                     quoted_names(&[old])
                 )
             }));
@@ -737,7 +740,7 @@ impl Machine<'_> {
             }));
             rows.push((
                 format!("export HEIMR_MACHINE={}", shell_quote(new)),
-                "instead, in the profile of your shell: the Mac keeps its name and heimr knows the new one".into(),
+                "instead, in the profile of the shell: the Mac keeps its name and heimr uses the new one".into(),
             ));
         }
         for project in self.others() {
@@ -791,7 +794,7 @@ impl Machine<'_> {
                 format!("if {old} is still in use on another Mac, that Mac loses its section")
             }
             false if self.joins_the_original() => {
-                format!("if the Mac it ran on is still in use, both go on as {new}")
+                format!("if the Mac it ran on is still in use, both continue as {new}")
             }
             _ => return,
         };
@@ -826,7 +829,7 @@ impl Machine<'_> {
         } else if !self.here {
             command = follow_command(old, new);
             match &self.heimr {
-                leaving::Heimr::Older(heimr) => format!("{old} runs {heimr}, which does not know heimr machine rename. Once the new name is published, update heimr there first, then run these two:"),
+                leaving::Heimr::Older(heimr) => format!("{old} runs {heimr}, which does not support heimr machine rename. Once the new name is published, update heimr there first, then run these two:"),
                 _ => format!("On {old}, once the new name is published, run these two:"),
             }
         } else if remote::reported_as(self.ctx, new) || self.old_mac_goes_on() {
@@ -851,13 +854,13 @@ impl Machine<'_> {
         ui::line(&format!("  {command}"));
         if self.heimr == leaving::Heimr::Unsaid {
             ui::line(&format!(
-                "A heimr there that is older than {} has to be updated first; it does not know heimr machine rename.",
+                "A heimr there that is older than {} has to be updated first; it does not support heimr machine rename.",
                 projects::SINCE
             ));
         }
         for earlier in &self.or_still {
             ui::line(&format!(
-                "If heimr there still goes by {earlier}, the second one is this:"
+                "If heimr there still uses the name {earlier}, the second one is this:"
             ));
             ui::line(&format!("  {}", follow_command(earlier, new)));
         }
@@ -898,7 +901,7 @@ fn still_called(own: &Own, (old, new): Names) -> i32 {
     ui::failure(&ui::Failure {
         what: "Nothing changed".into(),
         why: vec![format!(
-            "nothing here goes by the name {old}; heimr on this Mac still goes by {name}, and {CONFIG_FILE} has no section of that name"
+            "nothing here uses the name {old}; heimr on this Mac still uses the name {name}, and {CONFIG_FILE} has no section of that name"
         )],
         commands: vec![command],
     });
@@ -946,7 +949,7 @@ pub fn machine(ctx: &Ctx, rename: &Rename) -> Result<i32> {
 
 fn unfinished(e: anyhow::Error, rename: &Rename, group: Group) -> anyhow::Error {
     e.context(format!(
-        "the rename stopped halfway; `{} --yes` goes on where it stopped",
+        "the rename stopped halfway; `{} --yes` continues where it stopped",
         rename.command(group)
     ))
 }

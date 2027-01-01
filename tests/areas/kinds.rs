@@ -38,7 +38,7 @@ fn only_settings_run_without_a_person_and_sudo_never_from_afar() {
     let err = agent::validate_allow(&["terminal".into()]).unwrap_err();
     assert_eq!(
         format!("{err:#}"),
-        "the agent never applies terminal unattended (files, sudo, packages, services, default_apps, terminal, headless, system stay with a person)"
+        "the agent never applies terminal unattended (files, sudo, packages, services, default_apps, terminal, headless, system are left to a user)"
     );
     let err = agent::validate_allow(&["headless".into()]).unwrap_err();
     assert!(

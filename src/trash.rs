@@ -52,12 +52,12 @@ fn put_as(ctx: &Ctx, paths: &[PathBuf], shown: &dyn Fn(&Path) -> String) -> Resu
         .iter()
         .find(|p| ctx.sys.exists(p) || ctx.sys.is_symlink(p));
     match left {
-        Some(path) if out.ok() => bail!("{} did not go to the Trash", shown(path)),
+        Some(path) if out.ok() => bail!("{} was not moved to the Trash", shown(path)),
         Some(path) if out.stderr.trim().is_empty() => {
-            bail!("{} did not go to the Trash", shown(path))
+            bail!("{} was not moved to the Trash", shown(path))
         }
         Some(path) => Err(anyhow::anyhow!("{}", reason(&out.stderr, paths, shown)))
-            .with_context(|| format!("{} did not go to the Trash", shown(path))),
+            .with_context(|| format!("{} was not moved to the Trash", shown(path))),
         None => Ok(()),
     }
 }

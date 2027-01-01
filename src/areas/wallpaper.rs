@@ -67,7 +67,7 @@ fn within(path: &Path, base: &Path) -> bool {
 pub fn check_store_dir(home: &Path, dir: &Path) -> Result<()> {
     if !dir.is_absolute() || !dir.starts_with(home) {
         bail!(
-            "wallpaper_dir {} must be a folder inside your home",
+            "wallpaper_dir {} must be a folder inside the home folder",
             dir.display()
         );
     }
@@ -126,7 +126,7 @@ pub fn writes_elsewhere(ctx: &Ctx) -> bool {
 
 fn real_folders(ctx: &Ctx, path: &Path) -> Result<()> {
     let Ok(rest) = path.strip_prefix(&ctx.home) else {
-        bail!("{} is not inside your home", path.display());
+        bail!("{} is not inside the home folder", path.display());
     };
     if let Some(at) = crate::copies::mac_link(ctx, &rest.to_string_lossy()) {
         bail!(
@@ -320,7 +320,7 @@ fn trash_copy(ctx: &Ctx, path: &Path) {
         .run("/usr/bin/trash", &["-s", &path.to_string_lossy()]);
     if !moved.as_ref().is_ok_and(|o| o.ok()) {
         crate::ui::warn(&format!(
-            "{} stays, because it could not be moved to the Trash",
+            "{} remains, because it could not be moved to the Trash",
             path.display()
         ));
     }
@@ -483,7 +483,7 @@ fn ensure_file(ctx: &Ctx, w: &Wallpaper, target: &Path) -> Result<()> {
                 bail!("the wallpaper url {url:?} is not https; heimr downloads pictures over https only");
             }
             let Some(want) = wanted_sum(w) else {
-                bail!("the wallpaper url {url} has no sha256, so heimr cannot tell a changed picture; add sha256 to the entry");
+                bail!("the wallpaper url {url} has no sha256, so heimr cannot detect a changed picture; add sha256 to the entry");
             };
             if let Some(bytes) = ctx.sys.read(target)? {
                 if want == sha256(&bytes) {
@@ -809,7 +809,9 @@ fn on_this_mac(ctx: &Ctx, given: &str) -> Result<PathBuf> {
     }
     let here = std::env::current_dir().map(|d| d.join(&path));
     here.map_err(|_| {
-        anyhow!("{given:?} is not a full path, and heimr cannot tell which folder it starts from")
+        anyhow!(
+            "{given:?} is not a full path, and heimr cannot determine which folder it starts from"
+        )
     })
 }
 
@@ -831,7 +833,7 @@ fn system_path(given: &str) -> Result<String> {
         .is_ok_and(|rest| crate::ctx::safe_rel(&rest.to_string_lossy()));
     if !inside {
         return Err(crate::ui::wrong_use(format!(
-            "{given:?} is not in {SYSTEM_DIR}, where macOS keeps its pictures; `heimr set wallpaper file` takes one of your own"
+            "{given:?} is not in {SYSTEM_DIR}, where macOS keeps its pictures; for any other picture use `heimr set wallpaper file`"
         )));
     }
     Ok(path)

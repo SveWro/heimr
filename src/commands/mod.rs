@@ -33,7 +33,7 @@ mod switch;
 mod toolchains;
 mod tools;
 mod touch_id;
-mod undo;
+pub(crate) mod undo;
 mod upgrade;
 
 pub use apply::*;
@@ -258,7 +258,7 @@ pub(crate) fn left_unread(code: i32) -> i32 {
     ui::done(
         Mark::Warn,
         &format!(
-            "{} could not be read and {} left out; the warning above says why.",
+            "{} could not be read and {} left out; the warning above shows the reason.",
             areas::names(&unread),
             if unread.len() == 1 { "is" } else { "are" }
         ),
@@ -392,7 +392,7 @@ fn left_alone(rows: &[Row]) -> Vec<String> {
     }
     let words = |(why, labels): (&str, Vec<&str>)| {
         let verb = if labels.len() == 1 { "is" } else { "are" };
-        format!("{} {verb} left alone: {why}", labels.join(", "))
+        format!("{} {verb} left unchanged: {why}", labels.join(", "))
     };
     reasons.into_iter().map(words).collect()
 }
@@ -431,7 +431,7 @@ fn unreadable_note(rows: &[Row]) -> String {
         );
     }
     if setting_in(AreaKind::Wallpaper) {
-        why.push("macOS did not say which desktop picture is set; System Settings under Privacy & Security, Automation, lets the terminal ask System Events for it");
+        why.push("macOS did not report which desktop picture is set; System Settings under Privacy & Security, Automation, lets the terminal ask System Events for it");
     }
     let alone = left_alone(rows);
     if why.is_empty() && !alone.is_empty() {
@@ -1242,7 +1242,7 @@ fn areas_off(ctx: &Ctx) -> Option<String> {
         return None;
     }
     let what = match off.len() == AreaKind::ALL.len() {
-        true => "every area, so heimr leaves this Mac alone".into(),
+        true => "every area, so heimr leaves this Mac unchanged".into(),
         false => format!(
             "{}, and {CONFIG_FILE} has nothing for the other areas",
             areas::names(&off)
@@ -1264,7 +1264,7 @@ pub(crate) fn switched_off(ctx: &Ctx, area: AreaKind) -> Option<String> {
     }
     (!ctx.is_managed(area)).then(|| {
         format!(
-            "{area} is switched off for {} with [manage] {area} = false, so heimr leaves it alone.",
+            "{area} is switched off for {} with [manage] {area} = false, so heimr leaves it unchanged.",
             ctx.machine
         )
     })
@@ -1277,7 +1277,7 @@ fn controls_only(ctx: &Ctx) -> String {
 
 fn controls_text(ctx: &Ctx) -> String {
     format!(
-        "{} only controls the other Macs of this repository, so heimr leaves it alone.",
+        "{} only controls the other Macs of this repository, so heimr leaves it unchanged.",
         ctx.machine
     )
 }
@@ -1294,7 +1294,7 @@ pub(crate) fn config_warning(ctx: &Ctx) {
         return;
     };
     ui::warn(&format!(
-        "{CONFIG_FILE} has {} heimr does not know, so part of it is not read ({}); heimr check lists them, and heimr apply stops until they are fixed",
+        "{CONFIG_FILE} has {} heimr does not recognize, so part of it is not read ({}); heimr check lists them, and heimr apply stops until they are fixed",
         n(unknown.len(), "key", "keys"),
         first.split(':').next().unwrap_or(first)
     ));

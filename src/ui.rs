@@ -315,9 +315,9 @@ pub fn no_question() -> &'static str {
     if ui().quiet {
         "--quiet asks nothing"
     } else if std::io::stdin().is_terminal() && !err().tty {
-        "stderr, where the question goes, is not a terminal"
+        "stderr, where the question is shown, is not a terminal"
     } else if std::io::stdin().is_terminal() && !out().tty {
-        "the plan goes to a pipe, where it cannot be read before answering"
+        "the plan is written to a pipe, where it cannot be read before answering"
     } else {
         "there is no terminal to ask"
     }

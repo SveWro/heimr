@@ -452,7 +452,7 @@ impl Found<'_> {
 
     fn source(&self, own_tap: Option<&str>) -> &'static str {
         match self.tap {
-            Some(tap) if own_tap.is_some_and(|own| own.eq_ignore_ascii_case(tap)) => "your repo",
+            Some(tap) if own_tap.is_some_and(|own| own.eq_ignore_ascii_case(tap)) => "repository",
             Some(_) => "Homebrew tap",
             None => homebrew_source(self.pkg),
         }
@@ -1228,7 +1228,7 @@ fn list_tap(
     let value = tap_value(ctx, &tap)?;
     if add_package(doc, layer, PackageKind::Tap, value)? {
         ui::note(&format!(
-            "also listed the tap {tap} in {}, so every Mac gets {} from the same place",
+            "also listed the tap {tap} in {}, so every Mac receives {} from the same place",
             layer.label(),
             add.name
         ));
@@ -1315,7 +1315,7 @@ fn package_kind(
                 (false, true) => Ok(PackageKind::Cask),
                 (false, false) => Err(not_in_index(idx, name)),
             },
-            None => Err(ui::wrong_use(format!("no Homebrew index on this Mac, so heimr cannot tell whether {name} is a formula or a cask; `brew update` fetches the index, or pass --type"))),
+            None => Err(ui::wrong_use(format!("no Homebrew index on this Mac, so heimr cannot determine whether {name} is a formula or a cask; `brew update` fetches the index, or pass --type"))),
         },
     }
 }
@@ -1403,7 +1403,7 @@ fn package_value(
 ) -> Result<(Value, String)> {
     if appdir.is_some() && kind != PackageKind::Cask {
         return Err(crate::ui::wrong_use(format!(
-            "--appdir is the folder a cask's app goes into, and {name} is a {kind}"
+            "--appdir is the folder in which the app of a cask is installed, and {name} is a {kind}"
         )));
     }
     let value = match (kind, appdir) {
@@ -1531,7 +1531,7 @@ fn added_text(
     let to = layer.label();
     match (folder, from) {
         (Some(dir), _) => format!(
-            "{} now goes into {dir} for {to} in {CONFIG_FILE}.",
+            "{} now has {dir} as its install folder for {to} in {CONFIG_FILE}.",
             cask_label(add.name)
         ),
         (None, Some(from)) => format!("{} reaches {to} again from {from}.", add.label),
@@ -1583,10 +1583,12 @@ fn moved_notes(
     if names_other_folder(ctx, doc, &here, add)? {
         let dir = folder_for(ctx, doc, &here, add.name)?.unwrap_or_default();
         ui::note(&format!(
-            "this Mac still gets it in {dir}, which another layer sets"
+            "this Mac still uses the folder {dir} for it, which another layer sets"
         ));
     } else if add.first_state(ctx) == Val::Present.canon() {
-        ui::note("Homebrew has installed it on this Mac already, and that copy stays where it is");
+        ui::note(
+            "Homebrew has installed it on this Mac already, and that copy remains where it is",
+        );
     } else {
         added_notes(ctx, layer, add);
     }
@@ -1636,7 +1638,7 @@ fn left_out_here(
         .find(|l| excludes(doc, l, add, &name));
     if let Some(l) = excluder {
         ui::note(&format!(
-            "{} excludes it, so this Mac does not get it",
+            "{} excludes it, so this Mac does not receive it",
             l.label()
         ));
         let kind = match add.mas_id {
@@ -1649,7 +1651,7 @@ fn left_out_here(
                 crate::output::shell_quote(add.name),
                 crate::output::shell_quote(&l.label())
             ),
-            "brings it back for this Mac",
+            "restores it for this Mac",
         );
     }
     Ok(true)

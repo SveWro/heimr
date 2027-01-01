@@ -75,7 +75,7 @@ impl Kept {
             let name = quoted_home(&place);
             let (whose, heimr) = whose(ctx, file);
             Kept::Broken(format!(
-                "heimr notes in {place} which values it filled in{whose}, and that file {how}, so heimr cannot tell where one of them is; `mv {name} {name}{ASIDE} && {heimr} files refresh` puts it aside and notes the values again"
+                "heimr notes in {place} which values it filled in{whose}, and that file {how}, so heimr cannot determine where one of them is; `mv {name} {name}{ASIDE} && {heimr} files refresh` puts it aside and notes the values again"
             ))
         };
         let bytes = match ctx.sys.read(file) {
@@ -117,7 +117,7 @@ fn only_put_aside(ctx: &Ctx, file: &Path) -> String {
     let (whose, heimr) = whose(ctx, file);
     let place = ui::tilde(&ctx.home, file);
     format!(
-        "heimr noted in {place} which values it filled in{whose}, and that file was put aside, so heimr cannot tell where one of them is; `{heimr} files refresh` notes the values again"
+        "heimr noted in {place} which values it filled in{whose}, and that file was put aside, so heimr cannot determine where one of them is; `{heimr} files refresh` notes the values again"
     )
 }
 
@@ -434,7 +434,7 @@ impl<'a> Seen<'a> {
         };
         let rel = unknown.iter().find(filled_in)?;
         Some(format!(
-            "heimr filled values into ~/{rel} and has no notes about them any more, so it cannot tell where one of them is; `heimr files refresh` notes them again"
+            "heimr filled values into ~/{rel} and has no notes about them any more, so it cannot determine where one of them is; `heimr files refresh` notes them again"
         ))
     }
 

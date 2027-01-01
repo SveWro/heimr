@@ -323,7 +323,7 @@ fn a_wrong_project_never_falls_back_to_another_repository() {
     let (code, out) = room.run(&["projects", "list"]);
     assert_eq!(code, 0, "{out}");
     let row = |name: &str| out.lines().find(|l| l.starts_with(name)).unwrap_or("");
-    assert!(row("lab").contains("folder is gone"), "{out}");
+    assert!(row("lab").contains("folder no longer exists"), "{out}");
     assert!(row("office").contains("only controls"), "{out}");
 }
 
@@ -380,8 +380,10 @@ fn a_mac_that_asks_in_the_terminal_says_itself_whether_it_failed_or_only_could_n
     let mut args = vec!["--repo", &repo];
     args.extend(words.split(' '));
     let (code, out) = room.in_terminal(&args, "");
-    let line = "Air  applied; some entries were left out, heimr status there says why";
-    assert!(out.contains(line), "{out}");
+    let line = "Air  applied; some entries were left out, heimr status there shows the reason";
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains(&line), "{out}");
     assert!(out.contains("Applied on 2 machines."), "{out}");
     assert_eq!(code, 0, "{out}");
     let ran = || std::fs::read_to_string(&runs).unwrap();
@@ -392,7 +394,8 @@ fn a_mac_that_asks_in_the_terminal_says_itself_whether_it_failed_or_only_could_n
     let (code, out) = room.in_terminal(&args, "");
     assert!(out.contains("nothing was applied"), "{out}");
     assert!(out.contains("Air  exit 1"), "{out}");
-    assert!(!out.contains(line), "{out}");
+    let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!flat.contains(&line), "{out}");
     assert_eq!(code, 1, "{out}");
     assert_eq!(ran(), "me@Air\nme@Pro\nme@Air\n", "{out}");
 }
@@ -680,7 +683,7 @@ fn a_hook_another_worktree_uses_stays_while_heimr_looks_after_that_one() {
         let (code, out) = room.run(&look);
         assert_eq!(code, 0, "{out}");
         let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-        let why = format!("stays, because the worktree in {} uses it too", repos[0]);
+        let why = format!("remains, because the worktree in {} uses it too", repos[0]);
         assert_eq!(flat.contains(&why), there, "{out}");
         assert_eq!(flat.contains("git hook"), !there, "{out}");
         let (code, out) = room.run(&["--project", name, "uninstall", "--yes"]);

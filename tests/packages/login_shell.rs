@@ -214,13 +214,13 @@ fn undo_child() {
 fn heimr_says_why_the_formula_of_the_login_shell_stays() {
     let flat = |out: String| out.split_whitespace().collect::<Vec<_>>().join(" ");
     let out = flat(printed!("named_child"));
-    let said = "fish stays, because /opt/homebrew/bin/fish is your login shell";
+    let said = "fish remains, because /opt/homebrew/bin/fish is the login shell";
     assert!(out.contains(said), "{out}");
     assert!(out.contains("chsh -s /bin/zsh"), "{out}");
 
     let out = flat(printed!("whole_child"));
     let parts: Vec<&str> = out.split("== ").collect();
-    let kept = "kept because it is your login shell: fish; without it new terminal windows and SSH sessions do not start. To remove it, switch to another shell with chsh -s /bin/zsh first";
+    let kept = "kept because it is the login shell: fish; without it new terminal windows and SSH sessions do not start. To remove it, first switch to another shell with chsh -s /bin/zsh";
     assert!(parts[0].contains(kept), "{out}");
     assert!(parts[1].contains(kept), "{out}");
     assert!(parts[1].contains("Nothing else to remove."), "{out}");
@@ -229,6 +229,6 @@ fn heimr_says_why_the_formula_of_the_login_shell_stays() {
     assert!(!parts[2].contains("login shell"), "{out}");
 
     let out = flat(printed!("undo_child"));
-    let said = "left out: formula fish: /opt/homebrew/bin/fish is your login shell; to remove it, switch to another shell with chsh -s /bin/zsh first";
+    let said = "left out: formula fish: /opt/homebrew/bin/fish is the login shell; to remove it, first switch to another shell with chsh -s /bin/zsh";
     assert!(out.contains(said), "{out}");
 }

@@ -233,7 +233,7 @@ fn only_success_for_exactly_this_commit_and_request_counts() {
         (&|a| a.outcome = "refused".into(), "refused"),
         (&|a| a.digest = Some("other".into()), "replaced"),
         (&|a| a.seq = 8, "no answer yet"),
-        (&|a| a.waits = true, "nobody was logged in"),
+        (&|a| a.waits = true, "no user was logged in"),
     ];
     for (change, why) in cases {
         let sys = near(&|r| {
@@ -259,7 +259,7 @@ fn an_expired_or_cut_off_request_counts_as_silent() {
     for (mac, why) in [
         (late, "has expired"),
         (Mac::with(Turn::Asked, ""), "was cut off"),
-        (Mac::with(Turn::NoRequest, "off"), "got no request"),
+        (Mac::with(Turn::NoRequest, "off"), "received no request"),
     ] {
         let sys = near(&|_| {});
         book(&sys, Some(mac));
@@ -285,7 +285,7 @@ fn skip_goes_past_a_silent_mac_and_names_only_macs_of_the_wave() {
     assert_eq!((book.current, book.macs["Air"].turn), (1, Turn::Skipped));
     assert_eq!(go_on(&sys, skipping(&["Mini"])).unwrap(), 0);
     assert!(!kept(&sys).is_open());
-    assert_eq!(go_on(&sys, yes()).unwrap(), 0, "finished stays finished");
+    assert_eq!(go_on(&sys, yes()).unwrap(), 0, "finished remains finished");
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn a_wave_waits_for_a_yes() {
     assert_eq!(go_on(&sys, Next::default()).unwrap(), 2);
     assert!(sent(&sys).is_none());
     assert_eq!(go_on(&sys, Next::default()).unwrap(), 0);
-    assert_eq!(sys.questions()[0].matches("Go on with Mini?").count(), 1);
+    assert_eq!(sys.questions()[0].matches("Continue with Mini?").count(), 1);
     assert!(sent(&sys).is_some());
 }
 
@@ -437,7 +437,7 @@ fn a_wave_over_ssh_counts_only_what_ran_at_the_commit() {
         (93, ELSEWHERE, "is at 4444444"),
         (93, "\u{1b}[31mhello", "no commit heimr can read"),
         (94, "", "uncommitted changes"),
-        (1, "it broke\n", "did not go through"),
+        (1, "it broke\n", "failed"),
         (2, "2 entries wait for a decision\n", "wait for a decision"),
         (255, "", "may or may not have applied"),
         (
@@ -534,12 +534,7 @@ fn a_wave_over_ssh_hears_what_was_taken_back_or_applied_before() {
             Turn::Done,
             "in an earlier run, 1 entry is not readable".into(),
         ),
-        (
-            1,
-            [before, "it broke\n"],
-            Turn::Failed,
-            "did not go through".into(),
-        ),
+        (1, [before, "it broke\n"], Turn::Failed, "failed".into()),
         (2, ["", waits], Turn::Failed, "wait for a decision".into()),
     ] {
         let (book, code) = over_ssh(exit, &(said.concat() + none));
@@ -630,16 +625,16 @@ fn a_rollout_says_where_it_stands_and_how_to_go_on() {
     let out = printed!("rollout_texts_scenario");
     for said in [
         "status 1",
-        "did not report success, so the rollout stays there.",
+        "did not report success, so the rollout remains there.",
         "heimr fleet rollout continue --retry",
         "heimr fleet rollout continue --skip Air",
         "continue 1",
         "No rollout started",
         "again 1",
         "skip 0",
-        "stopping takes no request back, so Mini may still apply this commit",
+        "stopping withdraws no request, so Mini may still apply this commit",
         "The rollout was stopped",
-        "every wave gets commit 2222222, by signed requests through the repository",
+        "every wave receives commit 2222222, by signed requests through the repository",
         "heimr fleet rollout start --first Air --yes",
         "asks 2",
     ] {
@@ -705,7 +700,7 @@ fn a_commit_a_mac_took_back_goes_no_further() {
     assert!(sent(&sys).is_none());
     let air = kept(&sys).macs.remove("Air").unwrap();
     assert_eq!(air.turn, Turn::TakenBack);
-    assert_eq!(air.text(agent::now()), "applied 1, taken back since");
+    assert_eq!(air.text(agent::now()), "applied 1, reverted since");
     assert_eq!(go_on(&sys, skipping(&["Air"])).unwrap(), 0);
     assert_eq!(sent(&sys).unwrap().machines, ["Mini"]);
     assert_eq!(waves::status(&ctx).unwrap(), 0);
@@ -954,6 +949,34 @@ fn undo_over_ssh(sys: &FakeSystem, code: i32, said: &str) {
 }
 
 #[test]
+fn lines_read_from_a_mac_with_0_4_0_keep_their_wording() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, line) in [
+        ("commands/undo.rs", "\"Took back \""),
+        ("journal.rs", "\"this commit was applied before, in run \""),
+        (
+            "journal.rs",
+            "\"taken back here with heimr undo and left alone: \"",
+        ),
+        ("remote.rs", "\"held for a person at this Mac\""),
+        ("remote.rs", "\"new, fleet apply --new takes it\""),
+        ("remote.rs", "\"taken back there with heimr undo\""),
+        ("remote.rs", "\"nothing to take back\""),
+        (
+            "agent.rs",
+            "\"nobody is logged in at the screen, so settings, services, default apps, the Dock, the menu bar and the wallpaper wait for the next login\"",
+        ),
+        (
+            "agent.rs",
+            "\"heimr cannot tell there where a value it filled in is, because its notes about them are damaged or missing; `heimr check` on that Mac names the way\"",
+        ),
+    ] {
+        let text = std::fs::read_to_string(src.join(file)).unwrap();
+        assert!(text.contains(line), "{file}: {line}");
+    }
+}
+
+#[test]
 fn an_undo_over_ssh_is_noted_in_the_open_rollout() {
     let (back, done) = (Turn::TakenBack, Turn::Done);
     let took = "Took back 2 of 2 changes.\n";
@@ -993,7 +1016,7 @@ fn an_undo_over_ssh_is_noted_in_the_open_rollout() {
         undo_over_ssh(&sys, code, &said);
         let air = kept(&sys).macs["Air"].clone();
         assert_eq!((air.turn, air.unsure), (turn, unsure), "{code} {said}");
-        let doubtful = air.text(1).contains("may have been taken back");
+        let doubtful = air.text(1).contains("may have been reverted");
         assert_eq!(doubtful, unsure, "{}", air.text(1));
     }
 }
@@ -1082,7 +1105,7 @@ fn entries_of_areas_nobody_asked_for_do_not_hold_a_wave_up() {
         (
             &[wget, "and 3 more"],
             Turn::Failed,
-            "nothing applied, 3 left there; heimr status on that Mac says why",
+            "nothing applied, 3 left there; heimr status on that Mac shows the reason",
         ),
     ] {
         let sys = near(&|r| {
@@ -1167,15 +1190,15 @@ fn taken_back_texts_scenario() {
 fn a_rollout_names_the_mac_that_took_the_commit_back() {
     let out = printed!("taken_back_texts_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let held = "Air took commit 2222222 back, so the rollout stays at wave 1 of 2.";
+    let held = "Air reverted commit 2222222, so the rollout remains at wave 1 of 2.";
     assert_eq!(flat.matches(held).count(), 2, "{out}");
     for said in [
-        "applied 1, taken back since",
+        "applied 1, reverted since",
         "status 1",
         "continue 1",
         "(\"heimr fleet rollout stop\" ends it, so that another commit can go out)",
-        "(\"heimr fleet rollout continue --skip Air\" goes on without them)",
-        "Air applied commit 2222222 in the open rollout, which goes no further once that is taken back; heimr fleet rollout stop ends it",
+        "(\"heimr fleet rollout continue --skip Air\" continues without them)",
+        "Air applied commit 2222222 in the open rollout, which does not continue once that is reverted; heimr fleet rollout stop ends it",
     ] {
         assert!(flat.contains(said), "{said}\n---\n{out}");
     }
@@ -1282,7 +1305,7 @@ fn a_wave_over_ssh_says_what_a_person_there_has_to_do() {
     for (said, why) in [
         (
             login_before_040,
-            "somebody has to run heimr apply headless --all in a terminal at the screen of that Mac",
+            "a user has to run heimr apply headless --all in a terminal at the screen of that Mac",
         ),
         (
             system,
@@ -1294,11 +1317,11 @@ fn a_wave_over_ssh_says_what_a_person_there_has_to_do() {
         ),
         (
             &login,
-            "somebody has to run heimr apply headless --all in a terminal at the screen of that Mac",
+            "a user has to run heimr apply headless --all in a terminal at the screen of that Mac",
         ),
         (
             &asks,
-            "somebody has to run heimr apply default_apps at that Mac",
+            "a user has to run heimr apply default_apps at that Mac",
         ),
     ] {
         let (book, code) = over_ssh(1, said);
@@ -1344,13 +1367,12 @@ fn a_wave_over_ssh_names_every_reason_a_mac_was_left_unfinished_for() {
     let done = |n: usize| format!("\n[x] Applied 1 of 9, {n} skipped or failed.\n");
     let (for_login, for_app, for_rights) = (
         "automatic login asks for the password",
-        "somebody has to run heimr apply default_apps at that Mac",
+        "a user has to run heimr apply default_apps at that Mac",
         "some changes there need administrator rights",
     );
-    let one =
-        "; 1 other entry did not go through there either, and heimr status on that Mac says why";
+    let one = "; 1 other entry could not be applied there either, and heimr status on that Mac shows the reason";
     let two =
-        "; 2 other entries did not go through there either, and heimr status on that Mac says why";
+        "; 2 other entries could not be applied there either, and heimr status on that Mac shows the reason";
     let differs = "[x] still differs: defaults dev.test a (1 on this Mac, 2 in the repo)\n";
     let broke = "[x] dock: could not write the Dock\n    the disk is full\n";
     let also = "; apply also failed there: dock: could not write the Dock; the disk is full";
@@ -1429,7 +1451,7 @@ fn emptied_wave_scenario() {
 fn an_emptied_wave_is_not_called_gone_through() {
     let out = printed!("emptied_wave_scenario");
     assert!(out.contains("No Mac is left in wave 2 of 3."), "{out}");
-    assert!(!out.contains("went through"), "{out}");
+    assert!(!out.contains("was completed"), "{out}");
     assert!(out.contains("asks Mini"), "{out}");
     assert!(out.contains("exit 0"), "{out}");
 }
@@ -1449,7 +1471,7 @@ fn a_wave_whose_macs_all_left_the_fleet_is_passed_over() {
     let why = go_on(&sys, skipping(&["Mini"])).unwrap_err().to_string();
     assert!(why.contains("no Mac is left in wave 2 of 3"), "{why}");
     let sys = without_gone(done(), &[&["Air"], &["Gone"]], 0);
-    assert!(!kept(&sys).is_open(), "nobody is left to ask");
+    assert!(!kept(&sys).is_open(), "no user is left to ask");
     let sys = without_gone(asked(9), &[&["Air"], &["Gone"]], 0);
     assert!(kept(&sys).is_open());
     assert_eq!(go_on(&sys, yes()).unwrap(), 0);

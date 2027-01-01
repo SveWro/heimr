@@ -540,7 +540,7 @@ fn web_of(ctx: &Ctx, forge: &Forge, given: Option<&str>) -> Result<Option<String
         return Ok(Some(web));
     }
     let question =
-        "Web address of your Git host, such as https://git.example.com; Return if it has none";
+        "Web address of the Git host, such as https://git.example.com; Return if it has none";
     let typed = ctx.sys.ask(question, "")?.unwrap_or_default();
     if typed.is_empty() {
         return Ok(None);
@@ -554,7 +554,7 @@ fn web_of(ctx: &Ctx, forge: &Forge, given: Option<&str>) -> Result<Option<String
         Ok(web) => web,
         Err(e) => {
             ui::warn(&format!(
-                "{e:#}, so heimr goes on without it; --web names it on the next run"
+                "{e:#}, so heimr continues without it; --web names it on the next run"
             ));
             return Ok(None);
         }
@@ -658,7 +658,7 @@ fn show_deploy_key(ctx: &Ctx, need: &Need, at: Option<(&Forge, &str)>) {
         ""
     };
     let place = match (&page, opened) {
-        (Some(p), true) => format!("The page for it is open in your browser: {p}"),
+        (Some(p), true) => format!("The page for it is open in the browser: {p}"),
         (Some(p), false) => format!("Add it at {p}"),
         (None, _) => format!("Add it {}", unopened.words),
     };
@@ -670,7 +670,7 @@ fn show_deploy_key(ctx: &Ctx, need: &Need, at: Option<(&Forge, &str)>) {
     }
     ui::explain(
         Mark::Step,
-        "Write access lets the agent publish its report, and the branch protection of your Git host can keep deploy keys off the main branch.",
+        "Write access lets the agent publish its report, and the branch protection of the Git host can keep deploy keys off the main branch.",
     );
 }
 
@@ -762,7 +762,7 @@ pub(super) fn token_header(ctx: &Ctx) -> Option<String> {
         .chars()
         .any(|c| c == '"' || c == '\\' || c.is_control())
     {
-        ui::warn("the token in the environment holds characters a token cannot have, so heimr leaves it alone");
+        ui::warn("the token in the environment holds characters a token cannot have, so heimr does not use it");
         return None;
     }
     Some(format!("header = \"Authorization: token {token}\"\n"))
@@ -782,13 +782,13 @@ fn add_with_token(
         return Ok(false);
     };
     let question = format!(
-        "Add the deploy key for {} to {} at {web} with the token from your environment, with write access for its reports?",
+        "Add the deploy key for {} to {} at {web} with the token from the environment, with write access for its reports?",
         need.machine, forge.path
     );
     let doubt = maybe_of_another_host(ctx, forge, web);
     if doubt {
         ui::note(&format!(
-            "heimr cannot tell whether {web} is the web address of {}; if it is not, answer no and name the right one with --web",
+            "heimr cannot determine whether {web} is the web address of {}; if it is not, answer no and name the right one with --web",
             ui::sanitize(&forge.servers())
         ));
     }

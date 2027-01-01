@@ -480,7 +480,7 @@ fn left_alone(ctx: &Ctx, rows: &[Row], left: &[&Row], filter: Option<&str>) {
         .iter()
         .map(|(tag, names)| format!("{} {tag}", names.join(", ")))
         .collect();
-    ui::note(&format!("left as they are: {}", parts.join("; ")));
+    ui::note(&format!("left unchanged: {}", parts.join("; ")));
     let hints = version_hints(ctx, rows, left, filter, false);
     if !hints.is_empty() {
         ui::blank();
@@ -781,7 +781,7 @@ impl Seen<'_> {
         match own_copy(self.ctx) {
             OwnCopy::Followed => ui::note("heimr itself has nothing newer"),
             OwnCopy::Pinned(url) => ui::note(&format!(
-                "heimr is pinned to one commit of {url}, so heimr upgrade leaves it alone"
+                "heimr is pinned to one commit of {url}, so heimr upgrade leaves it unchanged"
             )),
             OwnCopy::Fixed { why, commands } => {
                 ui::failure(&ui::Failure {
@@ -821,7 +821,7 @@ impl Seen<'_> {
         for r in self.rows.iter().filter(|r| filter_matches(&r.entry, name)) {
             if let Some(Reason { why, .. }) = self.kept.get(&r.entry.id.to_string()) {
                 ui::note(&format!(
-                    "heimr upgrade leaves {} alone: {why}",
+                    "heimr upgrade leaves {} unchanged: {why}",
                     shown_name(r)
                 ));
             }
@@ -834,7 +834,7 @@ impl Seen<'_> {
             .peekable();
         if here.peek().is_some() && here.all(|r| packages::never_asked(self.ctx.sys, &r.entry.id)) {
             ui::note(&format!(
-                "heimr upgrade does not look for newer versions of {said}"
+                "heimr upgrade does not check for newer versions of {said}"
             ));
         }
     }
@@ -851,7 +851,7 @@ impl Seen<'_> {
             let listed = fixed.and_then(|_| packages::entry_with_version(desired, &r.entry.id));
             if let Some((_, listed)) = listed.as_ref().and_then(EntryId::package) {
                 ui::note(&format!(
-                    "heimr upgrade leaves {} alone: the repo lists it as {listed}",
+                    "heimr upgrade leaves {} unchanged: the repo lists it as {listed}",
                     shown_name(r)
                 ));
             }
@@ -875,20 +875,20 @@ impl Seen<'_> {
             }
             packages::Standing::Ignored(file) => {
                 ui::note(&format!(
-                    "{said} is on the ignore list in {file}, so heimr upgrade leaves it alone{}",
+                    "{said} is on the ignore list in {file}, so heimr upgrade leaves it unchanged{}",
                     packages::off_the_list(file)
                 ));
                 return true;
             }
             packages::Standing::Pinned => {
                 ui::note(&format!(
-                    "{said} is pinned with brew pin, so heimr upgrade leaves it alone"
+                    "{said} is pinned with brew pin, so heimr upgrade leaves it unchanged"
                 ));
                 return true;
             }
             packages::Standing::BuiltHere { name, folder } => {
                 let built = self.built_words(&name, &folder);
-                ui::note(&format!("{built}, so heimr upgrade leaves it alone"));
+                ui::note(&format!("{built}, so heimr upgrade leaves it unchanged"));
                 return true;
             }
             packages::Standing::Namesakes(ids) => {
@@ -946,7 +946,7 @@ impl Seen<'_> {
         let standing = packages::standing(self.ctx, name);
         if some_named && !matches!(standing, packages::Standing::Namesakes(_)) {
             ui::note(&format!(
-                "--except {name} names none of the packages this run looks at"
+                "--except {name} names none of the packages this run considers"
             ));
             return true;
         }
@@ -1190,11 +1190,11 @@ impl<'a> Upgrade<'a> {
         match (self.stale, packages.is_empty()) {
             (false, true) => None,
             (false, _) => Some(format!(
-                "{packages} could not be checked, the warnings above say why"
+                "{packages} could not be checked, the warnings above show the reason"
             )),
             (true, true) => Some(homebrew.to_string()),
             (true, _) => Some(format!(
-                "{homebrew}, and {packages} could not be checked, the warnings above say why"
+                "{homebrew}, and {packages} could not be checked, the warnings above show the reason"
             )),
         }
     }
@@ -1341,13 +1341,13 @@ impl<'a> Upgrade<'a> {
         let mut again = vec!["heimr upgrade".to_string()];
         let what = if !deps_still.is_empty() {
             again.extend(self.typed.iter().map(|n| crate::output::shell_quote(n)));
-            "tries again, dependencies included; the log says what went wrong"
+            "tries again, dependencies included; the log contains the error"
         } else {
             again.extend(retry.iter().cloned());
             if retry.len() == 1 {
-                "tries it again; the log says what went wrong"
+                "tries it again; the log contains the error"
             } else {
-                "tries them again; the log says what went wrong"
+                "tries them again; the log contains the error"
             }
         };
         again.extend(self.without());
@@ -1948,11 +1948,11 @@ fn mark_one(r: &Row, finished: &Finished, verdict: &Verdict) -> bool {
         let why = if verdict.failed.contains(&id) {
             "the upgrade reported an error"
         } else {
-            "the run said nothing about it"
+            "the run reported nothing about it"
         };
         ui::mark(
             Mark::Warn,
-            &format!("not checked: {name}; {why} and the check afterwards got no answer"),
+            &format!("not checked: {name}; {why} and the check afterwards received no answer"),
         );
     } else if verdict.behind.contains(&id) {
         let now = finished

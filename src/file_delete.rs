@@ -44,7 +44,7 @@ fn not_the_copy(rel: &str, unread: bool) -> Result<Option<ui::Failure>> {
     } else {
         format!("~/{rel} on this Mac is not the stored copy")
     };
-    let why = "it may hold something the repository does not have, so nothing was changed; --force moves it to the Trash all the same";
+    let why = "it may hold something the repository does not have, so nothing was changed; --force moves it to the Trash anyway";
     refused(
         what,
         why,
@@ -160,8 +160,8 @@ pub fn tell_elsewhere(macs: &[String], what: &str) {
 
 pub fn tell_some_elsewhere(macs: &[String], count: usize) {
     let (are, they) = match count {
-        1 => ("is", "it stays"),
-        _ => ("are", "they stay"),
+        1 => ("is", "it remains"),
+        _ => ("are", "they remain"),
     };
     ui::note(&format!(
         "{} {are} no longer managed on {} once the new {CONFIG_FILE} arrives; {they} there, and heimr deletes nothing on another Mac",

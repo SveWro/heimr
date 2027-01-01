@@ -195,7 +195,7 @@ fn one_table_shows_the_machines_of_every_project() {
     assert_eq!(row(&out, "fleet")[2], "settings", "{out}");
     assert!(
         row(&out, "kunde-a").contains(&"trusted"),
-        "a key trusted in one project says nothing about the other: {out}"
+        "a key trusted in one project shows nothing about the other: {out}"
     );
 
     let trust = ["--project", "kunde-a", "fleet", "trust", "T", &prints[1]];
@@ -210,7 +210,7 @@ fn one_table_shows_the_machines_of_every_project() {
         );
     }
     assert!(
-        out.contains("2 of 2 machines need a look, in fleet and kunde-a."),
+        out.contains("2 of 2 machines need attention, in fleet and kunde-a."),
         "{out}"
     );
 
@@ -304,7 +304,10 @@ fn a_failed_run_is_named_even_when_quiet() {
     world.run_agent("a");
     let (code, out) = world.boss(&["--quiet", "fleet", "status", "--all-projects"]);
     assert_eq!(code, 1, "{out}");
-    assert!(out.contains("1 of 1 machine needs a look, in a."), "{out}");
+    assert!(
+        out.contains("1 of 1 machine needs attention, in a."),
+        "{out}"
+    );
 }
 
 #[test]
@@ -338,7 +341,11 @@ fn a_config_broken_by_hand_reaches_the_control_mac() {
         assert!(!out.contains("this Mac"), "{out}");
         assert!(!out.contains("hunter2"), "{out}");
         let now = std::fs::read_to_string(&config).ok();
-        assert_eq!(now.as_deref(), broken, "the agent leaves the file alone");
+        assert_eq!(
+            now.as_deref(),
+            broken,
+            "the agent leaves the file unchanged"
+        );
         let said = world.as_t("a", &["sync"]);
         assert!(flat(&said).contains(why), "{said}");
         let only_the_section = broken == Some(unknown.as_str());
@@ -628,7 +635,7 @@ fn flat(text: &str) -> String {
 }
 
 fn back(from: &str, to: &str) -> String {
-    format!("went back from {} to {}", &from[..8], &to[..8])
+    format!("moved back from {} to {}", &from[..8], &to[..8])
 }
 
 #[test]

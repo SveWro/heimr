@@ -197,7 +197,7 @@ fn homebrew(sys: &dyn System, interactive: bool, tools: Tools) -> Result<String>
         return Ok(brew);
     }
     if !interactive {
-        bail!("Homebrew is missing; run `heimr bootstrap` in a terminal, where macOS asks for your password");
+        bail!("Homebrew is missing; run `heimr bootstrap` in a terminal, where macOS asks for the password");
     }
     if !crate::runner::ask_password(sys, "the Homebrew installer needs administrator rights") {
         bail!("Homebrew was not installed because sudo did not grant administrator rights");
@@ -258,7 +258,7 @@ fn may_write_zprofile(line: &str, options: BootstrapOptions) -> Result<bool> {
         ui::mark(
             Mark::Warn,
             &format!(
-                "~/.zprofile does not load Homebrew, and heimr leaves the file alone because {}; heimr bootstrap --yes adds {line}",
+                "~/.zprofile does not load Homebrew, and heimr leaves the file unchanged because {}; heimr bootstrap --yes adds {line}",
                 ui::no_question()
             ),
         );
@@ -270,7 +270,7 @@ fn may_write_zprofile(line: &str, options: BootstrapOptions) -> Result<bool> {
     )? {
         return Ok(true);
     }
-    ui::note("~/.zprofile stays as it is");
+    ui::note("~/.zprofile remains unchanged");
     Ok(false)
 }
 
@@ -336,17 +336,17 @@ fn make_ssh_key(sys: &dyn System, name: &str) -> Result<()> {
     let pubkey = sys.read(&sys.home().join(".ssh").join(format!("{name}.pub")))?;
     let Some(k) = pubkey else {
         ui::warn(&format!(
-            "~/.ssh/{name}.pub, the public key your Git host needs, is missing; ssh-keygen -y -f ~/.ssh/{name} > ~/.ssh/{name}.pub writes it again"
+            "~/.ssh/{name}.pub, the public key the Git host needs, is missing; ssh-keygen -y -f ~/.ssh/{name} > ~/.ssh/{name}.pub writes it again"
         ));
         return Ok(());
     };
     ui::blank();
-    ui::note("run heimr init <url> after adding this public key to your Git host:");
+    ui::note("run heimr init <url> after adding this public key to the Git host:");
     ui::line(&format!("  {}", String::from_utf8_lossy(&k).trim()));
     if !ssh_uses(sys, name) {
         ui::blank();
         ui::note(&format!(
-            "ssh does not try a key named {name} by itself; before heimr init, add these lines to ~/.ssh/config, with the name of your Git host in the first one:"
+            "ssh does not try a key named {name} by itself; before heimr init, add these lines to ~/.ssh/config, with the name of the Git host in the first one:"
         ));
         ui::line("  Host git.example.com");
         ui::line(&format!("    IdentityFile ~/.ssh/{name}"));

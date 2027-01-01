@@ -102,7 +102,7 @@ pub(super) fn other_encoding(
 
 fn unread(o: &Output) -> anyhow::Error {
     anyhow::anyhow!(
-        "Git does not say what {FILE} means there: {}",
+        "Git does not report what {FILE} means there: {}",
         super::said(o)
     )
 }

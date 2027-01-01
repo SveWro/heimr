@@ -100,7 +100,7 @@ fn checks_with(ctx: &Ctx, idx: Option<search::Index>) -> Result<Vec<Finding>> {
         out.push(
             f(
                 Level::Note,
-                "Homebrew has no index on this Mac yet, so apps installed by hand were not matched to casks and heimr add cannot tell a formula from a cask",
+                "Homebrew has no index on this Mac yet, so apps installed by hand were not matched to casks and heimr add cannot distinguish a formula from a cask",
             )
             .run("brew update", "fetches the index"),
         );
@@ -178,7 +178,7 @@ fn no_repo(ctx: &Ctx, has_git: bool) -> Vec<Finding> {
     out.push(
         f(Level::Note, "There is no config repository on this Mac yet")
             .run("heimr init --new", "starts one")
-            .run("heimr init <git url>", "clones the one you have"),
+            .run("heimr init <git url>", "clones an existing one"),
     );
     out
 }
@@ -194,7 +194,7 @@ fn no_brew(ctx: &Ctx) -> Finding {
     }
     f(Level::Problem, text).run(
         format!("eval \"$({brew} shellenv)\""),
-        "adds it for this shell; new ones get it from ~/.zprofile",
+        "adds it for this shell; new ones read it from ~/.zprofile",
     )
 }
 
@@ -289,7 +289,7 @@ fn missing_tool(ctx: &Ctx, tool: &str, why: &str, package: &str) -> Finding {
     ))
     .run(
         format!("heimr add {package}"),
-        "lists it, so it stays and every Mac gets it",
+        "lists it, so that it is kept and every Mac receives it",
     )
 }
 
@@ -323,11 +323,11 @@ fn locked_folders(ctx: &Ctx) -> Option<Finding> {
             Level::Problem,
             "Homebrew cannot write into all of its folders",
         )
-        .why("It installs nothing until your account owns them and may write there.")
+        .why("It installs nothing until this account owns them and has write access.")
         .items(folders)
         .run(
             format!("sudo chown -R \"$(id -un)\" {quoted}"),
-            "makes your account the owner",
+            "makes this account the owner",
         )
         .run(format!("chmod u+w {quoted}"), "lets it write there"),
     )
@@ -357,7 +357,7 @@ fn left_aside(ctx: &Ctx) -> Vec<Finding> {
     crate::commands::left_aside(ctx)
         .into_iter()
         .map(|left| match left.back {
-            Some(back) => f(Level::Problem, left.what).run(back, "puts it back"),
+            Some(back) => f(Level::Problem, left.what).run(back, "restores it"),
             None => f(Level::Note, left.what),
         })
         .collect()
@@ -439,7 +439,7 @@ fn by_hand_findings(ctx: &Ctx, idx: Option<&search::Index>, scan: &by_hand::Scan
     out.extend(app_group(kept, |k| {
         format!(
             "{} installed by hand, as listed in [packages] ignore",
-            crate::output::n(k, "app stays", "apps stay")
+            crate::output::n(k, "app remains", "apps remain")
         )
     }));
     out.extend(app_group(scan.toolbox.clone(), |k| {
@@ -458,7 +458,7 @@ fn by_hand_findings(ctx: &Ctx, idx: Option<&search::Index>, scan: &by_hand::Scan
     out.extend(app_group(no_cask, |k| {
         format!(
             "{} installed by hand because heimr found no matching cask",
-            crate::output::n(k, "app stays", "apps stay")
+            crate::output::n(k, "app remains", "apps remain")
         )
     }));
     out
@@ -484,7 +484,7 @@ fn listed_by_hand(
                 crate::ui::tilde(&ctx.home, &first.path)
             ),
         )
-        .why("heimr leaves it where it is; move it to the Trash if you do not need it");
+        .why("heimr leaves it where it is; move it to the Trash if it is not needed");
     }
     let mut x = f(
         Level::Note,
@@ -551,12 +551,12 @@ fn login_shell(ctx: &Ctx) -> Option<Finding> {
     Some(
         f(Level::Problem, what)
             .why("new terminal windows and SSH sessions cannot start it")
-            .run("chsh -s /bin/zsh", "goes back to the shell of macOS"),
+            .run("chsh -s /bin/zsh", "returns to the shell of macOS"),
     )
 }
 
 fn by_hand_steps() -> Finding {
-    f(Level::Note, "Some steps stay by hand").items(
+    f(Level::Note, "Some steps have to be carried out by hand").items(
         [
             "App Store sign-in",
             "Privacy & Security permissions",
@@ -592,9 +592,9 @@ fn borrowed_finding(
     Some(
         f(
             Level::Problem,
-            format!("{remote} lets the agent in only with {taken}, a key from your SSH configuration"),
+            format!("{remote} lets the agent in only with {taken}, a key from the SSH configuration of this Mac"),
         )
-        .why("the agent's own key is not added there, and an unattended run cannot rely on a key of yours")
+        .why("the agent's own key is not added there, and an unattended run cannot rely on the key of a user")
         .run(
             "heimr agent key",
             "shows the public key to add as a deploy key with write access",
@@ -694,7 +694,7 @@ fn reach(ctx: &Ctx, policy: &crate::agent::Policy, on: bool) -> Vec<Finding> {
         Ok(o) if local => vec![folder_finding(&remote, &o.stderr)],
         Ok(o) => vec![f(
             if on { Level::Problem } else { Level::Note },
-            format!("{remote} answers only through your SSH agent or with a password, which an unattended run cannot count on"),
+            format!("{remote} answers only through the SSH agent or with a password, which an unattended run cannot count on"),
         )
         .why(crate::remote::without_debug(&o.stderr))
         .run("heimr agent key", "creates a key of its own for the agent")],
@@ -713,7 +713,7 @@ fn folder_finding(remote: &str, said: &str) -> Finding {
 fn https_finding(ctx: &Ctx, remote: &str, on: bool, said: &str) -> Finding {
     f(
         if on { Level::Problem } else { Level::Note },
-        format!("{remote} answers over HTTPS only with a password or token from your keychain, which an unattended run cannot count on"),
+        format!("{remote} answers over HTTPS only with a password or token from the keychain, which an unattended run cannot count on"),
     )
     .why(crate::remote::without_debug(said))
     .run(
@@ -839,7 +839,7 @@ fn signing_finding(ctx: &Ctx, fleet: &crate::remote::Fleet) -> Finding {
             .why("fleet plan, doctor, apply and upgrade then need one")
             .run(
                 "heimr fleet key",
-                "shows the keys of this Mac and takes the one you choose",
+                "shows the keys of this Mac and uses the selected one",
             ),
     }
 }
@@ -928,7 +928,7 @@ pub fn remote_checks(ctx: &Ctx) -> Vec<Finding> {
             .why("a key taken from one Mac could then change what every Mac applies")
             .run(
                 format!("{} --signers <file>", agent::install_command(&policy)),
-                "takes only commits signed by a key you allow",
+                "takes only commits signed by an allowed key",
             ),
         );
     }
@@ -1213,7 +1213,7 @@ fn agent_state(ctx: &Ctx, policy: &crate::agent::Policy) -> Option<Finding> {
         return Some(
             f(
                 Level::Problem,
-                "The agent that picks up requests is not installed",
+                "The agent that processes requests is not installed",
             )
             .run(agent::install_command(policy), "installs it"),
         );
@@ -1224,7 +1224,7 @@ fn agent_state(ctx: &Ctx, policy: &crate::agent::Policy) -> Option<Finding> {
             return Some(
                 f(
                     Level::Problem,
-                    format!("The agent on this Mac works for {repo}, so nothing picks requests up for this repository"),
+                    format!("The agent on this Mac works for {repo}, so no requests are processed for this repository"),
                 )
                 .run(agent::install_command(policy), "takes it over"),
             );
@@ -1320,7 +1320,7 @@ pub fn doctor(ctx: &Ctx, which: Checks) -> Result<i32> {
     } else if which == Checks::Interfaces {
         crate::ui::done(
             crate::ui::Mark::Ok,
-            "Every tool heimr drives answers as it expects.",
+            "Every tool used by heimr responds as expected.",
         );
     } else {
         crate::ui::done(
@@ -1513,7 +1513,7 @@ impl BrewProbe {
                     .iter()
                     .any(|p| p.kind == Kind::Cask && !p.version.is_empty()) => {}
             Ok(Some(_)) => self.broken.push((
-                "Homebrew's index has a form heimr does not know".into(),
+                "Homebrew's index has a form heimr does not support".into(),
                 users,
             )),
             Ok(None) if self.index_note => self
@@ -1620,7 +1620,7 @@ impl BrewProbe {
         .collect();
         if !lost.is_empty() {
             self.notes.push(format!(
-                "Homebrew no longer knows {}; heimr filters what it prints anyway",
+                "Homebrew no longer knows {}; heimr still filters the output of Homebrew",
                 lost.join(", ")
             ));
         }
@@ -1684,12 +1684,12 @@ fn self_update_checks(ctx: &Ctx) -> Vec<Finding> {
     };
     let mut out = Vec::new();
     if homebrew && !ctx.is_managed(AreaKind::Packages) {
-        let mut x = f(Level::Note, "heimr upgrade leaves this heimr alone").why(format!(
+        let mut x = f(Level::Note, "heimr upgrade leaves this heimr unchanged").why(format!(
             "heimr comes from Homebrew, and {}",
             packages::off_here(ctx)
         ));
         for c in crate::commands::self_update_commands(ctx) {
-            x = x.run(c, "brings heimr up to date");
+            x = x.run(c, "updates heimr");
         }
         out.push(x);
     } else if homebrew {
@@ -1699,7 +1699,7 @@ fn self_update_checks(ctx: &Ctx) -> Vec<Finding> {
         ));
     } else if let Some(from) = crate::setup::copied_from(ctx) {
         out.push(
-            f(Level::Note, "heimr upgrade leaves this heimr alone").why(format!(
+            f(Level::Note, "heimr upgrade leaves this heimr unchanged").why(format!(
                 "heimr fleet on {from} copied it to ~/{}; heimr fleet upgrade --ssh --yes there copies a newer one",
                 crate::setup::COPIED
             )),
@@ -1720,7 +1720,7 @@ fn self_update_checks(ctx: &Ctx) -> Vec<Finding> {
 
 fn installer_note(ctx: &Ctx) -> Finding {
     let mut x = f(Level::Note, "heimr upgrade cannot update this heimr").why(format!(
-        "it sits in {} without a cargo install record, the way the installer script leaves it",
+        "it is in {} without a cargo install record, the way the installer script leaves it",
         crate::ui::tilde(&ctx.home, &ctx.sys.cargo_home().join("bin"))
     ));
     if let Some(command) = packages::installer_command() {
@@ -1842,11 +1842,11 @@ fn heimr_copies(ctx: &Ctx) -> Option<Finding> {
 fn too_old_check(ctx: &Ctx) -> Option<Finding> {
     let text = crate::commands::too_old(ctx)?;
     let mut x = f(Level::Problem, text).why(format!(
-        "an older heimr could misread settings it does not know yet, so {} write nothing",
+        "an older heimr could misread settings it does not support yet, so {} write nothing",
         crate::commands::STOPPED_WHEN_TOO_OLD
     ));
     for c in crate::commands::self_update_commands(ctx) {
-        x = x.run(c, "brings heimr up to date");
+        x = x.run(c, "updates heimr");
     }
     if let Some(way) = crate::commands::unpacked_archive(ctx) {
         x = x.why(way);

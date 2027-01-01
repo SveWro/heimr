@@ -939,14 +939,14 @@ fn compare(exp: &Flat, got: &Flat) -> Vec<String> {
         for (k, v) in &exp.scalars {
             if got.scalars.get(k) != Some(v) {
                 problems.push(format!(
-                    "scalar {k:?}: want {v}, got {:?}",
+                    "scalar {k:?}: want {v}, received {:?}",
                     got.scalars.get(k)
                 ));
             }
         }
         for (k, v) in &got.scalars {
             if !exp.scalars.contains_key(k) {
-                problems.push(format!("scalar {k:?}: want nothing, got {v}"));
+                problems.push(format!("scalar {k:?}: want nothing, received {v}"));
             }
         }
     }
@@ -957,13 +957,13 @@ fn compare(exp: &Flat, got: &Flat) -> Vec<String> {
                     problems.push(format!("list {k:?} missing"));
                 }
             }
-            Some(g) if g != v => problems.push(format!("list {k:?}: want {v:?}, got {g:?}")),
+            Some(g) if g != v => problems.push(format!("list {k:?}: want {v:?}, received {g:?}")),
             _ => {}
         }
     }
     for (k, g) in &got.lists {
         if !exp.lists.contains_key(k) && !g.is_empty() {
-            problems.push(format!("list {k:?} should be gone, got {g:?}"));
+            problems.push(format!("list {k:?} should be gone, received {g:?}"));
         }
     }
     problems

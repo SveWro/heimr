@@ -861,7 +861,7 @@ impl<'a> Ctx<'a> {
         }
         if let Some(near) = self.near_layer(&layer) {
             return Err(crate::ui::wrong_use(format!(
-                "{} is not in {CONFIG_FILE}, but {} is; write the name as {CONFIG_FILE} has it, or add a section to {CONFIG_FILE} by hand if you want a separate layer with a name that close",
+                "{} is not in {CONFIG_FILE}, but {} is; write the name as {CONFIG_FILE} has it, or add a section to {CONFIG_FILE} by hand if a separate layer with this similar name is intended",
                 layer.label(),
                 near.label()
             )));

@@ -349,7 +349,7 @@ fn a_request_starts_the_agent_although_the_state_file_is_damaged() {
     assert_eq!(std::fs::read_to_string(&state).unwrap(), "{");
     let (code, out) = world.heimr("t", "T", &["agent", "run"]);
     assert!(
-        out.contains("this command goes on without it"),
+        out.contains("this command continues without it"),
         "{code} {out}"
     );
     let _ = std::fs::remove_dir_all(&world.dir);

@@ -88,7 +88,7 @@ fn undo_from_another_mac_puts_the_last_run_back_and_says_so() {
     assert_eq!((a.run, a.left.len()), (Some(run), 0), "{a:?}");
     assert_eq!(value(&sys), 5);
     assert!(records(&sys).is_empty());
-    assert!(remote::summary(&a).ends_with("1 taken back"), "{a:?}");
+    assert!(remote::summary(&a).ends_with("1 reverted"), "{a:?}");
     assert!(!sys.calls().iter().any(|c| c.contains("sudo")));
 }
 
@@ -185,7 +185,7 @@ fn undo_from_afar_leaves_an_area_that_is_switched_off_by_now() {
     assert!(a.applied.is_empty(), "{a:?}");
     assert_eq!(
         a.left,
-        ["defaults is switched off for TestMac with [manage] defaults = false, so heimr leaves it alone: dev.test a"]
+        ["defaults is switched off for TestMac with [manage] defaults = false, so heimr leaves it unchanged: dev.test a"]
     );
     assert_eq!(value(&sys), 1);
     assert_eq!(records(&sys).len(), 1);
@@ -218,7 +218,7 @@ fn undo_from_afar_waits_for_a_login_and_for_an_agent_that_may_write() {
     let terms = remote::Terms::new(Mode::Manage, &grant, &ground);
     let req = accepted(request(Some(run), &[], 20));
     let a = remote::answer(&ctx, &mut state, req, terms);
-    assert!(a.left[0].starts_with("waits until somebody is logged in"));
+    assert!(a.left[0].starts_with("waits until a user is logged in"));
     assert_eq!(value(&sys), 1);
 }
 
@@ -301,7 +301,7 @@ fn undo_from_afar_removes_packages_only_when_asked_and_only_with_manage() {
         &Policy::default(),
     );
     assert_eq!(plain.lines[0], remote::NOTHING_TO_UNDO);
-    assert!(plain.lines[1].contains("1 package that run installed stays"));
+    assert!(plain.lines[1].contains("1 package that run installed remains"));
     let settings = answered(
         &sys,
         request(Some(run), &["packages"], 21),
@@ -649,7 +649,10 @@ fn a_run_with_something_left_does_not_block_the_one_before_it() {
     assert!(r["undo"].get("before").is_none(), "{r}");
     let r = undo_through_the_agent(&sys, newer, 31);
     assert_eq!(r["answer"]["lines"][0], remote::NOTHING_TO_UNDO, "{r}");
-    assert_eq!(r["undo"]["run"], newer, "what is left stays on offer: {r}");
+    assert_eq!(
+        r["undo"]["run"], newer,
+        "what is left remains on offer: {r}"
+    );
     assert_eq!(r["undo"]["asked"], true, "{r}");
     assert_eq!(r["undo"]["before"]["run"], older, "{r}");
     assert_eq!(r["undo"]["before"]["changes"][0], "defaults dev.test a");
@@ -1003,7 +1006,7 @@ fn fleet_undo_asks_first_and_sends_nothing_after_a_no() {
     sys.set_answers(&["n"]);
     assert_eq!(asks(&sys, Some("Air"), wish(false, false)), 2);
     assert!(signed(&sys).is_none());
-    assert!(sys.questions()[0].contains("Take back these runs on 1 machine?"));
+    assert!(sys.questions()[0].contains("Revert these runs on 1 machine?"));
     let sys = air(&|_| {});
     sys.set_answers(&["y"]);
     asks(&sys, Some("Air"), wish(false, false));
@@ -1045,11 +1048,11 @@ fn unsent_undo_scenario() {
 fn fleet_undo_says_why_a_mac_gets_no_request() {
     let out = printed!("unsent_undo_scenario");
     for said in [
-        "Air runs heimr 0.4.0, which does not know undo from here; update heimr there first",
+        "Air runs heimr 0.4.0, which does not support undo from here; update heimr there first",
         "Air allows mode read, and undo needs settings",
         "remote control is off on Air",
-        "Air has no recorded run of heimr apply to take back",
-        "Air has taken back its last run already; --further goes on with the one before it",
+        "Air has no recorded run of heimr apply to revert",
+        "Air has reverted its last run already; --further continues with the one before it",
         "Air: the record is damaged",
         "heimr fleet undo --machines Air --yes",
         "further sent true",
@@ -1059,7 +1062,10 @@ fn fleet_undo_says_why_a_mac_gets_no_request() {
     }
     assert_eq!(out.matches("exit 1 sent false").count(), 5, "{out}");
     assert_eq!(out.matches("exit 0 sent false").count(), 1, "{out}");
-    assert!(out.contains("packages stay installed; --packages"), "{out}");
+    assert!(
+        out.contains("packages remain installed; --packages"),
+        "{out}"
+    );
     assert!(out.contains("    packages formula jq"), "{out}");
 }
 
@@ -1105,7 +1111,7 @@ fn further_goes_past_a_run_that_was_asked_for_before() {
     let out = printed!("further_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for said in [
-        "Air was asked to take that run back before, and this is what is left of it; --further goes on with the one before it, from 1970-01-01",
+        "Air was asked to revert that run before, and this is what is left of it; --further continues with the one before it, from 1970-01-01",
         "exit 0 run Some(1000)",
         "exit 0 run Some(900)",
         "Air has no recorded run before the one from 1970-01-01",
@@ -1118,7 +1124,7 @@ fn further_goes_past_a_run_that_was_asked_for_before() {
     }
     let counted = |l: &&str| l.starts_with("Air") && l.ends_with(" 250");
     assert!(out.lines().any(|l| counted(&l)), "{out}");
-    assert_eq!(out.matches("packages stay installed").count(), 3, "{out}");
+    assert_eq!(out.matches("packages remain installed").count(), 3, "{out}");
 }
 
 #[test]
@@ -1180,9 +1186,9 @@ fn undo_over_ssh_scenario() {
 fn undo_over_ssh_runs_there_and_names_an_older_heimr() {
     let out = printed!("undo_over_ssh_scenario");
     for said in [
-        "Took back the last run on 1 machine.\nexit 2 0",
-        "Nothing to take back on 1 machine.\nexit 2 0",
-        "the heimr there does not know undo; update it first",
+        "Reverted the last run on 1 machine.\nexit 2 0",
+        "Nothing to revert on 1 machine.\nexit 2 0",
+        "the heimr there does not support undo; update it first",
     ] {
         assert!(out.contains(said), "{said}\n---\n{out}");
     }
@@ -1212,7 +1218,7 @@ fn undo_from_afar_leaves_the_apps_macos_asks_about() {
     let policy = Policy::default();
     let a = answered(&sys, request(Some(run), &[], 20), "manage", &policy);
     assert_eq!(a.applied, ["mail"], "{a:?}");
-    let left = "macOS asks a person at the screen of that Mac first: browser";
+    let left = "macOS asks a user at the screen of that Mac first: browser";
     assert_eq!(a.left, [left], "{a:?}");
     assert_eq!(desk.sets()[2..], ["mailto com.apple.mail"]);
 }
@@ -1260,7 +1266,7 @@ fn fleet_undo_names_the_open_rollout() {
     let [another, open, stopped] = parts[..] else {
         panic!("{out}");
     };
-    let note = "Air applied commit 2222222 in the open rollout, which goes no further once that is taken back; heimr fleet rollout stop ends it";
+    let note = "Air applied commit 2222222 in the open rollout, which does not continue once that is reverted; heimr fleet rollout stop ends it";
     assert!(open.contains(note), "{out}");
     for quiet in [another, stopped] {
         assert!(!quiet.contains("open rollout"), "{out}");
@@ -1335,7 +1341,7 @@ fn the_note_of_runs_taken_back_stays_small_and_heimrs_own() {
     let (ctx, _) = load(&sys);
     assert!(journal::taken(&ctx).is_empty(), "a link is not read");
     undo_here(&sys, "y");
-    assert_eq!(value(&sys), 5, "the undo goes on without the note");
+    assert_eq!(value(&sys), 5, "the undo continues without the note");
 }
 
 #[test]

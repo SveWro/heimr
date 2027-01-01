@@ -23,7 +23,7 @@ const SHORT_WAIT: Duration = Duration::from_secs(1);
 #[command(
     name = "heimr",
     version,
-    about = "Keep your Macs in sync with a Git repository, in both directions.",
+    about = "Synchronize Macs with a Git repository in both directions.",
     long_about = "heimr keeps a Mac in sync with a Git repository that describes its packages, services, default apps, preference keys, apps, appearance, menu bar, Terminal, Dock, wallpaper, dotfiles, Touch ID for sudo, the settings for running without a display and system values such as the computer name, the firewall and the time zone. It compares three values per entry (repo, Mac and last-synced value), applies the repo to the Mac and captures the Mac into the repo. heimr fleet asks other Macs to run plan, apply, upgrade or doctor."
 )]
 struct Cli {
@@ -184,7 +184,7 @@ fn unknown_argument(text: &str, root: &clap::Command, args: &[String]) -> i32 {
         .map(|w| heimr::output::shell_quote(w))
         .collect();
     heimr::ui::failure(&heimr::ui::Failure {
-        what: format!("{option} goes after {command}"),
+        what: format!("{option} has to follow {command}"),
         why: Vec::new(),
         commands: vec![format!("heimr {}", words.join(" "))],
     });
@@ -238,11 +238,11 @@ fn wrong_usage(text: &str, base: &str) -> i32 {
                 .strip_prefix("tip: a similar argument exists: '")
                 .and_then(|r| r.strip_suffix('\''))
             {
-                return format!("did you mean {near}?");
+                return format!("a similar option is {near}");
             }
             match l.strip_prefix("tip: to pass '") {
                 Some(rest) => format!(
-                    "a value that starts with - goes after --, as in {}",
+                    "a value that starts with - has to follow --, as in {}",
                     rest.split_once("' as a value, use '")
                         .map(|(_, how)| how.trim_end_matches('\''))
                         .unwrap_or(rest)
@@ -288,8 +288,8 @@ const PREFER_HELP: &str =
 const APPLY_AREAS_HELP: &str = "Only these areas for apply, e.g. defaults,dock";
 const FOR_HELP: &str = "Switch off automatically after this long, e.g. 2h or 7d";
 const POLL_HELP: &str =
-    "Look for requests this often, 30 at least; 0 looks with each agent run (default: 60)";
-const WEB_HELP: &str = "Web address of your Git host, for the page that takes deploy keys; heimr may also send your token for the Git host there";
+    "Interval between checks for requests, at least 30; with 0, every run of the agent checks (default: 60)";
+const WEB_HELP: &str = "Web address of the Git host, for the page on which deploy keys are added; the token for the Git host may also be sent there";
 
 fn area_filter(area: Option<String>, filter: Vec<String>) -> (Option<String>, Option<String>) {
     let mut words = filter;
@@ -321,7 +321,7 @@ fn prefer(side: Option<&str>) -> Result<heimr::merge::Prefer> {
 enum Cmd {
     #[command(about = "Repo, Mac and last-synced value per entry, with a suggestion")]
     Status(StatusArgs),
-    #[command(about = "The differing values in full, with the layer each entry lives in")]
+    #[command(about = "The differing values in full, with the layer of each entry")]
     Diff {
         #[arg(help = AREA_HELP)]
         area: Option<String>,
@@ -332,31 +332,31 @@ enum Cmd {
     Plan(PlanArgs),
     #[command(about = "Make the Mac match the repo where the repo changed")]
     Apply(ApplyArgs),
-    #[command(about = "Take back what the last apply changed on this Mac")]
+    #[command(about = "Revert what the last apply changed on this Mac")]
     Undo(UndoArgs),
     #[command(about = "Write this Mac's side into the repo where the Mac changed")]
     Capture(CaptureArgs),
     #[command(
-        about = "Upgrade outdated packages, extensions, Rust toolchains and heimr itself; asks first, and answering p lets you choose which"
+        about = "Upgrade outdated packages, extensions, Rust toolchains and heimr itself after a confirmation; the answer p selects individual ones"
     )]
     Upgrade(UpgradeArgs),
     #[command(
-        about = "Snapshot every preference domain, wait while you change a setting, then list the keys that changed"
+        about = "Snapshot every preference domain, wait while a setting is changed, then list the keys that changed"
     )]
     Record(RecordArgs),
     #[command(
-        about = "Search Homebrew, the taps on this Mac, your own casks and the App Store, with source, publisher, repo and installed state"
+        about = "Search Homebrew, the taps on this Mac, user-defined casks and the App Store, with source, publisher, repo and installed state"
     )]
     Search(SearchArgs),
     #[command(about = "Add a package to heimr.toml, sorted, comments kept")]
     Add(AddArgs),
-    #[command(about = "Take over the packages and services of a Brewfile into heimr.toml")]
+    #[command(about = "Import the packages and services of a Brewfile into heimr.toml")]
     Import(ImportArgs),
-    #[command(about = "Take a package out of heimr.toml without uninstalling it")]
+    #[command(about = "Remove a package from heimr.toml without uninstalling it")]
     Remove(RemoveArgs),
-    #[command(about = "Put a package you installed on purpose on the ignore list")]
+    #[command(about = "Add a package that was installed intentionally to the ignore list")]
     Ignore(IgnoreArgs),
-    #[command(about = "Take a package off the ignore list")]
+    #[command(about = "Remove a package from the ignore list")]
     Unignore(UnignoreArgs),
     #[command(about = "Set a preference key in the repo, typed like the value the Mac has")]
     Set(SetArgs),
@@ -365,14 +365,14 @@ enum Cmd {
     #[command(about = "Require a preference key to be absent (factory setting)")]
     Reset(ResetArgs),
     #[command(
-        about = "Services that start at login: those of Homebrew formulae and your own launch agents"
+        about = "Services that start at login: those of Homebrew formulae and user-defined launch agents"
     )]
     Services {
         #[command(subcommand)]
         cmd: ServicesCmd,
     },
     #[command(
-        about = "The apps macOS opens web pages, mail, links and kinds of files with, in the repo"
+        about = "Define in the repo which apps open web pages, mail, links and kinds of files"
     )]
     DefaultApp {
         #[command(subcommand)]
@@ -419,7 +419,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: HookCmd,
     },
-    #[command(about = "Manage your own casks, with this repository as a Homebrew tap")]
+    #[command(about = "Manage user-defined casks, with this repository as a Homebrew tap")]
     Cask {
         #[command(subcommand)]
         cmd: CaskCmd,
@@ -445,7 +445,7 @@ enum Cmd {
     )]
     LoginItems,
     #[command(
-        about = "Take heimr off this Mac: the agent, remote control, the Git hook, its notes, logs and keys; settings, packages, dotfiles and the repository stay"
+        about = "Remove heimr from this Mac: the agent, remote control, the Git hook, its notes, logs and keys; settings, packages, dotfiles and the repository remain"
     )]
     Uninstall(UninstallArgs),
     #[command(
@@ -480,7 +480,7 @@ enum Cmd {
         new: bool,
     },
     #[command(
-        about = "Name the repositories you control other Macs from, and pick one with --project"
+        about = "Name the repositories from which other Macs are controlled, and select one with --project"
     )]
     Projects {
         #[command(subcommand)]
@@ -530,7 +530,7 @@ enum Cmd {
         cmd: AgentCmd,
     },
     #[command(
-        about = "Drive other Macs through signed requests in the repository or over SSH, and read their reports"
+        about = "Control other Macs through signed requests in the repository or over SSH, and read their reports"
     )]
     Fleet {
         #[command(subcommand)]
@@ -637,7 +637,7 @@ struct ApplyArgs {
     no_quit: bool,
     #[arg(
         long,
-        help = "Add a login shell from Homebrew to /etc/shells without asking; with --yes alone it stays out"
+        help = "Add a login shell from Homebrew to /etc/shells without asking; with --yes alone it is not added"
     )]
     add_shell: bool,
     #[arg(long, hide = true)]
@@ -732,7 +732,7 @@ struct CaptureArgs {
     #[arg(
         short = 'y',
         long,
-        help = "Write without asking which entries to take or which layer they go to"
+        help = "Write without asking which entries to take or which layer to write them to"
     )]
     yes: bool,
     #[arg(
@@ -767,7 +767,7 @@ struct UpgradeArgs {
         long,
         value_name = "NAMES",
         value_delimiter = ',',
-        help = "Leave these packages as they are, comma-separated"
+        help = "Leave these packages unchanged, comma-separated"
     )]
     except: Vec<String>,
     #[arg(short = 'y', long, help = "Do not ask before upgrading")]
@@ -887,12 +887,12 @@ impl SearchArgs {
 
 #[derive(clap::Args)]
 struct AddArgs {
-    #[arg(help = "Formula, cask, tap or tool name; a cask of your own in Casks/ is recognized")]
+    #[arg(help = "Formula, cask, tap or tool name; a user-defined cask in Casks/ is recognized")]
     name: String,
     #[arg(
         long = "type",
         value_name = "KIND",
-        help = "formula, cask, tap, vscode, cargo, go, npm or uv when the index cannot tell"
+        help = "formula, cask, tap, vscode, cargo, go, npm or uv, if the index does not determine the type"
     )]
     kind: Option<String>,
     #[arg(
@@ -1017,7 +1017,7 @@ struct SetArgs {
     key: String,
     #[arg(
         allow_negative_numbers = true,
-        help = "The value; heimr types it like the Mac's value unless --type says otherwise"
+        help = "The value; heimr types it like the Mac's value unless --type specifies otherwise"
     )]
     value: String,
     #[arg(
@@ -1108,7 +1108,7 @@ struct UnsetArgs {
     #[arg(
         long,
         value_name = "NAME",
-        help = "The key lives under [apps.<name>.values]"
+        help = "The key is stored under [apps.<name>.values]"
     )]
     app: Option<String>,
     #[arg(
@@ -1140,7 +1140,7 @@ struct PruneArgs {
     names: Vec<String>,
     #[arg(
         long,
-        help = "Also remove casks' leftover files (brew uninstall --zap); for an app installed by hand, the leftovers its cask names go to the Trash"
+        help = "Also remove casks' leftover files (brew uninstall --zap); for an app installed by hand, the leftovers its cask names are moved to the Trash"
     )]
     zap: bool,
     #[arg(
@@ -1235,7 +1235,7 @@ struct ServiceNames {
 enum ServicesCmd {
     #[command(about = "The services of the repo and this Mac, with layer, state and program")]
     List,
-    #[command(about = "List a service in the repo; heimr apply starts it now and at every login")]
+    #[command(about = "Add a service to the repo; heimr apply starts it now and at every login")]
     Add {
         #[command(flatten)]
         named: ServiceNames,
@@ -1246,7 +1246,7 @@ enum ServicesCmd {
         )]
         to: Option<String>,
     },
-    #[command(about = "Take a service out of the repo; it keeps running without --stop")]
+    #[command(about = "Remove a service from the repo; it keeps running without --stop")]
     Remove {
         #[command(flatten)]
         named: ServiceNames,
@@ -1276,7 +1276,7 @@ enum ServicesCmd {
 enum DefaultAppCmd {
     #[command(about = "The default apps of the repo and this Mac side by side, with layer")]
     List,
-    #[command(about = "Say in the repo which app opens a kind; heimr apply changes this Mac")]
+    #[command(about = "Specify in the repo which app opens a kind; heimr apply changes this Mac")]
     Set {
         #[arg(help = KIND_HELP)]
         kind: String,
@@ -1285,7 +1285,7 @@ enum DefaultAppCmd {
         #[arg(long, value_name = "LAYER", help = TO_HELP)]
         to: Option<String>,
     },
-    #[command(about = "Take a kind out of the repo; this Mac keeps the app it has")]
+    #[command(about = "Remove a kind from the repo; this Mac keeps the app it has")]
     Unset {
         #[arg(help = KIND_HELP)]
         kind: String,
@@ -1350,7 +1350,7 @@ enum DockCmd {
 #[derive(Subcommand)]
 enum CaskCmd {
     #[command(
-        about = "Your own casks under Casks/, with version, checksum and where they are listed"
+        about = "User-defined casks under Casks/, with version, checksum and where they are listed"
     )]
     List,
     #[command(
@@ -1372,7 +1372,7 @@ enum CaskCmd {
 enum HookCmd {
     #[command(about = "Install the pre-commit hook in this clone")]
     Install,
-    #[command(about = "Remove heimr's hook; a hook of your own stays")]
+    #[command(about = "Remove heimr's hook; a user-defined hook remains")]
     Uninstall,
     #[command(about = "Whether the hook is installed")]
     Status,
@@ -1402,7 +1402,7 @@ enum FilesCmd {
         #[arg(
             long,
             conflicts_with = "secrets",
-            help = "Store the file as it is, once you took out the secrets heimr had filled in for references"
+            help = "Store the file as it is; secrets that heimr filled in for references have to be removed from it first"
         )]
         plain: bool,
         #[arg(
@@ -1530,7 +1530,7 @@ enum AgentCmd {
         reset: bool,
         #[arg(
             long,
-            help = "Also install a LaunchDaemon that runs the agent as this account while nobody is logged in, e.g. after FileVault was unlocked over SSH; needs administrator rights"
+            help = "Also install a LaunchDaemon that runs the agent as this account while no user is logged in, e.g. after FileVault was unlocked over SSH; needs administrator rights"
         )]
         background: bool,
     },
@@ -1541,7 +1541,7 @@ enum AgentCmd {
     #[command(about = "This Mac's policy and the last report")]
     Status,
     #[command(
-        about = "Create a separate Git key for the agent, without a passphrase, and show where it goes"
+        about = "Create a separate Git key for the agent, without a passphrase, and show where it has to be added"
     )]
     Key,
     #[command(about = "Show the keys whose commits the agent applies, or stop trusting one")]
@@ -1549,7 +1549,7 @@ enum AgentCmd {
         #[arg(
             long,
             value_name = "KEY",
-            help = "Take this key off the list, given as its fingerprint, name, .pub file or key line"
+            help = "Remove this key from the list, given as its fingerprint, name, .pub file or key line"
         )]
         remove: Vec<String>,
         #[arg(short, long, requires = "remove", help = "Do not ask")]
@@ -1582,7 +1582,7 @@ struct RolloutArgs {
         value_name = "N",
         requires = "over",
         value_parser = at_least_one,
-        help = "With --ssh or --direct: start no more machines once this many failed; with --direct, heimr goes in groups of --parallel machines and signs once for each"
+        help = "With --ssh or --direct: start no more machines once this many failed; with --direct, heimr proceeds in groups of --parallel machines and signs once for each"
     )]
     max_failures: Option<usize>,
 }
@@ -1727,7 +1727,7 @@ struct AskArgs {
         long,
         value_name = "DURATION",
         default_value = DEFAULT_EXPIRES,
-        help = "How long the request stays valid, at most 7d"
+        help = "How long the request remains valid, at most 7d"
     )]
     expires: String,
 }
@@ -1762,7 +1762,7 @@ impl AskArgs {
         }
         if self.wait == 0 {
             return Err(heimr::ui::wrong_use(
-                "--wait 0 does not go with --direct, because the answer comes over the same connection",
+                "--wait 0 cannot be combined with --direct, because the answer comes over the same connection",
             ));
         }
         Ok(fleet::direct::How {
@@ -1793,7 +1793,7 @@ impl AskArgs {
         let expires = remote::parse_duration(&self.expires)?;
         if expires > remote::MAX_LIFETIME {
             return Err(heimr::ui::wrong_use(format!(
-                "--expires {}: a request stays valid for at most 7d",
+                "--expires {}: a request remains valid for at most 7d",
                 self.expires
             )));
         }
@@ -1813,7 +1813,7 @@ impl AskArgs {
 #[derive(Subcommand)]
 enum FleetCmd {
     #[command(
-        about = "Set up other Macs so this one can drive them: key, grant, agent, deploy key and trust"
+        about = "Set up other Macs for control from this one: key, grant, agent, deploy key and trust"
     )]
     Add(FleetAddArgs),
     #[command(
@@ -1850,7 +1850,9 @@ enum FleetCmd {
         )]
         all_projects: bool,
     },
-    #[command(about = "What waits on each machine: changes to apply, conflicts and new entries")]
+    #[command(
+        about = "What is pending on each machine: changes to apply, conflicts and new entries"
+    )]
     Plan {
         #[command(flatten)]
         pick: PickArgs,
@@ -1859,7 +1861,7 @@ enum FleetCmd {
         #[command(flatten)]
         ask: AskArgs,
     },
-    #[command(about = "Ask each machine for heimr doctor")]
+    #[command(about = "Ask each machine to run heimr doctor")]
     Doctor {
         #[command(flatten)]
         pick: PickArgs,
@@ -1878,7 +1880,7 @@ enum FleetCmd {
         name: String,
         #[arg(
             value_name = "FINGERPRINT",
-            help = "The key to trust; without it heimr reads the key from the machine's report and asks you to compare"
+            help = "The key to trust; without it heimr shows the fingerprint of the key from the machine's report and asks whether that machine shows the same one"
         )]
         fingerprint: Option<String>,
     },
@@ -1898,14 +1900,14 @@ enum FleetCmd {
         format: fleet::report::Format,
     },
     #[command(
-        about = "Apply one commit in waves, and start the next only when the last went well"
+        about = "Apply one commit in waves, and start the next only if the last one succeeded"
     )]
     Rollout {
         #[command(subcommand)]
         cmd: RolloutCmd,
     },
     #[command(
-        about = "Take back the last run of heimr apply on each machine, as heimr undo does there"
+        about = "Revert the last run of heimr apply on each machine, as heimr undo does there"
     )]
     Undo(FleetUndoArgs),
     #[command(about = "Ask each machine to upgrade its packages")]
@@ -1964,7 +1966,7 @@ struct FleetAddArgs {
     profiles: Vec<String>,
     #[arg(
         long,
-        help = "Also install the background agent there, which runs while nobody is logged in, e.g. after FileVault was unlocked over SSH; needs administrator rights there"
+        help = "Also install the background agent there, which runs while no user is logged in, e.g. after FileVault was unlocked over SSH; needs administrator rights there"
     )]
     background: bool,
     #[arg(
@@ -2052,7 +2054,7 @@ impl FleetApplyArgs {
         if self.sudo.as_deref() == Some("each") && !matches!(at_once, 1 | heimr::rollout::PARALLEL)
         {
             return Err(heimr::ui::wrong_use(
-                "--sudo each asks on one Mac after the other, so --parallel does not go with it; --sudo once runs several at the same time",
+                "--sudo each asks on one Mac after the other, so --parallel cannot be combined with it; --sudo once runs several at the same time",
             ));
         }
         if self.ssh {
@@ -2143,7 +2145,7 @@ struct FleetUndoArgs {
     #[arg(
         short = 'y',
         long,
-        help = "Do not ask; without a terminal nothing runs unless you give it"
+        help = "Do not ask; required when there is no terminal"
     )]
     yes: bool,
     #[arg(
@@ -2160,14 +2162,14 @@ struct FleetUndoArgs {
     areas: Vec<String>,
     #[arg(
         long,
-        help = "Go on with the run before it where the last one is taken back already"
+        help = "Where the last run has already been reverted, revert the one before it"
     )]
     further: bool,
     #[arg(
         long,
         group = "over",
         conflicts_with_all = ["areas", "further"],
-        help = "Run heimr undo --yes over SSH instead, which goes one run back each time; needs a full shell there"
+        help = "Run heimr undo --yes over SSH instead, which reverts one more run each time; needs a full shell there"
     )]
     ssh: bool,
     #[arg(long, group = "over", help = DIRECT_HELP)]
@@ -2386,7 +2388,7 @@ struct RolloutContinueArgs {
         long,
         value_delimiter = ',',
         value_name = "MACHINES",
-        help = "Go on without these machines of the last wave"
+        help = "Continue without these machines of the last wave"
     )]
     skip: Vec<String>,
     #[arg(
@@ -2411,7 +2413,7 @@ struct RolloutContinueArgs {
     #[arg(
         long,
         value_name = "DURATION",
-        help = "How long the requests stay valid, at most 7d, from now on in this rollout"
+        help = "How long the requests remain valid, at most 7d, from now on in this rollout"
     )]
     expires: Option<String>,
 }
@@ -2546,7 +2548,7 @@ enum SudoCmd {
         #[arg(short, long, help = "Do not ask")]
         yes: bool,
     },
-    #[command(about = "Take the line for Touch ID out again; other lines stay")]
+    #[command(about = "Remove the line for Touch ID again; other lines remain")]
     Off {
         #[arg(short, long, help = "Do not ask")]
         yes: bool,
@@ -2562,7 +2564,7 @@ enum HeadlessCmd {
         #[arg(
             long,
             value_name = "LAYER",
-            help = "Where [headless] goes: here (default), shared or profile:<name> for one of this Mac's profiles"
+            help = "Layer for [headless]: here (default), shared or profile:<name> for one of this Mac's profiles"
         )]
         to: Option<String>,
         #[arg(
@@ -2582,7 +2584,7 @@ enum HeadlessCmd {
         to: Option<String>,
         #[arg(
             long,
-            help = "Only take [headless] out of the repo and drop the saved values; this Mac stays as it is"
+            help = "Only remove [headless] from the repo and drop the saved values; this Mac remains unchanged"
         )]
         forget: bool,
         #[arg(short, long, requires = "forget", help = "With --forget, do not ask")]
@@ -2608,7 +2610,7 @@ struct FleetRemoveArgs {
     #[arg(
         long,
         conflicts_with = "delete_key",
-        help = "Its deploy key is already deleted on the Git host; for a key heimr cannot look for there"
+        help = "Its deploy key is already deleted on the Git host; only for a key that heimr cannot check there"
     )]
     key_deleted: bool,
     #[arg(long, value_name = "URL", help = WEB_HELP)]
@@ -2633,7 +2635,7 @@ impl FleetRemoveArgs {
 
 #[derive(clap::Args)]
 struct UninstallArgs {
-    #[arg(long, help = "Show what would go and change nothing")]
+    #[arg(long, help = "Show what would be removed and change nothing")]
     dry_run: bool,
     #[arg(
         long,
@@ -2645,9 +2647,13 @@ struct UninstallArgs {
         help = "Also delete the SSH keys heimr made on this Mac; without it heimr asks"
     )]
     keys: bool,
-    #[arg(long, help = "Every repository heimr looks after on this Mac")]
+    #[arg(long, help = "Every repository that heimr manages on this Mac")]
     all_projects: bool,
-    #[arg(short, long, help = "Do not ask; the keys stay unless --keys is there")]
+    #[arg(
+        short,
+        long,
+        help = "Do not ask; the keys remain unless --keys is given"
+    )]
     yes: bool,
 }
 
@@ -2682,7 +2688,7 @@ enum RemoteCmd {
         #[arg(
             long = "key",
             value_name = "KEY",
-            help = "Public key of the Mac that sends requests: a .pub file or the key line; without it heimr looks in the repository"
+            help = "Public key of the Mac that sends requests: a .pub file or the key line; without it heimr searches the repository"
         )]
         keys: Vec<String>,
         #[arg(
@@ -2712,7 +2718,7 @@ enum RemoteCmd {
         agreed: Option<String>,
         #[arg(
             long,
-            help = "Also install the background agent, which runs while nobody is logged in; needs administrator rights"
+            help = "Also install the background agent, which runs while no user is logged in; needs administrator rights"
         )]
         background: bool,
     },
@@ -2759,7 +2765,7 @@ enum RemoteCmd {
 
 #[derive(Subcommand)]
 enum DirectCmd {
-    #[command(about = "Allow a key in ~/.ssh/authorized_keys to hand signed requests to heimr")]
+    #[command(about = "Allow a key in ~/.ssh/authorized_keys to pass signed requests to heimr")]
     On {
         #[arg(
             long,
@@ -2770,7 +2776,7 @@ enum DirectCmd {
         #[arg(
             long,
             value_name = "ADDRESSES",
-            help = "Take connections only from these addresses, e.g. 192.0.2.7,198.51.100.0/24; names don't work"
+            help = "Accept connections only from these addresses, e.g. 192.0.2.7,198.51.100.0/24; names are not accepted"
         )]
         from: Option<String>,
     },
@@ -2795,7 +2801,7 @@ struct OffArgs {
     #[arg(
         long,
         requires = "forget_keys",
-        help = "Delete them even if the last report of this Mac can't get into the repository"
+        help = "Delete them even if the last report of this Mac cannot be written to the repository"
     )]
     without_report: bool,
 }
@@ -2813,7 +2819,7 @@ impl OffArgs {
 
 #[derive(Subcommand)]
 enum ProjectsCmd {
-    #[command(about = "List the folder of a repository under a name")]
+    #[command(about = "Register the folder of a repository under a name")]
     Add {
         #[arg(help = "Folder of a repository that is already on this Mac")]
         path: String,
@@ -2831,14 +2837,14 @@ enum ProjectsCmd {
     },
     #[command(about = "The projects of this Mac and its part in each")]
     List,
-    #[command(about = "List a project under another name; its folder stays where it is")]
+    #[command(about = "List a project under another name; its folder remains where it is")]
     Rename {
         #[arg(help = "Name as heimr projects list shows it")]
         old: String,
         #[arg(help = "New name for --project")]
         new: String,
     },
-    #[command(about = "Take a project off the list; its folder stays")]
+    #[command(about = "Remove a project from the list; its folder remains")]
     Remove {
         #[arg(help = "Name as heimr projects list shows it")]
         name: String,
@@ -2848,14 +2854,14 @@ enum ProjectsCmd {
         #[arg(value_name = "PROJECT", help = "Name as heimr projects list shows it")]
         name: String,
         #[arg(
-            help = "Folder with a committed base.toml, in a Git repository of yours",
+            help = "Folder with a committed base.toml, in a Git repository on this Mac",
             required_unless_present = "none"
         )]
         folder: Option<String>,
         #[arg(
             long,
             conflicts_with = "folder",
-            help = "Take the base away, and remove base.toml from the project with a commit"
+            help = "Remove the base, and remove base.toml from the project with a commit"
         )]
         none: bool,
         #[arg(
@@ -2913,19 +2919,19 @@ enum MachineCmd {
         new: String,
         #[arg(
             long,
-            help = "On the Mac that got the new name on another Mac: leave heimr.toml alone and take the name here"
+            help = "On a Mac whose new name was set on another Mac: leave heimr.toml unchanged and adopt the name here"
         )]
         follow: bool,
         #[arg(
             long,
             conflicts_with = "follow",
-            help = "On the Mac that goes on under the old name: note that the rename was for another one, and change nothing else"
+            help = "On the Mac that continues under the old name: note that the rename was for another one, and change nothing else"
         )]
         keep: bool,
         #[arg(long, short = 'y', help = "Rename without asking")]
         yes: bool,
     },
-    #[command(about = "Take the section of a Mac and its files folder out of the repository")]
+    #[command(about = "Remove the section of a Mac and its files folder from the repository")]
     Remove {
         #[arg(help = "Name it has in heimr.toml")]
         name: String,
@@ -2952,7 +2958,7 @@ enum ProfileCmd {
         #[arg(long, short = 'y', help = "Rename without asking")]
         yes: bool,
     },
-    #[command(about = "Take a profile and its files folder out of the repository")]
+    #[command(about = "Remove a profile and its files folder from the repository")]
     Remove {
         #[arg(help = "Name it has in heimr.toml")]
         name: String,
@@ -3156,7 +3162,7 @@ fn pick_project(sys: &dyn heimr::system::System, cli: &mut Cli) -> Result<()> {
         Cmd::Projects { .. } | Cmd::Init { .. } | Cmd::Bootstrap { .. } | Cmd::LoginItems
     ) {
         return Err(heimr::ui::wrong_use(
-            "--project picks a listed repository, and this command works without one",
+            "--project selects a listed repository, and this command works without one",
         ));
     }
     cli.repo = Some(heimr::projects::path_of(sys, name)?);
@@ -3337,7 +3343,7 @@ fn load_ctx<'a>(sys: &'a RealSystem, cli: &Cli, new_machine_ok: bool) -> Result<
         Err(e) if cli.cmd.works_without_config() => {
             let why = format!("{e:#}");
             heimr::ui::warn(&format!(
-                "{}; this command does not need the repository and goes on without it",
+                "{}; this command does not need the repository and continues without it",
                 why.lines().next().unwrap_or_default()
             ));
             Ctx::without_config(
@@ -3504,7 +3510,7 @@ fn load_state(sys: &RealSystem, ctx: &Ctx, cmd: &Cmd) -> Result<State> {
     match loaded {
         Err(e) if cmd.works_without_state() => {
             if !cmd.polls() {
-                heimr::ui::warn(&format!("{e:#}; this command goes on without it"));
+                heimr::ui::warn(&format!("{e:#}; this command continues without it"));
             }
             Ok(State::empty(&ctx.state_path))
         }
@@ -4034,7 +4040,7 @@ fn too_old_failure(ctx: &Ctx, text: String) -> heimr::ui::Failure {
         what: text,
         why: vec![
             format!(
-                "an older heimr could misread settings it does not know yet, so {} stop; check, commit, sync and upgrade still work",
+                "an older heimr could misread settings it does not support yet, so {} stop; check, commit, sync and upgrade still work",
                 commands::STOPPED_WHEN_TOO_OLD
             ),
             commands::unpacked_archive(ctx)

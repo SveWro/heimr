@@ -1964,7 +1964,7 @@ fn is_on_other_hardware(ctx: &Ctx) -> bool {
 
 fn withdraw(ctx: &Ctx, memo: &mut Memo, answer: Option<Answer>) {
     if is_on_other_hardware(ctx) {
-        ui::note("heimr leaves the last report in the repository as it is, because it noted that report on other hardware");
+        ui::note("heimr leaves the last report in the repository unchanged, because it noted that report on other hardware");
         return forget_published(memo);
     }
     let remote = remote_name(ctx);
@@ -1983,14 +1983,14 @@ fn withdraw(ctx: &Ctx, memo: &mut Memo, answer: Option<Answer>) {
         Ok(left) => {
             if !left {
                 ui::warn(&format!(
-                    "the report of {name} in the repository is signed with another key, so heimr leaves it there and writes no last report over it; if no other Mac is called {name}, somebody else put it there"
+                    "the report of {name} in the repository is signed with another key, so heimr leaves it there and writes no last report over it; if no other Mac is called {name}, it was put there by another person"
                 ));
             }
             forget_published(memo);
         }
         Err(e) => {
             ui::warn(&format!(
-                "the last report stays in the repository for now: {e:#}"
+                "the last report remains in the repository for now: {e:#}"
             ));
             memo.publish_error = Some(format!("{e:#}"));
         }
@@ -2192,7 +2192,7 @@ fn take_request(
         let mut why = format!("it is meant for {}", req.machines.join(", "));
         if let [name] = &req.machines[..] {
             why = format!(
-                "{why}, and that Mac goes by {me}; if {name} is its new name, run heimr sync and {} there",
+                "{why}, and that Mac uses the name {me}; if {name} is its new name, run heimr sync and {} there",
                 crate::machines::rename::follow_command(&ctx.machine, name),
                 me = ctx.machine
             );
@@ -2459,7 +2459,8 @@ fn may_change(ground: &Ground) -> Option<String> {
         return Some("this agent run only plans and reports (agent run --no-apply)".into());
     }
     (!ground.trusted).then(|| {
-        "the repository here did not pass the agent's checks; its report says why".to_string()
+        "the repository here did not pass the agent's checks; its report shows the reason"
+            .to_string()
     })
 }
 
@@ -2646,10 +2647,7 @@ fn undo_answer(
         ground,
     } = terms;
     let Some(run) = req.runs.get(&ctx.machine).copied() else {
-        refuse(
-            a,
-            "it does not name the run to take back on this Mac".into(),
-        );
+        refuse(a, "it does not name the run to revert on this Mac".into());
         return Ok(());
     };
     a.run = Some(run);
@@ -2706,16 +2704,16 @@ fn undo_results(taken: commands::TakenBack, packages_stay: Option<String>, a: &m
             "{} that run installed {}; fleet undo --packages removes what mode manage allows",
             n(taken.packages.len(), "package", "packages"),
             if taken.packages.len() == 1 {
-                "stays"
+                "remains"
             } else {
-                "stay"
+                "remain"
             }
         )),
         None => {}
     }
     if taken.elsewhere > 0 {
         a.lines.push(format!(
-            "{} of that run in other areas left alone",
+            "{} of that run in other areas not reverted",
             n(taken.elsewhere, "change", "changes")
         ));
     }
@@ -2727,7 +2725,7 @@ fn undo_results(taken: commands::TakenBack, packages_stay: Option<String>, a: &m
         a.outcome = "failed".into();
         a.lines.extend(taken.failed);
         a.reason = Some(format!(
-            "{} could not be taken back",
+            "{} could not be reverted",
             n(missing.max(1), "change", "changes")
         ));
     }
@@ -2815,7 +2813,7 @@ impl<'a> Scope<'a> {
             Status::New if !req.new => NEW_THERE,
             Status::Conflict => CHANGED_THERE,
             Status::Unreadable if r.entry.unreadable == Some(Unreadable::LeftAlone) => {
-                r.entry.note.as_deref().unwrap_or("left alone")
+                r.entry.note.as_deref().unwrap_or("left unchanged")
             }
             Status::Unreadable => NOT_READABLE,
             _ if !self.allowed.contains(&r.entry.area()) => return self.area_kept(r.entry.area()),
@@ -2846,7 +2844,7 @@ impl<'a> Scope<'a> {
             return Some(why);
         }
         if agent::waits_for_session(ctx, &put.entry) {
-            return Some("waits until somebody is logged in at the screen".into());
+            return Some("waits until a user is logged in at the screen".into());
         }
         if self.mode < Mode::Manage && agent::undo_is_held(ctx, self.policy, put) {
             return Some(HELD_FOR_A_PERSON.to_string());
@@ -2957,14 +2955,14 @@ fn upgrade_results(
     a.left
         .extend(after.unchecked.iter().map(|x| format!("not checked: {x}")));
     a.left
-        .extend(after.kept.iter().map(|x| format!("left as it is: {x}")));
+        .extend(after.kept.iter().map(|x| format!("left unchanged: {x}")));
     if let Some(why) = &done.heimr {
         a.lines.push(format!("heimr itself was not updated: {why}"));
     }
     a.lines.extend(done.waiting.iter().cloned());
     if done.password > 0 {
         a.lines.push(format!(
-            "{} {} administrator rights, so {} for heimr upgrade by a person at that Mac",
+            "{} {} administrator rights, so {} for heimr upgrade by a user at that Mac",
             n(done.password, "package", "packages"),
             if done.password == 1 { "needs" } else { "need" },
             if done.password == 1 {
@@ -3008,7 +3006,7 @@ pub fn summary(a: &Answer) -> String {
     }
     if !a.applied.is_empty() {
         let what = if a.command == "undo" {
-            "taken back"
+            "reverted"
         } else {
             "applied"
         };
@@ -3591,7 +3589,7 @@ impl Run {
         let had = self.grant.is_some();
         self.reread(ctx);
         if let Err(e) = self.leave_answer(ctx, report) {
-            ui::warn(&format!("the direct request got no answer: {e:#}"));
+            ui::warn(&format!("the direct request received no answer: {e:#}"));
         }
         if self.mode >= Mode::Read {
             publish(ctx, report, &mut self.memo);
@@ -3825,7 +3823,7 @@ pub fn remove_poll_along(ctx: &Ctx, going: &[&Ctx]) {
     if let Some(repo) = agent::owner_elsewhere(ctx, &path) {
         if !agent::goes_along(&path, going) {
             ui::note(&format!(
-                "the job that looks for requests on this Mac belongs to {repo} and stays"
+                "the job that looks for requests on this Mac belongs to {repo} and remains"
             ));
         }
         return;
@@ -3874,7 +3872,7 @@ pub(crate) fn show_grant(ctx: &Ctx, grant: &Grant) {
         },
     ));
     rows.push((
-        "looks".into(),
+        "checks".into(),
         if grant.poll == 0 {
             "for requests with each agent run".into()
         } else {
@@ -3930,7 +3928,7 @@ pub fn allow(ctx: &Ctx, args: AllowArgs, binary: &str) -> Result<i32> {
     }
     if !(ctx.interactive && ui::out().tty) {
         return Ok(not_switched_on(
-            "a person at this Mac switches it on, so heimr remote allow asks in a terminal and has no --yes",
+            "a user at this Mac switches it on, so heimr remote allow asks in a terminal and has no --yes",
             Vec::new(),
         ));
     }
@@ -3954,7 +3952,7 @@ fn name_forgotten(old: &Grant, new: &Grant, named_poll: bool) {
     if !old.areas.is_empty() && new.areas.is_empty() {
         let so_far = format!("this Mac allowed only {} so far", old.areas.join(", "));
         ui::note(&match mode {
-            Mode::Read => format!("{so_far}, and mode read keeps no list of areas; when you raise the mode later, --areas sets the limit again"),
+            Mode::Read => format!("{so_far}, and mode read keeps no list of areas; when the mode is raised later, --areas sets the limit again"),
             _ => format!("{so_far}, and without --areas the grant covers every area of mode {}", mode.name()),
         });
     }
@@ -4067,7 +4065,7 @@ pub fn allowed(ctx: &Ctx, grant: &Grant) -> (Mark, String) {
     }
     if agent::unanswered(ctx).is_some() {
         let said =
-            format!("This Mac allows mode {mode}{until}, but no agent picks requests up yet.");
+            format!("This Mac allows mode {mode}{until}, but no agent processes requests yet.");
         return (Mark::Warn, said);
     }
     if agent::switched_off(ctx) {
@@ -4103,7 +4101,7 @@ pub fn record_grant(ctx: &Ctx, grant: &Grant, mode: Mode, binary: &str) -> Resul
             restore_poll(ctx, earlier_poll.as_deref());
             log(
                 ctx,
-                "the new permission was taken back, because the poll did not start",
+                "the new permission was revoked, because the poll did not start",
             );
             return Err(e.context(
                 "the poll that looks for requests did not start, so this Mac keeps the permission it had before",
@@ -4218,7 +4216,7 @@ pub(crate) fn new_grant(ctx: &Ctx, args: AllowArgs, mode: Mode) -> Result<Grant>
     let poll = args.poll.unwrap_or(DEFAULT_POLL);
     if poll != 0 && poll < 30 {
         return Err(ui::wrong_use(format!(
-            "--poll {poll}: look at least 30 s apart, or 0 to look with each agent run"
+            "--poll {poll}: the interval is at least 30 s, or 0 for a check with each agent run"
         )));
     }
     let grant = Grant {
@@ -4568,7 +4566,7 @@ pub fn take_back_earlier(ctx: &Ctx, earlier: &[Earlier]) {
         match moved.filter(|moved| holds_report_of(moved, &setup.name)) {
             Some(moved) => take_back(&moved, setup.name.clone()),
             None => ui::note(&format!(
-                "the last report of {} for {} stays in its repository, because heimr does not find that repository here",
+                "the last report of {} for {} remains in its repository, because heimr does not find that repository here",
                 setup.name,
                 setup.shown()
             )),
@@ -4682,7 +4680,7 @@ fn conclusion(ctx: &Ctx, grant: &Grant, mode: Mode) -> (Mark, String) {
     }
     if agent::unanswered(ctx).is_some() || agent::switched_off(ctx) {
         let said = format!(
-            "This Mac allows mode {}, but no agent picks requests up.",
+            "This Mac allows mode {}, but no agent processes requests.",
             mode.name()
         );
         return (Mark::Warn, said);
@@ -4782,7 +4780,7 @@ pub(crate) fn pushed_head(ctx: &Ctx, remote: &str) -> Result<String> {
     let (head, up) = upstream_commit(ctx, remote)?;
     if up != head {
         bail!(
-            "this Mac is at {}, and {remote} is at {}; run `heimr sync`, and `heimr commit --push` if you have changes of your own, so the other Macs apply what you see here",
+            "this Mac is at {}, and {remote} is at {}; run `heimr sync`, and `heimr commit --push` if there are local changes, so that the other Macs apply the state shown here",
             short(&head),
             short(&up)
         );
@@ -5036,13 +5034,13 @@ fn warn_replaced(m: &str, req: &Request, (command, known): (&str, bool)) {
     ui::warn(&if known {
         format!("{m} has not taken {earlier} yet, and this {command} request replaces it")
     } else {
-        format!("no trusted report from {m} says whether it took {earlier}; this {command} request replaces it")
+        format!("no trusted report from {m} shows whether it took {earlier}; this {command} request replaces it")
     });
 }
 
 fn note_unknown(m: &str, req: &Request) {
     ui::note(&format!(
-        "no trusted report from {m} says whether it took the {} request from {}, so that request stays until {}; {} --machines {} shows what is wrong with its report",
+        "no trusted report from {m} shows whether it took the {} request from {}, so that request remains valid until {}; {} --machines {} shows what is wrong with its report",
         req.command,
         agent::local_time(req.issued),
         agent::local_time(req.expires),
@@ -5187,8 +5185,8 @@ impl Envelope {
             }
             if there != lies(before, m) {
                 in_its_place = Some(match there {
-                    Some(_) => format!("another request for {m} lies there by now"),
-                    None => format!("the request that lay there for {m} before is gone"),
+                    Some(_) => format!("another request for {m} is now stored there"),
+                    None => format!("the request that lay there for {m} before has been removed"),
                 });
             }
         }
@@ -5514,7 +5512,7 @@ fn not_yet_called(old: &str, new: &str, between: Option<&str>) -> String {
     match between {
         None => format!("that Mac stopped reporting as {old}, its name before the rename, and nothing has come as {new} yet; its next agent run sends that"),
         Some(last) => format!(
-            "that Mac stopped reporting as {old}, and nothing has come since; if it isn't called {new} there yet, heimr sync and then {} on that Mac change it",
+            "that Mac stopped reporting as {old}, and nothing has come since; if it is not called {new} there yet, heimr sync and then {} on that Mac change it",
             follow_command(last, new)
         ),
     }
@@ -5523,7 +5521,7 @@ fn not_yet_called(old: &str, new: &str, between: Option<&str>) -> String {
 fn still_called(old: &str, new: &str, older: Option<String>) -> String {
     if let Some(heimr) = older {
         return format!(
-            "that Mac still reports as {old}, its name before the rename, and runs {heimr}, which does not know heimr machine rename; once the new name is published, update heimr there, then heimr sync and {} on that Mac change it there",
+            "that Mac still reports as {old}, its name before the rename, and runs {heimr}, which does not support heimr machine rename; once the new name is published, update heimr there, then heimr sync and {} on that Mac change it there",
             follow_command(old, new)
         );
     }
@@ -5844,7 +5842,7 @@ pub(crate) fn known_machine(ctx: &Ctx, machine: &str) -> Result<()> {
     let names = ctx.config.machine_names();
     if !names.is_empty() && !names.iter().any(|n| n == machine) {
         return Err(ui::wrong_use(format!(
-            "{CONFIG_FILE} has no machine {machine}; it knows {}",
+            "{CONFIG_FILE} has no machine {machine}; it contains {}",
             names.join(", ")
         )));
     }

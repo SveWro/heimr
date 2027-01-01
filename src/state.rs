@@ -142,7 +142,7 @@ impl State {
             Some(bytes) => StateFile::read(&bytes)
                 .with_context(|| {
                     format!(
-                        "cannot parse state file {}; it only records what heimr last saw in sync, so you can delete it, and heimr then treats every difference as new until you apply or capture it",
+                        "cannot parse state file {}; it only records what heimr last saw in sync, so it can be deleted, and heimr then treats every difference as new until that difference is applied or captured",
                         path.display()
                     )
                 })?,
@@ -460,7 +460,7 @@ impl State {
         let mut current: StateFile = match sys.read(&self.path)? {
             Some(bytes) => StateFile::read(&bytes).with_context(|| {
                 format!(
-                    "cannot parse state file {}, so heimr left it as it is; it only records what heimr last saw in sync, so you can delete it",
+                    "cannot parse state file {}, so heimr left it unchanged; it only records what heimr last saw in sync, so it can be deleted",
                     self.path.display()
                 )
             })?,

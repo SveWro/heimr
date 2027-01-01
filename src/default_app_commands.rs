@@ -29,7 +29,7 @@ pub fn typed(ctx: &Ctx, setting: &Setting) -> Result<(String, String)> {
         .all(|(_, l)| l.default_apps.is_empty());
     if nowhere && !needs_new_heimr(ctx) {
         ui::note(&format!(
-            "a heimr older than {SINCE} does not know [{SECTION}] and applies nothing until it is updated"
+            "a heimr older than {SINCE} does not support [{SECTION}] and applies nothing until it is updated"
         ));
     }
     let found = default_apps::found_here(ctx, app);
@@ -158,7 +158,7 @@ fn show(ctx: &Ctx, rows: &[JsonKind]) {
             r.kind.clone(),
             r.layer.clone().unwrap_or_else(|| "not in the repo".into()),
             cell(&r.repo, ""),
-            cell(&r.mac, if unread { "left alone" } else { "no app" }),
+            cell(&r.mac, if unread { "left unchanged" } else { "no app" }),
             r.note.clone().unwrap_or_default(),
         ]);
     }
@@ -179,7 +179,7 @@ fn show(ctx: &Ctx, rows: &[JsonKind]) {
     if differ > 0 && off.is_none() {
         ui::hint(
             &format!("heimr apply {} --all", AreaKind::DefaultApps),
-            "changes this Mac to what the repo says",
+            "applies the values of the repo to this Mac",
         );
     }
     let torn = rows
@@ -187,7 +187,9 @@ fn show(ctx: &Ctx, rows: &[JsonKind]) {
         .filter(|r| default_apps::is_torn(r.note.as_deref()));
     let torn = match torn.count() {
         0 => String::new(),
-        torn => format!(", {torn} left alone because the repo names different apps for one type"),
+        torn => {
+            format!(", {torn} left unchanged because the repo names different apps for one type")
+        }
     };
     ui::done(
         Mark::Ok,

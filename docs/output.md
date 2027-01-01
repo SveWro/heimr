@@ -1,7 +1,8 @@
 # Reading the output
 
-heimr compares two sides, and two words name them. `repo` is the repository and
-`mac` is this Mac. In a terminal with color, `repo` is blue and `mac` yellow.
+heimr compares two sides, which are denoted by two words in the output. `repo`
+is the repository, and `mac` is this Mac. In a terminal with color, `repo` is
+shown in blue and `mac` in yellow.
 
 ## What status shows
 
@@ -16,18 +17,18 @@ defaults  com.apple.finder FXPreferredViewStyle  apply     repo "clmv", mac "Nls
   ("heimr capture" takes this Mac's side where the Mac changed)
 ```
 
-| Status | Meaning | What to do |
+| Status | Meaning | Action |
 |---|---|---|
 | `apply` | the repository changed | `heimr apply` |
 | `capture` | this Mac changed | `heimr capture`, or `heimr apply` with the name of the entry for the value of the repository |
-| `conflict` | both changed | [choose a side](everyday.md#settle-a-conflict) |
+| `conflict` | both changed | [select a side](everyday.md#settle-a-conflict) |
 | `new` | this Mac has never had the entry | `heimr apply` with its name, or `--all` |
-| `unmanaged` | only this Mac has it, and the repository doesn't mention it | nothing, or `heimr capture` |
-| `unreadable` | heimr can't read this side | see [Troubleshooting](troubleshooting.md#an-apps-settings-are-unreadable) |
-| `in sync` | both are the same; only with `--all` or a search term | nothing |
+| `unmanaged` | the entry exists only on this Mac, and the repository does not mention it | none, or `heimr capture` |
+| `unreadable` | this side cannot be read | see [Troubleshooting](troubleshooting.md#the-settings-of-an-app-are-unreadable) |
+| `in sync` | both are equal; shown only with `--all` or a search term | none |
 
 Long values are shortened with `…`. `heimr status --wide` shows them in full,
-and `heimr diff` lists both sides below each other:
+and `heimr diff` lists both sides one below the other:
 
 ```text
 files ~/.gitconfig  apply
@@ -41,49 +42,51 @@ files ~/.gitconfig  apply
   mac   email = kim@home.example
 ```
 
-The last line says how the command went. It starts with `✓` when everything went
-well and with `×` when something failed. Without a symbol, something is left for
-you to do. The lines in parentheses below it suggest commands. `advice = false`
-under `[settings]` hides them on every Mac. `--quiet` shows only warnings and
-errors and asks no questions, so a command that needs an answer stops with exit
-code 2.
+The last line states the result of the command. It starts with `✓` if the
+command succeeded and with `×` if something failed. If it has no symbol,
+something remains to be done. The lines in parentheses below it suggest
+commands, and are hidden on every Mac with `advice = false` under `[settings]`.
+`--quiet` shows only warnings and errors and asks no questions, so that a
+command that requires an answer stops with exit code 2.
 
 ## Choose from a list
 
-`capture` shows a list before it writes, and `apply`, `undo` and `upgrade` show
-one when you answer their question with `p`:
+`capture` shows a list before it writes. `apply`, `undo` and `upgrade` show
+one if their question is answered with `p`:
 
-| Key | What it does |
+| Key | Function |
 |---|---|
 | Up and Down | move |
-| Space | switch the entry on or off |
-| Ctrl+A | switch all entries on or off |
+| Space | select or deselect the entry |
+| Ctrl+A | select or deselect all entries |
 | Return | confirm |
 | Esc | cancel |
 
-In a longer list you can type to filter it. If chosen entries are hidden by the
-filter, the first Return shows them again and the second one confirms.
+A longer list is filtered by typing. If the filter hides selected entries, the
+first Return shows them again, and the second one confirms the selection.
 
 ## Progress and logs
 
-While heimr waits, a small symbol turns and shows the elapsed time. For packages
-there is a bar with the number done and the current one. One package can take
-minutes, especially a Cargo crate that is built on your Mac.
+While heimr waits, a rotating symbol and the elapsed time are shown. For
+packages, a progress bar shows the number of completed packages and the
+current one. A single package can take several minutes, especially a Cargo
+crate that is compiled on the Mac.
 
-Homebrew and the other tools don't print into heimr's output. Everything they
-say goes to a file in `~/Library/Logs/heimr`, and an error names that file. With
-`--verbose` you see their lines while the command runs, along with every command
-heimr starts.
+The output of Homebrew and of the other tools is not mixed with that of heimr.
+It is written to a file in `~/Library/Logs/heimr`, and an error message
+contains the name of this file. With `--verbose` these lines are shown while
+the command runs, together with every command that heimr starts.
 
 ## Passwords and Touch ID
 
-heimr asks for administrator rights right before the step that needs them and
-says what for. It gives them up again after that step. The dialog itself comes
-from macOS and always names `sudo`.
+heimr requests administrator rights immediately before the step that requires
+them, states the purpose, and releases them after this step. The dialog itself
+is provided by macOS and always names `sudo`.
 
 ## Use it in a script
 
-In a pipe, heimr prints whole lines without color, so `grep` and `awk` work:
+In a pipe, heimr prints complete lines without color, so that they can be
+processed with `grep` and `awk`:
 
 ```bash
 heimr status | grep cask
@@ -91,12 +94,12 @@ heimr status --json
 heimr plan --json
 ```
 
-[`heimr login-items`](settings.md#login-items),
-[`heimr services list`](services.md#see-what-runs),
-[`heimr default-app list`](default-apps.md#see-what-is-set),
-[`heimr machine list` and `heimr profile list`](machines.md) and
-`heimr fleet status`, `plan` and `doctor` take `--json` too. [All Macs in a script](fleet.md#all-macs-in-a-script)
-lists the fields of the fleet commands.
+`--json` is also supported by [`heimr login-items`](settings.md#login-items),
+[`heimr services list`](services.md#list-the-services), [`heimr default-app
+list`](default-apps.md#list-the-default-apps), [`heimr machine list` and `heimr
+profile list`](machines.md) and `heimr fleet status`, `plan` and `doctor`. The
+fields of the fleet commands are listed under [All Macs in a
+script](fleet.md#all-macs-in-a-script).
 
 `status` and `plan` print a list with one object per entry:
 
@@ -104,115 +107,121 @@ lists the fields of the fleet commands.
 |---|---|
 | `area`, `id`, `label` | the area, the name for commands, and the name in the table |
 | `status` | `in_sync`, `apply`, `capture`, `conflict`, `new`, `unmanaged` or `unreadable` |
-| `unreadable` | whether this Mac's value couldn't be read |
-| `repo`, `mac` | both values in short form, `null` where there is none |
-| `hidden` | whether `repo` or `mac` holds a remark instead of the value, because a [secret](dotfiles.md#files-with-a-secret-in-them) is or could be in it; both can then read the same although the values differ |
-| `needs_root` | whether the change needs administrator rights |
+| `unreadable` | whether the value of this Mac could not be read |
+| `repo`, `mac` | both values in short form, `null` if there is none |
+| `hidden` | whether `repo` or `mac` contains a remark instead of the value, because a [secret](dotfiles.md#files-with-a-secret-in-them) is or could be in it; both remarks can then be equal although the values differ |
+| `needs_root` | whether the change requires administrator rights |
 | `note` | a remark, or `null` |
-| `versions` | only when heimr looked versions up, as with `--outdated`: `installed`, `available`, `outdated`, `held` and `updates_itself` |
+| `versions` | only if heimr determined versions, as with `--outdated`: `installed`, `available`, `outdated`, `held` and `updates_itself` |
 
-Entries in sync are only in the list with `status --all`. `plan --json` leaves
-out what a plain `apply` leaves out, so the list can be empty while the exit
-code is 2. `plan --all --json` has those entries too.
+Entries in sync are included only with `status --all`. `plan --json` omits the
+same entries as `apply` without arguments, so that the list can be empty while
+the exit code is 2. `plan --all --json` includes these entries as well.
 
-The result goes to stdout. Progress, warnings, errors and hints go to stderr.
+The result is written to stdout. Progress, warnings, errors and hints are
+written to stderr.
 
-heimr asks questions only in a terminal. Anywhere else it stops with exit code 2
-and names the flag that answers the question, mostly `--yes`. Switching on
-remote control is an exception. It has no such flag and needs a person. So does
-the question of `heimr agent install` whether reports may go to the `notify`
-address in `heimr.toml`. Without a terminal, heimr installs the agent, sends no
-messages and says so.
+heimr asks questions only in a terminal. Otherwise it stops with exit code 2
+and shows the option that answers the question, which is `--yes` in most
+cases. There are two exceptions. Remote control has no such option, since it
+has to be switched on by a person. The same applies to the question of `heimr
+agent install` whether reports may be sent to the `notify` address in
+`heimr.toml`. Without a terminal, heimr installs the agent, sends no messages
+and reports this.
 
 ## Environment variables
 
-`HEIMR_REPO` names the repository, `HEIMR_MACHINE` the machine and `HEIMR_STATE`
-the state file. The options `--repo`, `--machine` and `--state` come first.
+`HEIMR_REPO` specifies the repository, `HEIMR_MACHINE` the machine and
+`HEIMR_STATE` the state file. The options `--repo`, `--machine` and `--state`
+take precedence.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | it worked, or there was nothing to do |
+| 0 | the command succeeded, or there was nothing to do |
 | 1 | something failed |
-| 2 | something is left to do, a question wasn't answered or was answered with no, or the command was written wrong |
-| 3 | `remote setup` switched remote control on, but the agent waits for a signed commit |
-| 4 | not found: the package, key, file, Dock entry, service, project, Mac or profile you named isn't there; `upgrade` and the fleet commands that ask other Macs return 2 for a name they don't know, and so does `--project`; `status`, `diff`, `plan`, `apply` and `capture` return 0 |
-| 5 | `remote setup` switched remote control on, but your account isn't the one logged in at the screen, so no agent runs yet |
-| 6 | `remote setup --background` switched remote control on, but the background agent could not be installed |
+| 2 | an action is still required, a question was not answered or was answered with no, or the command was invalid |
+| 3 | `remote setup` switched on remote control, but the agent is waiting for a signed commit |
+| 4 | not found: the given package, key, file, Dock entry, service, project, Mac or profile does not exist; `upgrade` and the fleet commands that send a request to other Macs return 2 for an unknown name, as does `--project`; `status`, `diff`, `plan`, `apply` and `capture` return 0 |
+| 5 | `remote setup` switched on remote control, but the account is not the one logged in on the screen, so that no agent runs yet |
+| 6 | `remote setup --background` switched on remote control, but the background agent could not be installed |
 | 130 | interrupted with Ctrl+C |
 
-A file that can't be read is a failure too. `plan` and `apply` name it and
-return 1 when nothing else is left to do. They also return 1 when none of the
-entries you asked for can be read, and `plan` does when all it lists is a whole
-domain without values in the repository.
+A file that cannot be read counts as a failure too. `plan` and `apply` report
+it and return 1 if nothing else remains to be done. They also return 1 if none
+of the requested entries can be read. `plan` does the same if it lists nothing
+but a whole domain without values in the repository.
 
-Code 2 for something left to do comes from
+Exit code 2 for a required action is returned by
 
-- `plan`, `fleet plan` and `docs --check`, when there is anything to apply or
+- `plan`, `fleet plan` and `docs --check`, if there is anything to apply or
   write
-- `apply`, when it applied nothing because the rest waits for you
-- `prune` without `--yes`, when it found a package to remove or old versions and
-  downloads to clear, and with `--yes` when App Store apps stayed because nobody
-  gave the password
-- `upgrade`, when it had to leave out everything it planned, or when a package
-  you named isn't installed, heimr itself can't be updated here or packages are
+- `apply`, if nothing was applied because the remaining entries require a
+  decision
+- `prune` without `--yes`, if it found a package to remove or old versions and
+  downloads to delete, and with `--yes` if App Store apps were kept because
+  the password was not given
+- `upgrade`, if all planned packages had to be omitted, or if a given package
+  is not installed, heimr itself cannot be updated here, or packages are
   switched off on this Mac
 
-`upgrade` returns 0 when a package you named stays as it is on purpose, because it
-is pinned, on the ignore list or listed with a version, and names the reason.
-`status`, `diff`, `plan`, `apply` and `capture` also return 0 when nothing matches
-the name you gave, and say so. They take it as a filter, not as the name of one
-entry.
+`upgrade` returns 0 if a given package is kept at its version intentionally,
+because it is pinned, on the ignore list or listed with a version, and shows
+the reason. `status`, `diff`, `plan`, `apply` and `capture` also return 0 if
+nothing matches the given name, and report this. They treat the name as a
+filter and not as the name of a single entry.
 
-`undo` returns 1 when a change it was to take back is still there, when it had to
-leave out everything it found, and when a launch agent it stopped starts again at
-the next login.
+`undo` returns 1 if a change that was to be reverted still exists, if
+everything it found had to be omitted, or if a launch agent that was stopped
+starts again at the next login.
 
-`status` returns 0 also when entries differ, and 1 when an area couldn't be
-read. A single `unreadable` entry doesn't change the code. `plan` returns 2 when
-there is something to apply. `check` and `doctor` return 1 when they find a
-problem. `status --outdated` and `upgrade` return 1 when a source such as npm or
-Go didn't answer. `prune` with a name returns 2 when another package still needs
-it.
+`status` returns 0 even if entries differ, and 1 if an area could not be read.
+A single `unreadable` entry does not affect the exit code. `plan` returns 2 if
+there is something to apply. `check` and `doctor` return 1 if they find a
+problem. `status --outdated` and `upgrade` return 1 if a source such as npm or
+Go did not respond. `prune` with a name returns 2 if another package still
+requires the given one.
 
-The fleet commands that send a request return 1 when a Mac refused, failed or
-didn't answer in time, when an answer can't be trusted, and when nothing was
-sent because remote control isn't on at any Mac asked or all of them still have
-a request waiting. When you chose the Macs by name, with `--profile` or with
-`--except`, one of them that got no request is enough for 1. `fleet plan` also
-returns 1 when a Mac answered for another commit or couldn't read one of its
-areas. With `--wait 0` heimr waits for no answer and returns 0 once every Mac
-you chose has its request.
+The fleet commands that send a request return 1 in the following cases: a Mac
+refused the request, failed or did not answer in time, an answer cannot be
+trusted, or nothing was sent because remote control is not switched on at any
+selected Mac or because all of them still have a waiting request. If the Macs
+were selected by name, with `--profile` or with `--except`, a single one that
+received no request is sufficient for exit code 1. `fleet plan` also returns 1
+if a Mac answered for a different commit or could not read one of its areas.
+With `--wait 0` heimr does not wait for answers and returns 0 once every
+selected Mac has its request.
 
-`fleet status` returns 1 when a Mac failed, works with other commits, gets no new
-ones, hasn't reported under its new name yet, hasn't reported for 12 hours
-(longer if its agent runs less often) or couldn't read one of its areas, and when
-an answer can't be trusted. `fleet rollout` returns 1 when a Mac in the wave
-failed or didn't answer in time, and 0 when the wave went through or was sent
-with `--wait 0`.
+`fleet status` returns 1 if a Mac failed, works with different commits,
+receives no new ones, has not reported under its new name yet, has not
+reported for 12 hours (or longer if its agent runs less often) or could not
+read one of its areas, and if an answer cannot be trusted. `fleet rollout`
+returns 1 if a Mac in the wave failed or did not answer in time, and 0 if the
+wave succeeded or was sent with `--wait 0`.
 
-With `--ssh`, `fleet plan` returns 1 as soon as one Mac is silent.
-`fleet status` does so only when none answers or when none of the Macs you named
-has an SSH address, and the table names the silent ones. An unreadable area on
-the Mac you sit at counts there as well. `fleet plan` and `fleet apply` return 1
-when a Mac didn't get the commits of the Mac you sit at. `fleet apply` and
-`fleet upgrade` also return 1 when no other Mac could be asked, and `fleet plan`
-when this Mac isn't among the ones you chose either.
+With `--ssh`, `fleet plan` returns 1 as soon as one Mac does not answer. `fleet
+status` does so only if none answers or if none of the given Macs has an SSH
+address, and the Macs without an answer are listed in the table. With either
+command, an area that cannot be read on this Mac also results in exit code 1.
+`fleet plan` and `fleet apply` return 1 if a Mac did not receive the commits of
+this Mac. `fleet apply` and `fleet upgrade` also return 1 if no other Mac could
+be contacted, and `fleet plan` if in addition this Mac is not among the
+selected ones.
 
-With `--direct`, every Mac that gives no answer that counts is enough for 1,
-also in `fleet status`.
+With `--direct`, a single Mac without a valid answer is sufficient for exit
+code 1, also in `fleet status`.
 
 ## Colors and symbols
 
-| Looks like | Meaning |
+| Representation | Meaning |
 |---|---|
-| `repo` in blue, `mac` in yellow | which side a value comes from |
+| `repo` in blue, `mac` in yellow | the side from which a value originates |
 | red and bold | a conflict or an error |
 | dim | headers and hints |
-| `✓` and `×` | done and failed, `[ok]` and `[x]` without UTF-8 |
+| `✓` and `×` | success and failure, `[ok]` and `[x]` without UTF-8 |
 | `~` | a question |
 
-heimr uses the 16 colors of your terminal's own scheme. `NO_COLOR`, `--no-color`
-and `TERM=dumb` switch color off, and `--color always` keeps it on in a pipe. No
-message depends on color or on a symbol alone.
+heimr uses the 16 colors of the color scheme of the terminal. `NO_COLOR`,
+`--no-color` and `TERM=dumb` switch off color, and `--color always` keeps it
+on in a pipe. No message relies on color or on a symbol alone.

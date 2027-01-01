@@ -295,7 +295,7 @@ fn out_of_reach(ctx: &Ctx) -> Option<String> {
     );
     let Ok(here) = loaded else {
         return Some(format!(
-            "{CONFIG_FILE} does not load there, so its agent takes no request; heimr check on that Mac says why"
+            "{CONFIG_FILE} does not load there, so its agent takes no request; heimr check on that Mac shows the reason"
         ));
     };
     let grant = load_grant(&here).ok().flatten();
@@ -318,7 +318,7 @@ fn hand_over(ctx: &Ctx, caller: &mut Caller, delivery: &Delivery, sent: &str) ->
     write_atomic(ctx, &inbox(ctx), &serde_json::to_vec(&waiting)?)?;
     if !wakes_the_agent(ctx) {
         return Ok(Reply::Refused(
-            "its agent did not start, because nobody is logged in there or macOS keeps the agent from running; heimr doctor --remote on that Mac says which".into(),
+            "its agent did not start, because no user is logged in there or macOS keeps the agent from running; heimr doctor --remote on that Mac shows which".into(),
         ));
     }
     Ok(answer_to(ctx, caller, sent))

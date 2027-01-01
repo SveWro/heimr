@@ -1,77 +1,85 @@
 # Remote control
 
-With remote control, one Mac can ask others for their state and tell them to
-apply the repository. The Mac you sit at puts a signed request into the
-repository, and the agent on the other Mac picks it up within a minute. The other
-Macs need no open port for this. If a minute is too long,
-[send requests directly](#get-answers-within-seconds).
+With remote control, one Mac can query the state of other Macs and instruct
+them to apply the repository. The controlling Mac writes a signed request to
+the repository, and the agent on the other Mac reads it within one minute.
+Since each Mac fetches the requests from the Git host, no Mac needs an open
+port for this. If one minute is too long, requests can be [sent
+directly](#get-answers-within-seconds).
 
-Each Mac has to allow this itself, and it decides how far that goes.
+Remote control has to be allowed on each Mac itself, where the extent of the
+permission is also set.
 
 ## Choose what others may do
 
-| Mode | Other Macs may |
+| Mode | Permitted requests from other Macs |
 |---|---|
-| `off` | nothing, which is the default |
-| `read` | ask for `plan` and `doctor` |
-| `settings` | also apply settings, app settings, appearance, menu bar, Dock and desktop picture, and undo that |
-| `manage` | also apply and undo packages, services, dotfiles, Terminal profiles and the [default apps](default-apps.md#macos-asks-first) for mail and links, and run `upgrade`, but only from signed commits |
+| `off` | none, which is the default |
+| `read` | `plan` and `doctor` |
+| `settings` | in addition, apply and undo settings, app settings, appearance, menu bar, Dock and desktop picture |
+| `manage` | in addition, apply and undo packages, services, dotfiles, Terminal profiles and the [default apps](default-apps.md#macos-asks-first) for mail and links, and run `upgrade`, but only from signed commits |
 
-Start with `read` or `settings`. You can change it later.
+It is recommended to start with `read` or `settings`, since the mode can be
+changed later.
 
 ## Add a Mac
 
-Here Laptop is the Mac you sit at, and Studio should take requests. Studio needs
-Remote Login, under General, Sharing in System Settings:
+In the following example, Laptop is the controlling Mac, and Studio should
+accept requests. Studio requires Remote Login, which is switched on in System
+Settings under General, Sharing:
 
 ![The Remote Login page of System Settings, switched on and open to administrators](images/remote-login.png)
 
-On Laptop, run:
+The following command is run on Laptop:
 
 ```bash
 heimr fleet add Studio --ssh me@studio.local
 ```
 
-heimr asks which key should sign your requests and shows those it finds in
-Secretive, in 1Password, in your SSH agent and in `~/.ssh`. It can also create
-one. Then it asks for the mode. After that it goes through these steps on Studio
-over a single SSH connection:
+heimr asks which key should sign the requests and lists the keys found in
+Secretive, in 1Password, in the SSH agent and in `~/.ssh`. A new key can also
+be created. After the mode has been selected, the following steps are carried
+out on Studio over a single SSH connection:
 
-1. It copies heimr there if it is missing.
-2. It clones the repository with a key made for Studio's agent.
-3. It shows the mode and the key, and you confirm both.
-4. It installs the agent and trusts Studio's answers.
+1. heimr is copied to Studio if it is missing.
+2. The repository is cloned with a key that was created for the agent of
+   Studio.
+3. The mode and the key are shown and have to be confirmed.
+4. The agent is installed, and its answers are trusted on Laptop.
 
-Studio's agent needs write access to the repository for its answers. When the Git
-host refuses its key, heimr adds it as a deploy key. It uses `gh` for github.com and
-`glab` for gitlab.com and hosts that begin with `gitlab.`, if you are logged in
-there, and on Forgejo and Gitea a token in `FORGEJO_TOKEN` or `GITEA_TOKEN`.
-Otherwise it copies the key to the clipboard, opens the right page in your browser
-and waits for you. If your Git host has another address in the browser than in SSH,
-name it with `--web https://git.example.com`. heimr remembers it.
+The agent of Studio writes its answers to the repository and therefore requires
+write access. If the Git host refuses its key, heimr registers it as a deploy
+key. For github.com this is done with `gh`, and for gitlab.com and hosts that
+begin with `gitlab.` with `glab`, provided that a login exists. For Forgejo and
+Gitea a token in `FORGEJO_TOKEN` or `GITEA_TOKEN` is used. Otherwise heimr
+copies the key to the clipboard, opens the corresponding page in the browser
+and waits. If the address of the Git host in the browser differs from that in
+SSH, `--web https://git.example.com` specifies it, and heimr stores it for
+later use.
 
-heimr sends a token only to a web address you confirmed, by saying yes to the
-question that names it or with `--web`. When the Git host or its port changes, heimr
-asks again. An address that another Mac offers, or that heimr noted before 0.4.0,
-only appears in the question. If it names another host than the repository, Return
-answers no.
+A token is sent only to a web address that was confirmed, either in the
+question that names it or with `--web`. If the Git host or its port changes,
+heimr asks again. An address that was suggested by another Mac, or that was
+stored by a version before 0.4.0, appears only in the question. If it contains
+a different host than the repository, the default answer is no.
 
-If Studio already has a copy of the repository under another address than yours,
-for example on the Git server you used before, heimr names both and asks whether
-they lead to the same repository on the same server. After a no it changes
-nothing on Studio and prints the command that moves it to your address.
+If Studio already has a clone of the repository under a different address, for
+example on a Git server that was used before, heimr shows both addresses and
+asks whether they lead to the same repository on the same server. If the answer
+is no, nothing is changed on Studio, and the command that changes its address
+is printed.
 
-When `heimr.toml` has settings of apps that aren't from Apple, heimr also asks
-whether requests may change those. In mode `settings`, that answer decides. In
-mode `manage`, requests at a signed commit may change them either way, and the
-answer counts for requests at an unsigned commit and for the agent.
+If `heimr.toml` contains settings of apps that are not from Apple, heimr also
+asks whether requests may change them. In mode `settings` this answer is
+decisive for all requests. In mode `manage`, requests at a signed commit may
+change these settings in any case, and the answer applies to requests at an
+unsigned commit and to the agent.
 
-If you run `heimr fleet add` for a Mac again, heimr names the mode the Mac has
-so far and starts the list with it. If `remote` under `[automation]` holds the
-Mac at that mode, the Mac itself may allow more, and heimr asks before it lowers
-that. With several Macs it names the mode of each.
-It starts with their mode only when all of them have the same one, and otherwise
-with `settings`.
+If `heimr fleet add` is run again for a Mac, its current mode is shown and
+preselected. If this mode results from `remote` under `[automation]`, the Mac
+itself may allow more, and heimr asks before it reduces this permission. For
+several Macs, heimr shows the mode of each one. If all of them have the same
+mode, it is preselected, and otherwise `settings` is.
 
 ## Send a request
 
@@ -81,48 +89,55 @@ heimr fleet apply --machines Studio --yes
 heimr fleet status
 ```
 
-`plan` shows what Studio would change, `apply` tells it to go ahead, and
-`status` shows the last answer of every Mac. heimr waits two minutes for the
-answers, and `--wait` sets another time in seconds. A Mac that is asleep answers
-when it wakes up, as long as the request is still valid. That is 24 hours, and
-`--expires 3d` sets another time, up to `7d`. A Mac whose remote control is off
-gets no request, and heimr says so.
+`plan` shows the changes that are pending on Studio, `apply` instructs Studio
+to make them, and `status` shows the last answer of every Mac. heimr waits two
+minutes for the answers, and `--wait` sets a different time in seconds. A Mac
+that is asleep answers after it has woken up, provided that the request is
+still valid. A request is valid for 24 hours, and `--expires 3d` sets a
+different period of up to `7d`. If remote control is off on a Mac, heimr
+reports this and sends it no request.
 
-A request contains no settings. Studio applies the commit you have pushed, so
-run `heimr commit --push` first. Entries Studio has never had are left out
-unless you add `--new`, and what someone changed on Studio itself always stays.
+A request contains no settings. Since Studio applies the pushed commit, `heimr
+commit --push` has to be run first. Entries that Studio has never had are
+omitted unless `--new` is given, and changes that were made on Studio itself
+are never overwritten.
 
-`heimr fleet upgrade --yes` updates the packages, and `heimr fleet doctor` asks
-whether the Mac is ready.
+`heimr fleet upgrade --yes` updates the packages, and `heimr fleet doctor`
+queries whether the Mac meets all requirements.
 
-A Mac can also refuse and then says why, for example because someone left
-something uncommitted there:
+A Mac can refuse a request and then gives the reason, for example that its
+repository contains uncommitted changes:
 
 ```text
 × Studio  refused: the repository here has uncommitted changes: docs/catalog.md
 ```
 
-`heimr fleet status` also names a Mac that works with other commits than the
-repository and returns exit code 1. If that Mac has commits that were never
-pushed, run `heimr commit --push` there and then `heimr sync` on your Mac. If
-others have pushed in the meantime as well, `heimr sync` comes first there and
-combines the two. If no branch is checked out in its repository, run
-`git switch` there with the name of the branch, for example `git switch main`. If
-the branch was renamed or deleted on the Git host, `heimr sync` says how to
-follow another one. A branch that follows none on the Git host gets no new
-commits either, and heimr names it as soon as Studio lacks a commit you have
-pushed.
+`heimr fleet status` also lists every Mac that works with different commits
+than the repository, and then returns exit code 1. If that Mac has commits
+that were never pushed, `heimr commit --push` has to be run there and `heimr
+sync` on the controlling Mac afterwards. If others have pushed in the meantime
+as well, `heimr sync` is required there first, which combines the two.
 
-If the agent on a Mac could not fetch for 12 hours (longer if it runs less often),
-`heimr fleet status` says that this Mac gets no new commits. It shows what Git
-said there and what to do about it. Hours without a connection alone don't bring
-this up. That Mac can't report in that time, and its last report turns stale.
+If no branch is checked out in the repository of the other Mac, `git switch`
+has to be run there with the name of the branch, for example `git switch main`.
+If the branch was renamed or deleted on the Git host, `heimr sync` describes
+how to follow another one. A branch that follows none on the Git host receives
+no new commits either, and is reported as soon as Studio lacks a commit that
+was pushed.
 
-All Macs of a fleet should follow the same branch. If Studio follows another
-one, `heimr fleet status` names both branches when Studio lacks a commit you
-have pushed. Without `--ssh`, `plan` and `apply` need the very same commit on
-both Macs, so they name the branches as well. If you want it that way, for
-example to try something out there, leave that Mac out with `--except Studio`.
+If the agent on a Mac could not fetch for 12 hours, or longer if it runs less
+often, `heimr fleet status` states that this Mac receives no new commits. The
+error message of Git on that Mac is shown together with a suggested remedy.
+This message does not appear if the only cause is a missing network
+connection. In that case the Mac cannot report either, and its last report
+becomes stale.
+
+All Macs of a fleet should follow the same branch. If Studio follows a
+different one, `heimr fleet status` shows both branches as soon as Studio
+lacks a commit that was pushed. Without `--ssh`, `plan` and `apply` require
+the same commit on both Macs and therefore show the branches as well. If the
+difference is intended, for example for a test, that Mac is excluded with
+`--except Studio`.
 
 ## Take an apply back
 
@@ -130,111 +145,123 @@ example to try something out there, leave that Mac out with `--except Studio`.
 heimr fleet undo Studio
 ```
 
-This does on Studio what [`heimr undo`](undo.md) does there. heimr shows when the
-last run was, what started it and which entries it changed, and then asks.
-Without a terminal it needs `--yes`. The last run can also be one that Studio's
-agent or someone at Studio started, so look at the list first.
+This command has the same effect on Studio as [`heimr undo`](undo.md) run
+there. heimr shows the time of the last run, its origin and the changed
+entries, and then asks for confirmation. Without a terminal, `--yes` is
+required. Since the last run may also have been started by the agent of Studio
+or by a person at Studio, the list should be examined first.
 
-heimr reads that list from Studio's last report. If somebody runs `heimr apply`
-on Studio in the meantime, Studio refuses the request, because it names the run
-you saw. With `--direct`, heimr asks Studio for a new list first. That takes a
-second signature.
+The list is taken from the last report of Studio. If `heimr apply` is run on
+Studio in the meantime, Studio refuses the request, because the request refers
+to the run that was shown. With `--direct`, heimr requests a new list from
+Studio first, which requires a second signature.
 
-Whatever changed on Studio since that run stays, and so does everything the mode
-doesn't cover or that needs administrator rights. The answer lists it. Packages
-stay too unless you add `--packages`, which needs mode `manage` and a signed
-commit. `--areas dock,defaults` limits it to these areas.
+Values that were changed on Studio since that run are not reverted. The same
+applies to all entries that are not covered by the mode or that require
+administrator rights. They are listed in the answer. Packages are kept as well
+unless `--packages` is given, which requires mode `manage` and a signed
+commit. `--areas dock,defaults` restricts the command to these areas.
 
-A second `heimr fleet undo` stops, so that a request sent twice by mistake
-doesn't go back two runs. If something of the run is left on Studio, the second
-one offers what is left. `--further` goes on with the run before in both cases.
+A second `heimr fleet undo` stops, so that a request that was sent twice by
+mistake does not revert two runs. If a part of the run has not been reverted
+on Studio, the second command offers this part. In both cases `--further`
+continues with the run before.
 
-With `--ssh`, heimr runs `heimr undo --yes` on the other Macs. There is no list
-beforehand, and every call goes back one run further.
+With `--ssh`, heimr runs `heimr undo --yes` on the other Macs. No list is
+shown beforehand, and every call reverts one further run.
 
-A Mac with an older heimr can't do this. heimr says so and sends it nothing,
-until you have run `heimr upgrade heimr` there.
+A Mac with an older version of heimr does not support this request. This is
+reported, and nothing is sent to it until `heimr upgrade heimr` has been run
+there.
 
 ## Get answers within seconds
 
-If the other Mac has Remote Login on, a request can go there directly:
+If Remote Login is switched on, a request can be sent to the other Mac
+directly:
 
 ```bash
 heimr fleet add Studio --direct
 heimr fleet plan --machines Studio --direct
 ```
 
-`fleet add --direct` makes a second key on Laptop that is only for the way there,
-and Studio asks whether it may be used. Then Studio gets a line in
-`~/.ssh/authorized_keys` that lets this key start `heimr remote serve` and
-nothing else. You can run `fleet add` with `--direct` for a Mac that is already
-set up, too.
+`fleet add --direct` creates a second key on Laptop that is used only for this
+connection, and Studio asks whether it may be used. Studio then adds a line to
+`~/.ssh/authorized_keys` that permits this key to start `heimr remote serve`
+and nothing else. `fleet add --direct` can also be run for a Mac that is
+already set up.
 
-`fleet plan`, `apply`, `undo`, `doctor`, `upgrade` and `status` take `--direct`. The
-request is the same one that otherwise goes into the repository. It has the same
-signature, Studio checks it the same way, and its agent runs it. Studio also
-needs its address in `heimr.toml`, as `ssh = "me@studio.local"`. It still fetches
-the commit from the Git host, so push first. If it can't get the commit, its
-answer says so.
+`fleet plan`, `apply`, `undo`, `doctor`, `upgrade` and `status` accept
+`--direct`. The request is identical to the one that is otherwise written to
+the repository. It has the same signature, is verified by Studio in the same
+way, and is carried out by its agent. The address of Studio is required in
+`heimr.toml`, as `ssh = "me@studio.local"`. Since Studio still fetches the
+commit from the Git host, the commit has to be pushed first. If it cannot be
+fetched, this is stated in the answer.
 
-`status --direct` asks each Mac for a new answer, so it needs your signature and
-takes `--key` like the others. Without `--direct`, `status` only reads the last
-answers in the repository.
+`status --direct` requests a new answer from each Mac. It therefore requires a
+signature and accepts `--key` like the other commands. Without `--direct`,
+`status` only reads the last answers from the repository.
 
-heimr waits two minutes, and `--wait` sets another time in seconds. If Studio
-doesn't answer, heimr says why and names the same command without `--direct`. It
-doesn't switch to the repository by itself. When the time was too short, Studio
-goes on working, and `heimr fleet status` shows the answer later. `fleet status`
-also shows the last direct answer when the report in the repository is older.
+heimr waits two minutes, and `--wait` sets a different time in seconds. If
+Studio does not answer, heimr shows the reason and the same command without
+`--direct`. It does not use the repository automatically. If the time was too
+short, Studio continues its work, and `heimr fleet status` shows the answer
+later. `fleet status` also shows the last direct answer if the report in the
+repository is older.
 
-If a Mac didn't answer, the command heimr names has the same options and only
-the Macs that were asked. Macs that `--canary` or `--max-failures` kept from
-starting aren't in it.
+The suggested command has the same options and contains only the Macs that were
+sent a request but did not answer. Macs that were held back by `--canary` or
+`--max-failures` are not included.
 
-`--parallel`, `--canary` and `--max-failures` work as they do with
-[`--ssh`](#many-macs-at-once). With `--canary`, the other Macs get no request
-until the first ones have succeeded, and the request for the first ones doesn't
-name the others. With `--max-failures`, heimr goes in groups as large as
-`--parallel` says and starts a group when the one before it is done. Every group
-gets its own request. `--direct` and `--ssh` don't go together.
+`--parallel`, `--canary` and `--max-failures` have the same meaning as with
+[`--ssh`](#many-macs-at-once). With `--canary`, the other Macs receive no
+request until the first ones have succeeded, and the request for the first
+ones does not mention the others. With `--max-failures`, the Macs are divided
+into groups of the size given by `--parallel`, and a group is started when the
+previous one is complete. Each group receives a separate request. `--direct`
+and `--ssh` cannot be combined.
 
-A key with Touch ID asks for each request. That is once for all Macs, twice with
-`--canary`, and once per group with `--max-failures`. For 20 Macs with
-`--max-failures 2`, that makes five times, or twice with `--parallel 10`. The
-second question comes only when the first Macs are done. If you miss it, the
-remaining Macs get no request, and heimr says so.
+A key with Touch ID asks for confirmation of each request. This is required
+once for all Macs, twice with `--canary`, and once per group with
+`--max-failures`. For 20 Macs with `--max-failures 2` this results in five
+confirmations, or in two with `--parallel 10`. Every further confirmation is
+requested only after the previous Macs have finished. If it is missed, heimr
+reports this and sends no request to the remaining Macs.
 
-An `apply` or `upgrade` you sent through the repository may still wait on Studio
-for its commit. `plan`, `doctor` and `status` with `--direct` get their answer
-anyway, and the waiting request stays. A newer `apply`, `upgrade` or `undo` with
-`--direct` replaces it as soon as Studio accepts it, and the answer says so.
-Through the repository, heimr sends no `plan` or `doctor` while an `apply` or
-`upgrade` still waits, because it would take its place.
+An `apply` or `upgrade` that was sent through the repository may still be
+waiting on Studio for its commit. `plan`, `doctor` and `status` with `--direct`
+are still answered, and the waiting request is kept. A newer `apply`, `upgrade`
+or `undo` with `--direct` replaces it as soon as Studio accepts the new
+request, and the answer mentions the replacement. Through the repository, heimr
+sends no `plan` or `doctor` while an `apply` or `upgrade` is waiting, because
+the new request would take its place.
 
-Without `fleet add`, do it by hand. Print the key on Laptop:
+Direct requests can also be allowed without `fleet add`. The following command
+prints the required key on Laptop:
 
 ```bash
 heimr fleet key --direct
 ```
 
-Then allow it on Studio, in a terminal:
+It is then allowed on Studio, in a terminal:
 
 ```bash
 heimr remote direct on --key 'ssh-ed25519 AAAA... heimr direct Laptop'
 ```
 
-With `--from 192.0.2.7`, Studio takes connections with this key only from that
-address. It accepts several, separated by commas, ranges such as
-`198.51.100.0/24` and patterns such as `192.0.2.*`. A range has to start with its
-first address, because sshd refuses others. Names such as `laptop.local` don't
-work, because sshd on macOS compares only addresses. `heimr remote direct off`
-removes the line again.
+With `--from 192.0.2.7`, Studio accepts connections with this key only from
+that address. Several addresses can be given, separated by commas, as well as
+ranges such as `198.51.100.0/24` and patterns such as `192.0.2.*`. A range has
+to start with its first address, because sshd refuses others. Names such as
+`laptop.local` are not supported, because sshd on macOS compares only
+addresses. `heimr remote direct off` removes the line again.
 
 ## Work over SSH instead
 
-With `--ssh`, `status`, `plan`, `apply`, `undo` and `upgrade` log in to the other
-Mac and run heimr there. This needs no remote control on the other side, only an SSH
-key that Mac accepts and its address in `heimr.toml`:
+With `--ssh`, `status`, `plan`, `apply`, `undo` and `upgrade` log in to the
+other Mac and run heimr there. This does not require remote control on the
+other side. The only requirements are an SSH key that the Mac accepts and its
+address in `heimr.toml`:
 
 ```toml
 [machine.Studio]
@@ -246,39 +273,43 @@ heimr fleet status --ssh
 heimr fleet apply --ssh --yes
 ```
 
-heimr first checks that the other Mac follows the same repository. If it follows
-another one, heimr says so and runs nothing there. `plan` and `apply` then take
-the new commits on the other Mac before they do anything else.
+heimr first checks that the other Mac follows the same repository. If this is
+not the case, it is reported, and nothing is run there. `plan` and `apply`
+then fetch the new commits on the other Mac before any other step.
 
-Sometimes your commits don't arrive there, because no branch is checked out, that
-Mac follows another branch or none on the Git host, or `heimr sync` fails on it.
-`plan` then names the reason, and `apply` runs nothing on that Mac and counts it
-as failed. Both return 1. A failed `heimr sync` doesn't matter if the Mac already
-has the last commit you pushed. Commits you haven't pushed can't arrive anywhere,
-so `apply` stops until you have run `heimr commit --push`. If the branch your own
-Mac follows is gone from the Git host, run `heimr sync` first; it says how to
-follow another one.
+The new commits cannot be taken over if no branch is checked out on that Mac,
+if it follows a different branch or none on the Git host, or if `heimr sync`
+fails. `plan` then shows the reason, and `apply` runs nothing on that Mac and
+counts it as failed. Both return exit code 1. A failed `heimr sync` has no
+consequence if the Mac already has the last pushed commit.
 
-Entries the other Mac has never had are left out here too, and `--new` doesn't go
-with `--ssh`. For a new app or formula, send a [request](#send-a-request) with
-`--new`. If its installer wants an administrator password, run `heimr sync` and
-`heimr apply packages --all` on that Mac instead.
+Since commits that have not been pushed are not available to other Macs,
+`apply` stops until `heimr commit --push` has been run. If the branch of the
+controlling Mac no longer exists on the Git host, `heimr sync` has to be run
+first, which describes how to follow another one.
 
-heimr connects only to hosts that are already in `known_hosts`. For settings that
-need administrator rights, `--sudo each` asks for the password of each Mac and
-`--sudo once` uses one for all of them. Touch ID for `sudo` needs `--sudo each`.
+Entries that the other Mac has never had are omitted here too, and `--new`
+cannot be combined with `--ssh`. For a new app or formula, a
+[request](#send-a-request) with `--new` is required. If its installer needs an
+administrator password, `heimr sync` and `heimr apply packages --all` have to
+be run on that Mac instead.
 
-If a Mac ends the login because `ssh` offered it too many keys, heimr says so. Name
-the right one with `IdentityFile` and `IdentitiesOnly yes` for that host in
-`~/.ssh/config`.
+heimr connects only to hosts that are listed in `known_hosts`. For settings
+that require administrator rights, `--sudo each` asks for the password of each
+Mac, and `--sudo once` uses one password for all of them. Touch ID for `sudo`
+requires `--sudo each`.
 
-When the connection to a Mac dies in the middle of a command, heimr gives up on
-it after about a minute.
+If a Mac terminates the login because `ssh` offered too many keys, heimr
+reports this. The correct key then has to be set with `IdentityFile` and
+`IdentitiesOnly yes` for that host in `~/.ssh/config`.
+
+If the connection to a Mac is lost during a command, heimr abandons it after
+about one minute.
 
 ## Many Macs at once
 
-`--machines` takes names, patterns and profiles, `--profile` takes profiles
-alone, and `--except` leaves some Macs out:
+`--machines` accepts names, patterns and profiles, `--profile` accepts only
+profiles, and `--except` excludes individual Macs:
 
 ```bash
 heimr fleet status --profile build
@@ -286,32 +317,34 @@ heimr fleet plan --machines Studio,@build
 heimr fleet upgrade --machines 'node-*' --except node-07 --yes
 ```
 
-`--profile build` and `@build` both mean every Mac whose section lists the
-profile `build`. A pattern that fits no Mac stops the command before anything
-runs. Names can also stand right after the command, as in
-`heimr fleet plan Studio Atelier`. One request goes to all of them, and a key
-with Touch ID asks once. With `--direct` there can be [more than
-one](#get-answers-within-seconds).
+`--profile build` and `@build` both denote every Mac whose section lists the
+profile `build`. If a pattern matches no Mac, the command stops before
+anything is run. Names can also be given directly after the command, as in
+`heimr fleet plan Studio Atelier`. All Macs receive the same request, and a
+key with Touch ID asks once. With `--direct`, [more than
+one](#get-answers-within-seconds) request can be necessary.
 
-With `--ssh` or `--direct` you can go step by step:
+With `--ssh` or `--direct`, the Macs can be processed in steps:
 
 ```bash
 heimr fleet apply --ssh --canary 1 --max-failures 2 --yes
 ```
 
-The first Mac runs alone, and the others follow only if it succeeds. After two
-failures heimr starts no further ones. A Mac that applied everything but has
-entries it can't read isn't a failure, and heimr names it with a warning.
-`--parallel` sets how many run at the same time, four unless you say otherwise.
-With `--sudo each` it is always one at a time, and the output appears only in the
-terminal. Otherwise the full output of each Mac is in
+The first Mac is processed alone, and the others follow only if it succeeds.
+After two failures no further Mac is started. A Mac that applied everything
+but has entries that cannot be read is not counted as a failure, and is listed
+with a warning. `--parallel` sets the number of Macs that are processed at the
+same time, which is four by default. With `--sudo each` they are always
+processed one at a time, and the output appears only in the terminal.
+Otherwise the full output of each Mac is stored in
 `~/Library/Logs/heimr/fleet`, in a folder named after the repository.
 
 ## Roll out in waves
 
-`--canary` waits for its first Macs within one command. `heimr fleet rollout`
-remembers how far it got, so you can look at the first Macs for a day before the
-others follow. It also works without `--ssh` and `--direct`:
+`--canary` waits for the first Macs within a single command. In contrast,
+`heimr fleet rollout` stores its progress, so that the first Macs can be
+observed, for example for a day, before the others follow. It is also
+available without `--ssh` and `--direct`:
 
 ```bash
 heimr fleet rollout start --first Studio --wave 5
@@ -319,80 +352,86 @@ heimr fleet rollout status
 heimr fleet rollout continue
 ```
 
-`start` shows the waves, asks, and sends the first one its request. `--first`
-takes a number or names, and `--wave` says how many Macs each later wave has.
-Without it, all the others are the second wave. `--profile build` or names after
-`start` limit the rollout to these Macs, and `--areas` and `--new` work as they
-do with `apply`. This Mac is never part of it.
+`start` shows the waves, asks for confirmation and sends the request to the
+first wave. `--first` accepts a number or names, and `--wave` sets the number
+of Macs in each later wave. Without `--wave`, all remaining Macs form the
+second wave. `--profile build` or names after `start` restrict the rollout to
+these Macs, and `--areas` and `--new` have the same meaning as for `apply`.
+The controlling Mac is never part of the rollout.
 
-`continue` sends the next wave its request once every Mac of the last one has
-reported success for exactly this commit. heimr names each Mac that holds the
-rollout up, and why:
+`continue` sends the request to the next wave once every Mac of the previous
+one has reported success for exactly this commit. heimr lists each Mac that
+delays the rollout together with the reason, which is one of the following:
 
-- It refused, failed or hasn't answered, or a request with `--direct` didn't reach
-  it.
-- Nobody was logged in there, so its settings still wait.
-- It applied nothing and left entries behind. Somebody changed them on that Mac
-  too or took them back there, they are new, heimr can't read them, the commit
-  isn't signed with a key that Mac allows, its permission doesn't cover them, or
-  they are held for a person at that Mac.
-- Over SSH, a change there needs administrator rights, or macOS wants to ask about
-  a default app at its screen.
-- The commit was taken back there.
+- The Mac refused the request, failed or has not answered, or a request with
+  `--direct` did not reach it.
+- Nobody was logged in there, so that its settings are still pending.
+- The Mac applied nothing and entries remain, for one of these reasons: they
+  were also changed or reverted on that Mac, they are new, they cannot be read,
+  the commit is not signed with a key that the Mac allows, they are not covered
+  by its permission, or they require a decision at that Mac.
+- Over SSH, a change there requires administrator rights, or macOS has to ask
+  about a default app on its screen.
+- The commit was reverted there.
 
-A Mac that applied at least one entry passes, and `heimr fleet rollout status` says
-how many it left. So does a Mac that had nothing to do, or nothing except changes
-that need administrator rights or a question from macOS at its screen. A signed
-request always leaves those out. With `--areas`, entries that a Mac doesn't allow in
-other areas don't hold the rollout up.
+A Mac that applied at least one entry is counted as successful, and `heimr
+fleet rollout status` shows how many entries remain. The same holds for a Mac
+without pending changes, or whose only pending changes require administrator
+rights or a question from macOS on its screen, since a signed request always
+omits these. With `--areas`, entries that a Mac does not allow in other areas
+do not delay the rollout.
 
-Fix the cause and ask it again, or leave it behind:
+After the cause has been removed, `--retry` sends the request to the Mac again.
+Alternatively, `--skip` continues without this Mac:
 
 ```bash
 heimr fleet rollout continue --retry
 heimr fleet rollout continue --skip Studio
 ```
 
-If the connection breaks while heimr sends the request, heimr looks into the
-repository to see whether it arrived. When it can't find out, `status` says that
-the Mac may or may not have applied, and the rollout waits. You can use `--retry`
-then without harm. The new request replaces the first one, and a Mac that has
-already applied the commit finds nothing left to do. Its answer names the run in
-which it applied the commit, and `status` says `applied 3 in an earlier run`. An
-older heimr on that Mac names no run, and `status` then says `nothing to apply`.
-You can also ask again after `heimr fleet apply`, `undo` and `upgrade`, by typing
-the command once more.
+If the connection fails while the request is being sent, heimr checks in the
+repository whether it has arrived. If this cannot be determined, `status`
+states that the Mac may or may not have applied the commit, and the rollout
+waits. `--retry` is safe in this case. The new request replaces the first one,
+and a Mac that has already applied the commit finds nothing left to do. Its
+answer contains the run in which the commit was applied, and `status` shows
+`applied 3 in an earlier run`. An older version of heimr on that Mac does not
+report the run, and `status` then shows `nothing to apply`. After `heimr fleet
+apply`, `undo` and `upgrade`, the request can also be repeated by running the
+command again.
 
-If you take the commit back with `heimr fleet undo` on a Mac that already had it,
-the rollout stays where it is until you end it or leave that Mac behind with
-`--skip`. The same goes for `heimr undo` typed at that Mac. heimr learns both
-from the next report of that Mac, so a wave you send before that report arrives
-still goes out.
+If the commit is reverted with `heimr fleet undo` on a Mac that already had it,
+the rollout does not continue unless that Mac is skipped with `--skip`.
+Otherwise it has to be ended. The same applies to `heimr undo` run on that Mac
+itself. heimr learns of both only from the next report of that Mac, so that a
+wave that is started before this report arrives is still sent.
 
-Only an undo of a run that applied the commit counts, whether an earlier request or
-the agent there started it. A `heimr apply` that somebody typed at that Mac isn't
-tied to the rollout. Once every wave has gone through, the rollout is finished, and
-an undo after that changes nothing about it. If the commit was taken back before the
-request came, that Mac leaves those entries alone and its answer names them.
+Only the undo of a run that applied the commit is considered, regardless of
+whether this run was started by an earlier request or by the agent. A `heimr
+apply` that was run by hand on that Mac is not related to the rollout. Once
+every wave has been completed, the rollout is finished, and a later undo does
+not affect it. If the commit was reverted before the request arrived, that Mac
+omits the entries concerned and lists them in its answer.
 
-Over SSH, an older heimr on the other Mac doesn't say in which run it applied the
-commit. The rollout then stops, and `status` says that the commit may have been
-taken back. Update heimr there before you ask that Mac again.
+Over SSH, an older version of heimr on the other Mac does not report the run in
+which it applied the commit. The rollout then stops, and `status` states that
+the commit may have been reverted. In this case heimr should be updated there
+before the request is sent again.
 
-Every wave gets the commit the rollout started with. A Mac applies only the
-commit its repository is at, so push nothing until the rollout is done. If the
-repository has moved on, `continue` refuses. Then end the rollout with
-`heimr fleet rollout stop` and start a new one, which also brings the first Macs
-up to date.
+Every wave receives the commit with which the rollout was started. Since a Mac
+applies only the current commit of its repository, nothing should be pushed
+until the rollout has been completed. If the repository contains newer commits,
+`continue` is refused. In this case `heimr fleet rollout stop` ends the
+rollout, and a new one has to be started, which also updates the first Macs.
 
-`stop` takes nothing back. A Mac that hasn't answered yet may still apply until
-its request expires, and [`heimr fleet undo`](#take-an-apply-back) takes back
-what was applied. Only one rollout per repository can be open, and only the Mac
-that started it knows about it.
+`stop` does not revert any change. A Mac that has not answered yet may still
+apply the commit until the request expires. Applied changes are reverted with
+[`heimr fleet undo`](#take-an-apply-back). Each repository can have only one
+open rollout, which is known only to the Mac that started it.
 
-A rollout doesn't hold back the background agent. If `auto_apply` in
-`[automation]` names areas, every Mac applies them by itself, and heimr says so
-when you start.
+A rollout does not restrict the background agent. If `auto_apply` in
+`[automation]` contains areas, every Mac applies them independently, which is
+stated when the rollout is started.
 
 ## All Macs in a script
 
@@ -402,161 +441,173 @@ heimr fleet plan --machines @build --json
 heimr fleet doctor --json
 ```
 
-Each prints a list with one object per Mac. The exit codes are the same as
-without `--json`. Every object has all of these fields, and one heimr doesn't
-know is `null`:
+Each command prints a list with one object per Mac. The exit codes are the
+same as without `--json`. Every object contains all of the following fields,
+and an unknown value is `null`:
 
 | Field | Content |
 |---|---|
-| `machine`, `here` | the name, and whether it is the Mac you sit at |
+| `machine`, `here` | the name, and whether it is the Mac on which the command is run |
 | `state` | see below |
-| `problem` | why there are no numbers, or what else is wrong |
-| `mode` | what other Macs may do there |
-| `reported` | when the numbers were true, in UTC |
-| `heimr`, `macos`, `commit` | the versions, and the commit that Mac is at |
-| `in_sync`, `apply`, `capture`, `conflict`, `new`, `unmanaged` | how many entries are in each status |
-| `unread` | areas or entries it couldn't read, which the numbers leave out |
-| `updates` | how many packages Homebrew has a newer version of, without pinned ones |
-| `pending` | with `plan`, with `--ssh` and for this Mac, the entries that wait, each with `status` and `entry` |
-| `pending_more` | how many more entries wait than `pending` names |
-| `findings` | with `doctor`, what it found, each starting with `problem:` or `note:` |
+| `problem` | the reason for missing numbers, or any other problem |
+| `mode` | the permission of other Macs there |
+| `reported` | the time to which the numbers refer, in UTC |
+| `heimr`, `macos`, `commit` | the versions, and the current commit of that Mac |
+| `in_sync`, `apply`, `capture`, `conflict`, `new`, `unmanaged` | the number of entries in each status |
+| `unread` | areas or entries that could not be read and are not included in the numbers |
+| `updates` | the number of packages of which Homebrew has a newer version, without pinned ones |
+| `pending` | with `plan`, with `--ssh` and for this Mac, the pending entries, each with `status` and `entry` |
+| `pending_more` | the number of pending entries beyond those in `pending` |
+| `findings` | with `doctor`, its findings, each starting with `problem:` or `note:` |
 | `last_request` | `command`, `outcome`, `reason`, `sent`, `changed` and `left` of the last request |
 
-`state` is `ok`, or `failed` when the last run of the agent or the request
-failed, `refused` when the Mac refused the request, `stale` when its report is
-too old, `off` when remote control is off, `not_trusted` or `no_report` when no
-report counts, `not_asked` when it got no request, `asked` when `--wait 0` didn't
-wait, and `no_answer` when it was silent.
+`state` has one of the following values. It is `ok` if no problem occurred,
+`failed` if the last run of the agent or the request failed, `refused` if the
+Mac refused the request, `stale` if its report is too old, and `off` if remote
+control is off. It is `not_trusted` or `no_report` if there is no valid
+report, `not_asked` if no request was sent, `asked` if `--wait 0` was given,
+and `no_answer` if the Mac did not answer.
 
-A Mac sends at most 500 entries of a list through the repository or with
-`--direct`. `pending_more` has the number of the others, and any other list ends
-with a line such as `and 7 more`.
+A Mac sends at most 500 entries of a list, both through the repository and
+with `--direct`. The number of the remaining ones is given in `pending_more`,
+and any other list ends with a line such as `and 7 more`.
 
-`--all-projects` has no `--json`. Run it for each project with `--project`.
+`--all-projects` does not support `--json`. The command has to be run for each
+project with `--project`.
 
-For a document or a spreadsheet, `heimr fleet report` prints a table from the
-last reports, as Markdown or with `--format csv`:
+For use in a document or a spreadsheet, `heimr fleet report` prints a table
+from the last reports, either as Markdown or with `--format csv`:
 
 ```bash
 heimr fleet report
 heimr fleet report --profile build --format csv > fleet.csv
 ```
 
-It has the versions of heimr and macOS, the time of the last report, the
-entries that wait, the updates and the last error. Columns stay empty for a Mac
-whose heimr is too old to report them. In CSV, a cell that a spreadsheet could
-take for a formula starts with `'`.
+The table contains the versions of heimr and macOS, the time of the last
+report, the pending entries, the updates and the last error. Columns are empty
+for a Mac whose version of heimr does not report them. In CSV, a cell that a
+spreadsheet could interpret as a formula starts with `'`.
 
 ## Set up new Macs
 
-A new Mac needs only its first account and Remote Login. heimr can add its
-section as well:
+A new Mac requires only its first account and Remote Login. Its section can be
+added by the same command:
 
 ```bash
 heimr fleet add node-03 --ssh admin@node-03.local --profile build
 ```
 
-It writes `[machine.node-03]` with that profile, commits and pushes it and then
-sets the Mac up. If the other Mac has a different name, heimr offers to rename
-it. If the Command Line Tools are missing, it offers to run `heimr bootstrap`
-there.
+The command writes `[machine.node-03]` with this profile, commits and pushes
+the section, and then sets up the Mac. If the other Mac has a different name,
+heimr offers to rename it. If the Command Line Tools are missing, it offers to
+run `heimr bootstrap` there.
 
-The profile has to be in `heimr.toml` already, as `[profile.build]`, and
-everything in the repository has to be committed.
+The profile has to exist in `heimr.toml`, as `[profile.build]`, and the
+repository must not contain uncommitted changes.
 
-If the section is already in `heimr.toml` but not on the Git host yet, or
-nothing was ever pushed, `heimr fleet add` offers to push first. Its question
-counts the other commits that go along. While anything besides the section is
-uncommitted, it stops and names the files.
+If the section exists in `heimr.toml` but not on the Git host, or if nothing
+has been pushed yet, `heimr fleet add` offers to push first. The question
+states how many other commits are included. If there are uncommitted changes
+besides the section, the command stops and lists the files.
 
-heimr copies itself only to a Mac with the same kind of processor. For the other
-kind, install Homebrew and heimr on that Mac first, as in
-[Getting started](getting-started.md), and then run `heimr fleet add`. If heimr
-came from Homebrew or the installer script here, it offers to run the installer
-script there. After `cargo install --git`, it offers the same command. With
-several Macs on the command line, heimr shows all of them with the mode and the
-key and asks once. It asks again for a Mac where an earlier key would get more
-rights as well, or lose some.
+heimr copies itself only to a Mac with the same type of processor. For the
+other type, Homebrew and heimr have to be installed on that Mac first, as
+described in [Getting started](getting-started.md), before `heimr fleet add`
+is run. If heimr was installed on this Mac with Homebrew or the installer
+script, it offers to run the installer script there. After `cargo install
+--git`, it offers the same command.
+
+If several Macs are given, all of them are shown with the mode and the key,
+and a single question is asked. A separate question is asked for a Mac on
+which an earlier key would also gain or lose rights.
 
 ## A Mac without SSH
 
-Install heimr on the Air first and run `heimr init <url>` there. Its section has
-to be in `heimr.toml` on both Macs.
+In this example the Mac is called Air. heimr is installed on it first, and
+`heimr init <url>` is run there. Its section has to be present in `heimr.toml`
+on both Macs.
 
-`heimr fleet add Air` asks for the address of the Air. Press Return if there is
-none. heimr puts your public key into the repository, waits and shows the command
-for the Air. It carries the mode you chose, and `--background` if you gave that:
+`heimr fleet add Air` asks for the address of Air. If there is none, Return
+leaves it empty. heimr then writes the public key to the repository, waits and
+shows the command that has to be run on Air. It contains the selected mode, and
+`--background` if this option was given:
 
 ```bash
 heimr remote setup --mode settings
 ```
 
-It finds the key and asks for the first twelve characters of its fingerprint,
-which you read from the screen of Laptop. That way a key someone else has put
-there isn't accepted. Back on Laptop, `heimr fleet trust Air` compares the key
-the Air signs its answers with.
+This command finds the key and asks for the first twelve characters of its
+fingerprint, which the user reads from the screen of Laptop. In this way a key
+that someone else has placed in the repository is not accepted. On Laptop,
+`heimr fleet trust Air` then compares the key with which Air signs its answers.
 
-`heimr fleet add Air` waits for a new report from the Air. If only an older one is
-in the repository, for example because you copied all branches to another Git
-host, heimr names the address of Laptop and asks whether the Air follows the same
-repository on the same server. `git remote -v` on the Air shows its address. After
-a no, heimr prints the command that moves the Air and doesn't call it ready.
+`heimr fleet add Air` waits for a new report from Air. If the repository
+contains only an older one, for example because all branches were copied to
+another Git host, heimr shows the address of Laptop and asks whether Air
+follows the same repository on the same server. `git remote -v` on Air shows
+its address. If the question is answered with no, heimr prints the command that
+changes the address of Air, and does not report the setup as complete.
 
-When you move the repository to another Git host, run `git remote set-url` and
-`git fetch` on the Air and then the same `heimr remote setup` again. It tries the
-repository with the key of the agent and shows that key if the Git host refuses
-it.
+If the repository is moved to another Git host, `git remote set-url` and `git
+fetch` have to be run on Air, followed by the same `heimr remote setup`. This
+command tests the access to the repository with the key of the agent, and shows
+the key if the Git host refuses it.
 
 ## Allow packages and dotfiles
 
-Mode `manage` lets a request install software and insists on signed commits.
-`heimr fleet add Studio --mode manage` sets that up on both sides. From then on,
-Git signs every commit in this repository with your key, and Studio takes only
-commits with that signature. With a key in Secretive, each commit asks for Touch
-ID.
+In mode `manage`, a request can install software, and signed commits are
+therefore mandatory. `heimr fleet add Studio --mode manage` configures both
+sides accordingly. Afterwards Git signs every commit in this repository with
+the key of the controlling Mac, and Studio accepts only commits with this
+signature. If the key is stored in Secretive, each commit requires Touch ID.
 
-Commits from a Mac with another key wait until that key is allowed on Studio
-too.
+Commits from a Mac with a different key are not applied until this key is
+allowed on Studio as well.
 
 ## Use another key, or a second Mac
 
-`heimr fleet key` changes the key that signs your requests. Macs that allow the
-old key refuse them until you run `heimr fleet add` for each again. If mode
-`manage` made Git sign your commits, Git keeps using the old key until you run
-`heimr fleet add` with `--mode manage`.
+`heimr fleet key` changes the key that signs the requests. Macs that allow the
+old key refuse requests until `heimr fleet add` has been run again for each of
+them. If Git was configured to sign commits by mode `manage`, it continues to
+use the old key until `heimr fleet add` is run with `--mode manage`.
 
-To send requests from a second Mac, give it a key of its own and run
-`heimr fleet add` there. The keys that are already allowed stay.
+If requests are to be sent from a second Mac as well, that Mac needs a key of
+its own, and `heimr fleet add` has to be run there. Keys that are already
+allowed are kept.
 
-Two Macs that control Studio share its report, the last request and its deploy key.
-`heimr fleet remove Studio` on one of them ends the control for both, and so does
-`heimr remote off` on Studio. To end it for one of them, run this on Studio with the
-key of the other one:
+If two Macs control Studio, they share its report, the last request and its
+deploy key. `heimr fleet remove Studio` on one of them therefore ends the
+control for both, as does `heimr remote off` on Studio. To end it for only one
+of them, the following commands are run on Studio with the key of the Mac that
+keeps the control:
 
 ```bash
 heimr remote status
 heimr remote allow --mode manage --key office.pub
 ```
 
-This replaces the whole permission. Give the mode that `status` shows, and also
-`--areas`, `--for` and `--poll` if you used them. Studio then refuses requests signed
-with the key you left out.
+This replaces the whole permission. The mode shown by `status` has to be
+given, together with `--areas`, `--for` and `--poll` if they were used. Studio
+then refuses requests signed with the key that was omitted.
 
-After mode `manage`, Studio still takes commits signed with that key.
-`heimr agent signers --remove` with its `.pub` file or fingerprint ends that; the
-name of the key no longer works by then. If the Mac you left out pushes another
-commit signed with it, Studio applies nothing from there on, not even your later
-commits. [Signed commits](agent-security.md#signed-commits) has the way out.
+After mode `manage`, Studio still accepts commits signed with that key. This
+is ended by `heimr agent signers --remove` with its `.pub` file or its
+fingerprint, since the name of the key is no longer known at this point. If
+the excluded Mac pushes another commit signed with this key, Studio applies
+nothing from then on, including later commits of the controlling Mac. The
+solution is described under [Signed
+commits](agent-security.md#signed-commits).
 
-The Mac you left out can still read the reports of Studio. Its line for `--direct`
-stays in `~/.ssh/authorized_keys` on Studio, but no request it brings counts. A
-normal SSH login goes on too, and `--ssh` with it. To end either, delete the line
-with that key on Studio; `heimr remote direct off` would remove the lines of all
-Macs. Don't run `heimr fleet remove Studio` on the Mac you left out.
+The excluded Mac can still read the reports of Studio. Its line for `--direct`
+remains in `~/.ssh/authorized_keys` on Studio, but its requests are not
+accepted. An ordinary SSH login, and therefore `--ssh`, also remains possible.
+To end either of them, the line with the corresponding key is deleted on
+Studio, since `heimr remote direct off` would remove the lines of all Macs.
+`heimr fleet remove Studio` must not be run on the excluded Mac.
 
 ## Change it or switch it off
 
-On the Mac that takes requests:
+The following commands are run on the Mac that accepts the requests:
 
 ```bash
 heimr remote status
@@ -565,165 +616,184 @@ heimr remote allow --mode settings --key control.pub --for 8h
 heimr remote off
 ```
 
-`status` shows the mode, the keys and the last request. `allow` always asks, and
-there is no flag to skip that. If this Mac already had a permission, heimr first
-names what the new one leaves out, such as a key, areas or an end. With `--for`, it
-ends by itself.
+`status` shows the mode, the keys and the last request. `allow` always asks
+for confirmation, and there is no option to skip the question. If this Mac
+already had a permission, heimr first lists what the new one omits, such as a
+key, areas or an end. With `--for` the permission ends automatically.
 
-`off` works at once. A run of the agent that has already started takes no request
-after that, but a request it is already carrying out goes on to its end. The Mac
-leaves a signed last answer, and `heimr fleet status` shows it as off. The lines
-heimr wrote to `~/.ssh/authorized_keys` go as well. `heimr remote direct off`
-removes only those.
+`off` takes effect immediately. A run of the agent that has already started
+accepts no further request, but a request that is being carried out is
+completed. The Mac writes a signed last answer, after which `heimr fleet
+status` shows it as off. The lines that heimr wrote to
+`~/.ssh/authorized_keys` are removed as well. `heimr remote direct off`
+removes only these lines.
 
-`off` ends requests only. After mode `manage`, the Mac still takes commits signed by
-the keys that were allowed, also by those from an earlier setup. `off` names these
-keys and the lines to delete from the list of signers.
-[`heimr agent signers --remove`](agent-security.md#signed-commits) deletes a single
-one. If the newest commit was signed by a key you delete, the agent applies nothing
-until a commit signed by a remaining key arrives.
+`off` affects only requests. After mode `manage`, the Mac still accepts
+commits signed by the keys that were allowed, including those from an earlier
+setup. `off` lists these keys and the lines that have to be deleted from the
+list of signers. A single one is deleted with [`heimr agent signers
+--remove`](agent-security.md#signed-commits). If the newest commit was signed
+by a deleted key, the agent applies nothing until a commit signed by a
+remaining key arrives.
 
-`heimr remote off --forget-keys` also deletes what remote control leaves behind.
-That is the lines heimr wrote to the list of signers, the key this Mac signs its
-reports with and, if no agent is installed any more, the agent's Git key. It shows
-them and asks. Lines you wrote yourself stay and are named, and so does a key that
-Git signs commits with. The Git host may still list the deploy key, so heimr shows you
-its page and fingerprint.
+`heimr remote off --forget-keys` also deletes the remaining data of remote
+control. This comprises the lines that heimr wrote to the list of signers, the
+key with which this Mac signs its reports and, if no agent is installed any
+longer, the Git key of the agent. They are listed before the question for
+confirmation. Lines that were written by the user, and a key with which Git
+signs commits, are kept and listed. Since the deploy key may still be
+registered at the Git host, heimr shows its page and fingerprint.
 
-The keys stay as long as the last report of this Mac can't get into the repository,
-for example because the Git host is not reachable or the deploy key was deleted
-there. In a terminal, heimr asks whether to delete them all the same. In a script,
-add `--without-report --yes`. The old report then stays in the repository until
-`heimr fleet remove` runs on the Mac that controls this one.
+The keys are kept as long as the last report of this Mac cannot be written to
+the repository, for example because the Git host is not reachable or the
+deploy key was deleted there. In a terminal, heimr asks whether they should be
+deleted nevertheless. In a script, `--without-report --yes` has to be given.
+The old report then remains in the repository until `heimr fleet remove` is
+run on the Mac that controls this one.
 
-On a Mac without a display, `heimr fleet add` with another `--mode` changes it
-from here.
+For a Mac without a display, the mode can be changed from the controlling Mac
+by running `heimr fleet add` with another `--mode`.
 
-To lower the mode of all Macs, set `remote = "read"` under `[automation]` in
-`heimr.toml`. It can't raise the mode of any Mac. With `remote = "off"`, no Mac
-takes a request until the line is gone.
+The line `remote = "read"` under `[automation]` in `heimr.toml` reduces the
+mode of all Macs. It cannot raise the mode of any Mac. With `remote = "off"`,
+no Mac accepts a request until the line has been removed.
 
 ## Stop controlling a Mac
 
-If Studio is still in use, run `heimr remote off` there first. Otherwise its agent
-writes the report into the repository again. Then `heimr fleet remove Studio` ends
-the control from this side, also for a Mac that was sold or no longer starts. It
-shows what goes and asks before it changes anything:
+If Studio is still in use, `heimr remote off` has to be run there first, since
+otherwise its agent writes the report to the repository again. `heimr fleet
+remove Studio` then ends the control from this side, also for a Mac that was
+sold or no longer starts. The following items are listed and deleted after
+confirmation:
 
-- the trust in the reports of Studio and what this Mac noted about them,
+- the trust in the reports of Studio and the data that this Mac has stored
+  about them,
 - the branch `heimr/reports/Studio` and the last request in the repository,
 - the name in a [rollout](#roll-out-in-waves),
-- the log of its SSH runs, which goes to the Trash, and its host key for
+- the log of its SSH runs, which is moved to the Trash, and its host key for
   `heimr fleet unlock`,
-- the deploy key heimr added for it on your Git host, and
-- the `[machine.Studio]` section with its files, as with
-  [`heimr machine remove`](machines.md#remove-a-mac). `--keep-section` leaves both.
+- the deploy key that heimr registered for it at the Git host, and
+- the `[machine.Studio]` section with its files, as with [`heimr machine
+  remove`](machines.md#remove-a-mac). Both are kept with `--keep-section`.
 
-If another Mac controls Studio too, it loses the report, the request and the deploy
-key as well, and heimr says so before it asks.
-[Use another key, or a second Mac](#use-another-key-or-a-second-mac) shows how to end
-the control for one Mac only. On a Mac that doesn't control Studio, the command
-deletes what the repository holds for it.
+If another Mac controls Studio too, it loses the report, the request and the
+deploy key as well. heimr states this before it asks for confirmation. [Use
+another key, or a second Mac](#use-another-key-or-a-second-mac) describes how
+the control is ended for one Mac only. On a Mac that does not control Studio,
+the command deletes the data about Studio in the repository.
 
-To take heimr off the other Mac as well, run
-[`heimr uninstall`](troubleshooting.md#stop-using-heimr) there, or
-`heimr agent uninstall` with a heimr older than 0.4.0. For a Mac that a new one
-takes over from, see [Replace a Mac](machines.md#replace-a-mac).
+To remove heimr from the other Mac as well, [`heimr
+uninstall`](troubleshooting.md#stop-using-heimr) is run there, or `heimr agent
+uninstall` with a version before 0.4.0. If the Mac is replaced by a new one,
+the procedure is described under [Replace a Mac](machines.md#replace-a-mac).
 
-If a step fails, the rest is still done, and heimr names the command that tries
-again. While a rollout is open, finish it first or take `--keep-section`, because it
-can't go on once the removal is pushed.
+If a step fails, the remaining ones are still carried out, and heimr shows the
+command that repeats it. An open rollout has to be completed first, or
+`--keep-section` has to be given, because the rollout cannot continue after
+the removal has been pushed.
 
 ### The deploy key
 
-Studio can read and write the repository as long as its deploy key is on the Git
-host. heimr notes the key when `heimr fleet add` offers it there. To delete it,
-heimr needs a login in `gh` or `glab` for the hosts named [above](#add-a-mac), or a
-token in `FORGEJO_TOKEN` or `GITEA_TOKEN` and a web address you confirmed for this
-Git host. `heimr fleet remove Studio --web https://git.example.com` confirms one,
-and heimr takes it only if it finds the key there.
+Studio can read and write the repository as long as its deploy key is
+registered at the Git host. heimr records this key when `heimr fleet add`
+offers it to the Git host, even if it is then added by hand. To delete it,
+heimr requires a login in `gh` or `glab` for the hosts given
+[above](#add-a-mac), or a token in `FORGEJO_TOKEN` or `GITEA_TOKEN` and a web
+address that was confirmed for this Git host. `heimr fleet remove Studio --web
+https://git.example.com` confirms an address, and heimr accepts it only if it
+finds the key there.
 
-Without that access, heimr names the page and the title of the key, keeps its note
-and ends with 1. You can give it access and run `heimr fleet remove Studio` again.
-Or you delete the key on that page yourself and tell heimr so. In a terminal it
-asks, and later or in a script this does it:
+Without this access, heimr shows the page and the title of the key, keeps its
+record and returns exit code 1. The access can then be provided, after which
+`heimr fleet remove Studio` is run again. Alternatively, the key can be deleted
+by hand on that page. In a terminal, heimr then asks whether this has been
+done. Later, or in a script, the following command confirms it:
 
 ```bash
 heimr fleet remove Studio --key-deleted
 ```
 
-heimr takes your word only where it can't look for itself. If the Git host still
-lists the key or gives no answer, the note stays and the command ends with 1. If the
-address of the repository names no Git host heimr knows, heimr names the key of a
-finished setup only once and ends with 0, so delete it right away.
+This confirmation is accepted only if heimr cannot check the state itself. If
+the Git host still lists the key or gives no answer, the record is kept, and
+the exit code is 1. If the address of the repository does not belong to a Git
+host that heimr supports, the key of a completed setup is shown only once, and
+the exit code is 0. In this case the key should be deleted immediately.
 
-For a Mac that was added before 0.4.0, heimr has no note. Run
-`heimr fleet add Studio` first while it is still set up, or delete the key by hand.
-If a Mac was replaced and added again under its name, `heimr fleet add` names the
-old key, so that you can delete it.
+For a Mac that was added with a version before 0.4.0, heimr has no record of
+the key. Either `heimr fleet add Studio` is run first while the Mac is still
+set up, or the key is deleted by hand. If a Mac was replaced and added again
+under its name, `heimr fleet add` shows the old key, so that it can be
+deleted.
 
-When `heimr fleet add` ends early, the key can already be on the Git host. heimr
-says so and names `heimr fleet remove Studio --keep-section`. For a Mac whose setup
-was never finished, that deletes only this key. A Mac that was already under control
-keeps its old key until a finished setup replaces it.
+If `heimr fleet add` ends prematurely, the key may already be registered at
+the Git host. heimr reports this and shows `heimr fleet remove Studio
+--keep-section`. For a Mac whose setup was never completed, this command
+deletes only the key. A Mac that was already controlled keeps its old key
+until a completed setup replaces it.
 
 ### When heimr keeps the key
 
-If Studio goes on under another name, it still needs the key. Two names count as one
-Mac if you trust both with the same key, or if you renamed the Mac with heimr. The
-key stays then, and heimr names the command that removes both names and the key,
-such as `heimr fleet remove Studio Office`. A name the Mac no longer uses doesn't
-keep it. If heimr can't fetch the reports, or one of them is dated ahead of the
-clock of your Mac, the key stays for now.
+If Studio continues under another name, it still requires the key. Two names
+are treated as the same Mac if both are trusted with the same key, or if the
+Mac was renamed with heimr. In this case the key is kept, and heimr shows the
+command that removes both names and the key, such as `heimr fleet remove
+Studio Office`. A name that the Mac no longer uses does not prevent the
+deletion. If the reports cannot be fetched, or if one of them has a date later
+than the clock of the controlling Mac, the key is kept for the time being.
 
-heimr changes nothing while it can't tell whether Studio goes on under another name.
-Either the [new computer name](machines.md#settle-a-new-computer-name) of Studio
-isn't settled yet, and `heimr fleet status` names the command for that. Or the key
-of Studio also signed a recent report under a name this Mac doesn't know as Studio.
-If that is a Mac of yours with a new name, trust the name with `heimr fleet trust`,
-or remove the names together.
+Nothing is changed while heimr cannot determine whether Studio continues under
+another name. This is the case if the [new computer
+name](machines.md#settle-a-new-computer-name) of Studio has not been settled
+yet, and `heimr fleet status` then shows the command that settles it. It is
+also the case if the key of Studio has signed a recent report under a name that
+this Mac does not associate with Studio. If it is the new name of a known Mac,
+the name can be trusted with `heimr fleet trust`, or both names can be removed
+together.
 
-`heimr fleet remove Studio --delete-key` deletes the key whatever the reports say.
-Another Mac that uses the same key loses its access too, and heimr names it.
-`heimr fleet add` doesn't offer a key again that was deleted this way.
+`heimr fleet remove Studio --delete-key` deletes the key regardless of the
+reports. Another Mac that uses the same key then loses its access as well and
+is listed. A key that was deleted in this way is not offered again by `heimr
+fleet add`.
 
-Two Macs can share one key, for example because Migration Assistant copied heimr's
-files to a new one. The key stays then as well. To give one of the two a key of its
-own, run these on it, in this order, and add it again with `heimr fleet add`:
+Two Macs can share one key, for example because Migration Assistant copied the
+files of heimr to a new Mac. The key is also kept in this case. To give one of
+them a key of its own, the following commands have to be run on it in the given
+order, and the Mac has to be added again with `heimr fleet add`:
 
 ```bash
 heimr agent uninstall
 heimr remote off --forget-keys
 ```
 
-Leave the shared key on the Git host, even though heimr names it there at the end.
-The other Mac still uses it and would lose its access. If the key is already deleted
-there, the second command also needs `--without-report`, because the last report
-can't get into the repository any more.
+heimr lists the shared key at the end. It must nevertheless remain at the Git
+host, because the other Mac still uses it and would lose its access. If the key
+has already been deleted there, the second command also requires
+`--without-report`, because the last report can no longer be written to the
+repository.
 
 ## When no answer comes
 
 `heimr doctor --remote` on the other Mac checks the mode, the agent, the keys
-and the access to the repository, and says which step is missing.
-`heimr remote status` there shows the last lines of its log. All of it is in
-`~/Library/Logs/heimr`, in a file whose name starts with `remote`, and lists
-every request with the key that signed it.
+and the access to the repository, and reports which step is missing. `heimr
+remote status` shows the last lines of its log there. The complete log is
+stored in `~/Library/Logs/heimr`, in a file whose name starts with `remote`,
+and contains every request with the key that signed it.
 
-With `--direct`, heimr names the reason next to the Mac. If Studio "does not take
-the key for direct requests", run `heimr fleet add Studio --direct`. A refusal
-without a reason means that Studio doesn't tell a caller it can't identify more
-than that. Remote control may be off there, or Studio doesn't allow the key you
-sign with. Someone else may also have been connecting at that moment. Studio runs
-one direct request at a time and says so to the next one.
+With `--direct`, the reason is shown next to the Mac. If Studio "does not take
+the key for direct requests", `heimr fleet add Studio --direct` has to be run.
+A refusal without a reason means that Studio could not identify the sender and
+therefore discloses no details. Possible causes are that remote control is off
+there, that Studio does not allow the signing key, or that another Mac was
+connecting at the same moment. Studio processes one direct request at a time
+and reports this to the next one.
 
-If nobody is logged in on Studio, only the
-[background agent](headless.md) can take the request, and it looks once a
-minute.
+If no user is logged in on Studio, only the [background agent](headless.md) can
+accept the request. It checks for new requests once a minute.
 
-The Git host has to allow force pushes to the branch `requests` and to
-those under `heimr/reports/`, because heimr replaces the commit there each time.
-The deploy key of each Mac needs write access.
+The Git host has to permit force pushes to the branch `requests` and to the
+branches under `heimr/reports/`, because heimr replaces their commit each
+time. The deploy key of each Mac requires write access.
 
-If the Macs belong to several owners, give each owner
-[a repository of their own](projects.md). What a Mac checks before it obeys is in
-[Remote control security](remote-security.md).
+If the Macs belong to several owners, each owner should have [a separate
+repository](projects.md). The checks that a Mac performs before it carries out
+a request are described in [Remote control security](remote-security.md).

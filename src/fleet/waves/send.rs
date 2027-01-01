@@ -11,7 +11,7 @@ fn rights_first(m: &str) -> String {
         shell_quote(m)
     );
     format!(
-        "some changes there need administrator rights; {} gives them, and then --retry goes on",
+        "some changes there need administrator rights; {} gives them, and then --retry continues",
         ui::with_prefix(&apply)
     )
 }
@@ -91,7 +91,7 @@ fn through_repository(
     }
     if let Some(why) = &sent.doubt {
         ui::warn(&format!(
-            "heimr cannot tell whether the request reached {}: {}; {}",
+            "heimr cannot determine whether the request reached {}: {}; {}",
             asked.join(", "),
             why.broke,
             why.after
@@ -101,7 +101,7 @@ fn through_repository(
     ui::mark(
         Mark::Step,
         &format!(
-            "Asked {} for apply; the request stays valid until {}.",
+            "Asked {} for apply; the request remains valid until {}.",
             asked.join(", "),
             agent::local_time(sent.req.expires)
         ),
@@ -164,7 +164,7 @@ fn idle_there(answer: &Output) -> Option<String> {
     let reasons = commands::REASONS_ABOVE.iter();
     let left = reasons.fold(left, |left, end| left.strip_suffix(end).unwrap_or(left));
     Some(format!(
-        "{APPLIED_NOTHING}{}; heimr status on that Mac says why",
+        "{APPLIED_NOTHING}{}; heimr status on that Mac shows the reason",
         ui::foreign(left, FOREIGN_LINE)
     ))
 }
@@ -343,7 +343,7 @@ fn show_there(book: &Book, job: &Job, answer: &Output, went: Remote) -> Heard {
         let left = heard.left;
         ui::mark(
             Mark::Warn,
-            &format!("{m}  {left} left there; heimr status on that Mac says why"),
+            &format!("{m}  {left} left there; heimr status on that Mac shows the reason"),
         );
     }
     heard
@@ -406,7 +406,7 @@ fn after_ssh(went: Option<&Remote>, heard: &Heard) -> Mac {
         (Some(Remote::Skipped), ..) => failed(
             "nothing applied; entries there are new or in conflict and wait for a decision at that Mac",
         ),
-        (Some(_), ..) => failed("heimr apply did not go through there"),
+        (Some(_), ..) => failed("heimr apply failed there"),
         (None, ..) => Mac::with(
             Turn::NoRequest,
             "its [machine] section has no usable ssh address",

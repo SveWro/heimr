@@ -103,7 +103,7 @@ fn a_move_keeps_an_exclusion_other_macs_use() {
         let before = text(&sys);
         let notes = take(&sys, area, Some("shared"), true);
         assert!(
-            notes.contains("profile:work also excludes it for other Macs and stays, and machine:Air goes on listing it; this Mac gets it anyway"),
+            notes.contains("profile:work also excludes it for other Macs and remains, and machine:Air continues listing it; this Mac still receives it"),
             "{area}: {notes}"
         );
         assert!(!notes.contains("moved"), "{area}: {notes}");
@@ -123,7 +123,7 @@ fn a_capture_for_every_mac_keeps_an_exclusion_other_macs_use() {
             let before = text(&sys);
             let notes = take(&sys, area, Some("shared"), false);
             assert!(
-                notes.contains("profile:work still excludes it and wins on this Mac; removing that would change what other Macs get. `--to here` changes what this Mac uses"),
+                notes.contains("profile:work still excludes it and wins on this Mac; removing that would change what other Macs receive. `--to here` changes what this Mac uses"),
                 "{area}: {notes}"
             );
             assert_eq!(who(&sys, area), "Pro", "{area}: {}", text(&sys));
@@ -176,7 +176,7 @@ fn an_exclusion_goes_when_its_layer_is_named_or_no_other_mac_uses_it() {
             let notes = take(&sys, area, Some(to), false);
             assert!(!text(&sys).contains("\"-redis\""), "{area}: {}", text(&sys));
             assert!(
-                notes.contains("; the exclusion in profile:work is gone"),
+                notes.contains("; the exclusion in profile:work has been removed"),
                 "{area}: {notes}"
             );
             assert_eq!(who(&sys, area), all, "{area}: {}", text(&sys));

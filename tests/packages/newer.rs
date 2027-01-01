@@ -199,7 +199,7 @@ fn the_plan_and_the_result_say_what_is_known() {
     for line in [
         "npm typescript",
         "5.8.2",
-        "VS Code does not say beforehand whether there is a newer version; heimr has it look and then shows what changed: golang.go, rust-lang.rust-analyzer",
+        "VS Code does not report beforehand whether there is a newer version; heimr has it look and then shows what changed: golang.go, rust-lang.rust-analyzer",
         "typescript 5.9.3",
         "wire v0.7.0",
         "ruff 0.7.0",
@@ -231,7 +231,7 @@ fn the_list_of_newer_versions_counts_only_what_it_knows() {
         out.contains("3 of 4 packages have a newer version."),
         "{out}"
     );
-    assert!(out.contains("VS Code does not say beforehand"), "{out}");
+    assert!(out.contains("VS Code does not report beforehand"), "{out}");
     assert!(out.contains("exit 0"), "{out}");
 }
 
@@ -826,7 +826,7 @@ fn lost_scenario() {
 #[test]
 fn cursor_is_asked_through_its_own_command_and_named_so() {
     let out = printed!("cursor_scenario");
-    assert!(out.contains("Cursor does not say beforehand"), "{out}");
+    assert!(out.contains("Cursor does not report beforehand"), "{out}");
     assert!(out.contains("golang.go 0.50.0 to 0.52.0"), "{out}");
 }
 
@@ -997,7 +997,7 @@ fn npm_repaired_scenario() {
 #[test]
 fn what_heimr_leaves_alone_behind_a_repaired_npm_is_named_in_the_same_run() {
     let out = printed!("npm_repaired_scenario");
-    let left = "left as it is: typescript; 5.9.3 is out, but npm finds no version 5.8.2 of it";
+    let left = "left unchanged: typescript; 5.9.3 is out, but npm finds no version 5.8.2 of it";
     let runs: Vec<&str> = out.split("exit 0").collect();
     assert_eq!(runs.len(), 4, "{out}");
     for (run, named) in runs.iter().zip([1, 1, 0]) {
@@ -1181,10 +1181,12 @@ fn a_package_npm_leaves_out_of_its_answer_is_not_called_current() {
     let out = printed!("hidden_scenario");
     assert!(!out.contains("up to date"), "{out}");
     assert!(
-        out.contains("heimr upgrade leaves @angular/cli alone: npm finds no version 21.0.0 of it"),
+        out.contains(
+            "heimr upgrade leaves @angular/cli unchanged: npm finds no version 21.0.0 of it"
+        ),
         "{out}"
     );
-    let left = "left as it is: @angular/cli; npm finds no version 21.0.0 of it";
+    let left = "left unchanged: @angular/cli; npm finds no version 21.0.0 of it";
     assert_eq!(out.matches(left).count(), 2, "{out}");
     let (general, named) = out.split_once("end of the general run").unwrap();
     assert!(general.contains("general exit 0"), "{out}");
@@ -1210,7 +1212,7 @@ fn withdrawn_scenario() {
 #[test]
 fn an_update_heimr_holds_back_is_named_with_its_version() {
     let out = printed!("withdrawn_scenario");
-    let left = "left as it is: typescript; 5.9.3 is out, but npm finds no version 5.8.2 of it";
+    let left = "left unchanged: typescript; 5.9.3 is out, but npm finds no version 5.8.2 of it";
     assert_eq!(out.matches(left).count(), 2, "{out}");
     assert!(out.contains("npm install -g typescript@5.9.3"), "{out}");
     assert!(out.contains("Every other package is up to date"), "{out}");
@@ -1235,7 +1237,7 @@ fn local_scenario() {
 #[test]
 fn packages_from_a_folder_are_named_here_and_not_to_other_macs() {
     let out = printed!("local_scenario");
-    let left = "left as they are: mine, ours (for each: npm installed it from a folder";
+    let left = "left unchanged: mine, ours (for each: npm installed it from a folder";
     assert!(out.contains(left), "{out}");
     assert!(out.contains("has nothing to update"), "{out}");
     assert!(out.contains("survey: 0"), "{out}");

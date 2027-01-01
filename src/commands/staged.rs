@@ -286,15 +286,15 @@ impl<'a> Look<'a> {
     fn with_config(&self, path: &str) -> String {
         if !self.named_paths {
             let add = self.add(CONFIG_FILE);
-            return format!("{add} stages the {CONFIG_FILE} it goes with");
+            return format!("{add} stages the {CONFIG_FILE} it belongs to");
         }
         let commit = self.command("commit", &[path, CONFIG_FILE]);
-        format!("{commit} commits it with the {CONFIG_FILE} it goes with")
+        format!("{commit} commits it with the {CONFIG_FILE} it belongs to")
     }
 
     fn unnamed(&self, path: &str) -> String {
         let remove = self.command("rm --cached", &[path]);
-        format!("{CONFIG_FILE} no longer names it, and {remove} takes the file out of the repository and leaves it here")
+        format!("{CONFIG_FILE} no longer names it, and {remove} removes the file from the repository and leaves it here")
     }
 
     fn by_hand(&self) -> String {
@@ -342,7 +342,7 @@ impl<'a> Look<'a> {
         } else if same && plist && !named && !self.of_a_layer(path) && !self.below_files(path) {
             (found.at(path), self.unnamed(path))
         } else {
-            let way = format!("take it out of the file, then run {}", self.add(path));
+            let way = format!("remove it from the file, then run {}", self.add(path));
             (found.at(path), way)
         };
         Some((format!("staged {what}; {way}"), secret && !unlisted))
@@ -471,18 +471,18 @@ impl<'a> Look<'a> {
         );
         let (add, by_hand) = (self.add(path), self.by_hand());
         let for_good = format!(
-            "{by_hand} if it is no secret, and {} in files.not_secret in {CONFIG_FILE} lets it pass for good",
+            "{by_hand} if it is no secret, and {} in files.not_secret in {CONFIG_FILE} lets it pass permanently",
             crate::agent::listing(names)
         );
         if CONFIG.contains(&path) {
             let mark = self.how_to_mark(file);
             return Some(format!(
-                "{what}; take it out of the file and run {add}, or {mark} if it is no secret"
+                "{what}; remove it from the file and run {add}, or {mark} if it is no secret"
             ));
         }
         if !self.is_catalog(path) {
             return Some(format!(
-                "{what}; take it out of the file and run {add}, or {for_good}"
+                "{what}; remove it from the file and run {add}, or {for_good}"
             ));
         }
         if in_index(self.ctx, CONFIG_FILE) != here(self.ctx, CONFIG_FILE) {

@@ -182,8 +182,8 @@ pub(super) fn kept_lines<'a>(rows: impl Iterator<Item = &'a Row>, kept: &Kept) -
         }
     }
     let line = |(why, names): (&str, Vec<String>)| match names.as_slice() {
-        [one] => format!("left as it is: {one}; {why}"),
-        _ => format!("left as they are: {} (for each: {why})", listing(&names)),
+        [one] => format!("left unchanged: {one}; {why}"),
+        _ => format!("left unchanged: {} (for each: {why})", listing(&names)),
     };
     reasons.into_iter().map(line).collect()
 }
@@ -220,7 +220,7 @@ pub(super) fn unknown_notes(ctx: &Ctx, looked: &[&Row], what: &str) {
     for (kind, rows) in by_tool(looked) {
         let names: Vec<String> = rows.iter().map(|r| shown_name(r)).collect();
         ui::note(&format!(
-            "{} does not say beforehand whether there is a newer version; {what}: {}",
+            "{} does not report beforehand whether there is a newer version; {what}: {}",
             tool_of(ctx.sys, kind).name(),
             listing(&names)
         ));
@@ -265,7 +265,7 @@ pub(super) fn leave_previews(ctx: &Ctx, looked: &mut Vec<&Row>, found: &Found) {
     looked.retain(|r| !previews.iter().any(|p| p.entry.id == r.entry.id));
     let names: Vec<String> = previews.iter().map(|r| shown_name(r)).collect();
     ui::note(&format!(
-        "left as they are: {}; alone, an extension that follows pre-releases may fall back to the stable version, so {} updates it only together with all others",
+        "left unchanged: {}; alone, an extension that follows pre-releases may fall back to the stable version, so {} updates it only together with all others",
         listing(&names),
         tool_of(ctx.sys, PackageKind::Vscode).name()
     ));

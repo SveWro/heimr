@@ -137,7 +137,8 @@ fn labels_of(recorded: &Recorded, area: AreaKind) -> Vec<String> {
         .collect()
 }
 
-const DAMAGED: &str = "the record of the last run on this Mac is damaged, so a person has to look at it with heimr undo there";
+const DAMAGED: &str =
+    "the record of the last run is damaged, and heimr undo on that Mac shows what can be done";
 
 type Found = std::result::Result<Recorded, journal::Damaged>;
 
@@ -204,9 +205,9 @@ fn run_of(ctx: &Ctx, wish: &FromAfar) -> std::result::Result<Recorded, String> {
         }
     }
     Err(match newest {
-        None => "no run of heimr apply with changes to take back is recorded on this Mac".into(),
+        None => "no run of heimr apply with changes to revert is recorded on this Mac".into(),
         Some(at) => format!(
-            "the request takes back the run of {}, and the last one recorded on this Mac is that of {}; look again before you undo",
+            "the request asks to revert the run of {}, and the last one recorded on this Mac is that of {}; check the recorded runs before undoing",
             local_time(wish.run),
             local_time(at)
         ),
@@ -269,7 +270,7 @@ pub fn undo_from_afar(ctx: &Ctx, state: &mut State, wish: &FromAfar) -> Result<T
 
 pub fn undo_list(ctx: &Ctx) -> Result<i32> {
     let (runs, damaged) = journal::runs(ctx);
-    let mut table = ui::Table::new(&["run", "started by", "changes", "taken back"])
+    let mut table = ui::Table::new(&["run", "started by", "changes", "reverted"])
         .align(2, ui::Align::Right)
         .align(3, ui::Align::Right);
     for r in &runs {
@@ -306,7 +307,8 @@ fn started(r: &Recorded) -> String {
     }
 }
 
-const NO_RUNS: &str = "No run of heimr apply with changes to take back is recorded on this Mac.";
+pub const TOOK_BACK: &str = "Took back ";
+const NO_RUNS: &str = "No run of heimr apply with changes to revert is recorded on this Mac.";
 
 fn note_damaged(ctx: &Ctx, damaged: &[journal::Damaged]) {
     for d in damaged {
@@ -367,9 +369,9 @@ fn passed_over(passed: &[(Recorded, Scoped)]) {
     for (recorded, found) in passed {
         if found.aside > 0 {
             let (stay, them) = if found.aside == 1 {
-                ("stays", "it")
+                ("remains", "it")
             } else {
-                ("stay", "them")
+                ("remain", "them")
             };
             ui::left_out_note(&format!(
                 "the newer run of {} installed {}, which {stay}; heimr undo --packages offers {them}",
@@ -382,14 +384,14 @@ fn passed_over(passed: &[(Recorded, Scoped)]) {
         let Some(first) = left.first() else {
             if !found.items.is_empty() {
                 ui::note(&format!(
-                    "the newer run of {} is already taken back",
+                    "the newer run of {} is already reverted",
                     local_time(recorded.run.at)
                 ));
             }
             continue;
         };
         ui::left_out_note(&format!(
-            "the newer run of {} keeps {} heimr cannot take back; heimr undo {} says why",
+            "the newer run of {} keeps {} heimr cannot revert; heimr undo {} shows the reason",
             local_time(recorded.run.at),
             n(left.len(), "change", "changes"),
             crate::output::quoted_names(&[&first.put.entry.label])
@@ -578,7 +580,7 @@ impl<'a> Undoing<'a> {
         }
         for change in recorded.run.changes.iter().filter(|c| c.id().is_none()) {
             ui::left_out_note(&format!(
-                "left out: {}: the record does not say clearly what it belongs to",
+                "left out: {}: the record does not state clearly what it belongs to",
                 ui::sanitize(&change.label)
             ));
         }
@@ -682,7 +684,7 @@ impl<'a> Undoing<'a> {
             return off.map(|off| off.trim_end_matches('.').to_string());
         };
         Some(format!(
-            "{CONFIG_FILE} {unknown}, so heimr cannot tell which packages it leaves alone"
+            "{CONFIG_FILE} {unknown}, so heimr cannot determine which packages it leaves unchanged"
         ))
     }
 
@@ -704,7 +706,8 @@ impl<'a> Undoing<'a> {
                 Standing::Left(why.clone())
             } else if !settled {
                 Standing::Left(
-                    "that run was cut off, so heimr cannot tell whether it installed this".into(),
+                    "that run was cut off, so heimr cannot determine whether it installed this"
+                        .into(),
                 )
             } else if let Some(why) = other_tool(id) {
                 Standing::Left(why)
@@ -746,7 +749,7 @@ fn installed_name(id: &EntryId) -> String {
 
 fn shell_first(shell: &str) -> String {
     format!(
-        "{shell} is your login shell; to remove it, switch to another shell with {} first",
+        "{shell} is the login shell; to remove it, first switch to another shell with {}",
         areas::system::OTHER_SHELL
     )
 }
@@ -806,7 +809,7 @@ impl Undoing<'_> {
         say_left(&items);
         let packages = |i: &&Item| matches!(i.standing, Standing::Package(_));
         if items.iter().any(|i| packages(&i)) {
-            ui::note("removing a package does not take back its settings and data; Homebrew leaves dependencies installed");
+            ui::note("removing a package leaves its settings and data in place; Homebrew leaves dependencies installed");
         }
         if aside > 0 {
             ui::hint(
@@ -910,7 +913,7 @@ impl Undoing<'_> {
         ui::Failure {
             what: "Nothing undone".into(),
             why: vec![format!(
-                "heimr asks before writing and {}; --yes takes back {}",
+                "heimr asks before writing and {}; --yes reverts {}",
                 ui::no_question(),
                 if count == 1 {
                     "this change".to_string()
@@ -939,7 +942,7 @@ impl Undoing<'_> {
             let scope = scope_words(self.area, self.filter.as_deref());
             ui::hint(
                 &format!("heimr undo{scope}{packages}"),
-                "goes on with the run before it",
+                "continues with the run before it",
             );
         }
         self.nothing(&[(recorded, found)])
@@ -1075,7 +1078,7 @@ impl Undoing<'_> {
         let whole = done == count && written.failed.is_empty();
         ui::done(
             if whole { Mark::Ok } else { Mark::Fail },
-            &format!("Took back {done} of {}.", n(count, "change", "changes")),
+            &format!("{TOOK_BACK}{done} of {}.", n(count, "change", "changes")),
         );
         Ok(i32::from(!whole))
     }
@@ -1329,7 +1332,7 @@ impl Undoing<'_> {
         let commit = run.commit.clone().filter(|_| gone > 0);
         if let Some(Err(e)) = commit.map(|c| journal::note_commit_taken(self.ctx, &c)) {
             ui::warn(&format!(
-                "heimr could not note that the commit was taken back: {e:#}"
+                "heimr could not note that the commit was reverted: {e:#}"
             ));
         }
         self.note_progress(recorded);
@@ -1337,7 +1340,7 @@ impl Undoing<'_> {
 
     fn note_progress(&self, recorded: &Recorded) {
         if let Err(e) = journal::keep_rest(self.ctx, recorded) {
-            ui::warn(&format!("heimr could not note what is taken back: {e:#}"));
+            ui::warn(&format!("heimr could not note what is reverted: {e:#}"));
         }
     }
 
@@ -1355,7 +1358,7 @@ impl Undoing<'_> {
             .flatten();
         if let Some((formula, shell)) = &shell {
             written.failed.push(format!(
-                "{formula} stays, because {shell} is still your login shell"
+                "{formula} remains, because {shell} is still the login shell"
             ));
         }
         for item in items {

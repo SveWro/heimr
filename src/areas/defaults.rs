@@ -731,7 +731,7 @@ fn apply_whole(ctx: &Ctx, e: &Entry, domain: &str, done: &mut Done) -> Result<()
     if clears_all(&file, e) {
         let name = shell_quote(domain);
         done.notes.push(format!(
-            "{}: {rel} is empty, so heimr leaves the keys on this Mac alone; `heimr capture defaults {name}` records them, `defaults delete {name}` removes them all",
+            "{}: {rel} is empty, so heimr leaves the keys on this Mac unchanged; `heimr capture defaults {name}` records them, `defaults delete {name}` removes them all",
             e.label
         ));
         return Ok(());
@@ -896,7 +896,7 @@ impl DefaultsCapture<'_> {
             || (!host && !ctx.config.base_values(&ctx.machine, domain, key).is_empty());
         if below && host {
             self.done.notes.push(format!(
-                "{}: absent on this Mac but set in a lower layer, left as is; `{}` records that it has to stay absent",
+                "{}: absent on this Mac but set in a lower layer, left as is; `{}` records that it has to remain absent",
                 e.label,
                 crate::output::named_command("heimr reset", &[domain, key], " --host")
             ));

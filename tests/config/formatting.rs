@@ -564,7 +564,7 @@ fn a_machine_header_survives_set_and_unset() {
         .unwrap();
     }
     let t = text(&sys);
-    assert!(t.contains("[machine.Air]\n"), "the header stays: {t}");
+    assert!(t.contains("[machine.Air]\n"), "the header remains: {t}");
     assert!(
         t.contains("[machine.Air.defaults.\"com.apple.dock\"]\ntilesize = 48"),
         "{t}"

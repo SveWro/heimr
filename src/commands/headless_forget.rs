@@ -103,7 +103,7 @@ impl Written {
 
     fn why(&self, ctx: &Ctx, to: Option<&Layer>) -> String {
         let gone = labels(&self.gone);
-        let start = "the saved values stay, because heimr headless on";
+        let start = "the saved values remain, because heimr headless on";
         if !self.maybe.is_empty() {
             return format!(
                 "{start} wrote to {}, which has no [headless] in {CONFIG_FILE} any more, and {} may hold that section now; if it is another section, delete {} to drop them",
@@ -114,7 +114,7 @@ impl Written {
         }
         match to {
             Some(to) if !self.there.contains(to) && self.there.is_empty() => format!(
-                "{start} wrote to {gone}, which is no longer in {CONFIG_FILE}, and heimr cannot tell whether {} replaced it; `heimr headless off --forget` without --to drops them",
+                "{start} wrote to {gone}, which is no longer in {CONFIG_FILE}, and heimr cannot determine whether {} replaced it; `heimr headless off --forget` without --to drops them",
                 to.label()
             ),
             Some(to) if !self.there.contains(to) => format!(
@@ -218,17 +218,17 @@ impl Forgetting {
         ui::blank();
         if !self.layers.is_empty() {
             ui::note(&format!(
-                "[headless] goes from {} in {CONFIG_FILE}, and this Mac stays as it is",
+                "[headless] is removed from {} in {CONFIG_FILE}, and this Mac remains unchanged",
                 labels(&self.layers)
             ));
         }
         match &self.why {
             Some(why) => ui::note(why),
-            None if self.saved == Saved::Goes => ui::note("the saved values go as well; heimr headless off without --forget brings them back instead"),
+            None if self.saved == Saved::Goes => ui::note("the saved values are removed as well; heimr headless off without --forget restores them instead"),
             None => {}
         }
         if self.layers.iter().any(|l| !matches!(l, Layer::Machine(_))) {
-            ui::note("other Macs that follow this layer also stay as they are");
+            ui::note("other Macs that follow this layer also remain unchanged");
         }
     }
 
@@ -305,7 +305,7 @@ pub fn headless_forget(ctx: &Ctx, to: Option<&str>, yes: bool) -> Result<i32> {
         ui::hint("heimr commit --push", &format!("publishes {CONFIG_FILE}"));
     }
     let text = match free {
-        0 => "Forgotten there; heimr goes on managing these settings on this Mac.".to_string(),
+        0 => "Forgotten there; heimr continues to manage these settings on this Mac.".to_string(),
         free => format!(
             "heimr no longer manages {}; this Mac keeps its values.",
             n(free, "headless setting", "headless settings")

@@ -415,7 +415,7 @@ fn picture_stays(ctx: &Ctx, doc: &DocumentMut, rel: Option<&str>) {
     let unused = areas::pointing(doc, &["wallpaper"], "path", rel).is_empty();
     if unused && ctx.sys.exists(&ctx.repo.join(rel)) {
         ui::note(&format!(
-            "nothing uses {rel} any longer; the file stays in the repository"
+            "nothing uses {rel} any longer; the file remains in the repository"
         ));
     }
 }
@@ -456,14 +456,14 @@ pub fn set(ctx: &Ctx, state: &mut State, setting: &Setting, to: Option<&str>) ->
     ctx.save_doc(&doc)?;
     if stray {
         ui::note(&format!(
-            "[defaults.{}] {key} in {} is gone; an earlier call had written the setting there, where it did nothing",
+            "[defaults.{}] {key} in {} has been removed; an earlier call had written the setting there, where it did nothing",
             s.name,
             new.layer.label()
         ));
     }
     if first && !crate::service_commands::needs_new_heimr(ctx) {
         ui::note(&format!(
-            "a heimr older than {} does not know [{}] and applies nothing until it is updated",
+            "a heimr older than {} does not support [{}] and applies nothing until it is updated",
             crate::projects::SINCE,
             s.name
         ));
@@ -555,7 +555,7 @@ fn after_set(
         return Ok(());
     }
     if id == EntryId::TouchId && new.shown == "false" {
-        ui::note("heimr leaves Touch ID on this Mac as it is; heimr sudo off turns it off");
+        ui::note("heimr leaves Touch ID on this Mac unchanged; heimr sudo off turns it off");
         state.forget(&id.key());
         return state.save(ctx.sys);
     }
@@ -588,7 +588,7 @@ fn manage_note(ctx: &Ctx, area: &str, on: bool) {
         );
     } else {
         ui::note(&format!(
-            "heimr neither compares nor changes {area} on this Mac from now on; what is there stays"
+            "heimr neither compares nor changes {area} on this Mac from now on; what is there is left as it is"
         ));
     }
 }
@@ -609,7 +609,7 @@ fn compare(ctx: &Ctx, state: &mut State, s: &Settable, id: &EntryId) -> Result<(
         return Ok(());
     }
     if entry.unreadable.is_some() {
-        ui::note("this Mac does not say what it has; status shows the setting as unreadable until it does");
+        ui::note("this Mac does not report what it has; status shows the setting as unreadable until it does");
         return Ok(());
     }
     state.set(&id.key(), entry.mac_canon());
@@ -703,7 +703,7 @@ fn unset_in(
     after_unset(ctx, state, (s, key), doc, removed)?;
     if !stray.is_empty() {
         ui::note(&format!(
-            "{key} under [defaults.{}] in {} is gone as well; it did nothing there",
+            "{key} under [defaults.{}] in {} has been removed as well; it did nothing there",
             s.name,
             labels(stray)
         ));
@@ -840,7 +840,7 @@ pub fn refuse_reset(domain: &str, key: &str) -> Result<()> {
     let name = area.name();
     Err(match area {
         Named::Settable(_) => ui::wrong_use(format!(
-            "heimr reset deletes a key of a preference domain, and {name} is an area of heimr; `heimr unset {name} {}` ends the management and leaves the Mac as it is",
+            "heimr reset deletes a key of a preference domain, and {name} is an area of heimr; `heimr unset {name} {}` ends the management and leaves the Mac unchanged",
             quoted_names(&[key])
         )),
         Named::Other(area) => no_settings_here(area),
@@ -908,10 +908,10 @@ pub fn stray_notes(ctx: &Ctx) -> Vec<String> {
                 continue;
             };
             let way = if layer == Layer::Base {
-                format!("take the lines out of the project {BASE_FILE} comes from")
+                format!("remove the lines from the project {BASE_FILE} comes from")
             } else {
                 format!(
-                    "`{}` takes {} out",
+                    "`{}` removes {}",
                     named_command(
                         &format!("heimr unset {}", area.name()),
                         &[first],

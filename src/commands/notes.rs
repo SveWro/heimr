@@ -110,7 +110,7 @@ fn version_notes(cfg: &Config) -> Vec<String> {
                         if kind == PackageKind::Cargo {
                             ""
                         } else {
-                            ", unless heimr upgrade is meant to leave the installed version alone"
+                            ", unless heimr upgrade is meant to leave the installed version unchanged"
                         }
                     ));
                 }

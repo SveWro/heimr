@@ -86,7 +86,7 @@ pub fn still_declared(ctx: &Ctx, formulae: &[&str]) {
     for name in formulae.iter().map(|f| short(f)) {
         if listed_name(&ctx.desired, ServiceKind::Brew, name).is_some() {
             ui::note(&format!(
-                "the repo still lists the service {name}; heimr services remove {} takes it out",
+                "the repo still lists the service {name}; heimr services remove {} removes it from the list",
                 shell_quote(name)
             ));
         }
@@ -135,14 +135,14 @@ impl Services {
         let rooted = self.names(true);
         if !rooted.is_empty() {
             ui::note(&format!(
-                "{}; stop {} yourself first with `{}`",
+                "{}; stop {} by hand first with `{}`",
                 running(&rooted, " of root"),
                 if rooted.len() == 1 { "it" } else { "them" },
                 stop_line(&rooted, true)
             ));
         }
         if self.unread {
-            ui::note("Homebrew did not say which services run; `brew services stop <name>` stops one before its formula goes");
+            ui::note("Homebrew did not report which services run; `brew services stop <name>` stops one before its formula is removed");
         }
     }
 

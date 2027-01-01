@@ -6,7 +6,7 @@ use anyhow::{bail, Result};
 use plist::Value;
 
 pub const LOW_POWER: [&str; 4] = ["never", "always", "battery", "adapter"];
-pub const NO_AUTO: &str = "heimr cannot switch the automatic time zone on, because a Mac does not always say whether it is; System Settings, General, Date & Time does it, and then the key stays out of heimr.toml";
+pub const NO_AUTO: &str = "heimr cannot switch the automatic time zone on, because a Mac does not always report whether it is; System Settings, General, Date & Time does it, and the key is then left out of heimr.toml";
 
 pub const LOW: i64 = 1;
 pub const HIGH: i64 = 2;
@@ -83,7 +83,7 @@ pub fn to_val(key: &str, v: &toml::Value) -> Result<Val> {
             takes(k)
         ),
         (k, _) => bail!(
-            "system {k}: unknown setting; heimr knows {}",
+            "system {k}: unknown setting; the known ones are {}",
             KEYS.join(", ")
         ),
     }

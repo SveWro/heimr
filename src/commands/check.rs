@@ -262,7 +262,7 @@ fn folder_problems<'a>(names: impl Iterator<Item = &'a String>, dir: &str) -> Ve
 fn profile_problems(cfg: &crate::config::Config) -> Vec<String> {
     let mut problems = Vec::new();
     if cfg.machine_names().is_empty() {
-        ui::note("no [machine.*] sections; every Mac gets the shared layer only");
+        ui::note("no [machine.*] sections, so every Mac uses only the shared layer");
     }
     for (m, raw) in &cfg.root.machine {
         let mut seen: HashSet<&String> = HashSet::new();
@@ -468,7 +468,7 @@ fn excluding_cask_problems(ctx: &Ctx, idx: &search::Index) -> Vec<String> {
             format!(
                 "casks {a} and {b} exclude each other and {} {} both; Homebrew installs only one of them, so list just one",
                 who.join(", "),
-                if who.len() == 1 { "gets" } else { "get" }
+                if who.len() == 1 { "receives" } else { "receive" }
             )
         })
         .collect()
@@ -605,11 +605,11 @@ pub(crate) fn wallpaper_problems(
         }
         match w.sha256.as_deref().map(str::trim) {
             None => problems.push(format!(
-                "{layer}: wallpaper url needs sha256 so that a changed picture is refused; run `shasum -a 256` on the file to get it"
+                "{layer}: wallpaper url needs sha256 so that a changed picture is refused; run `shasum -a 256` on the file to obtain it"
             )),
             Some(s) if s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit()) => {
                 problems.push(format!(
-                    "{layer}: wallpaper sha256 {s:?} is not 64 hexadecimal digits; run `shasum -a 256` on the file to get it"
+                    "{layer}: wallpaper sha256 {s:?} is not 64 hexadecimal digits; run `shasum -a 256` on the file to obtain it"
                 ))
             }
             Some(_) => {}
@@ -687,14 +687,14 @@ fn plist_secret(ctx: &Ctx, rel: &str) -> Option<String> {
 fn terminal_secret(ctx: &Ctx, rel: &str) -> Option<String> {
     let why = plist_secret(ctx, rel)?;
     Some(format!(
-        "{rel} {why}; take it out of the file, or take [terminal] out of {CONFIG_FILE} and the file out of the repository"
+        "{rel} {why}; remove it from the file, or remove [terminal] from {CONFIG_FILE} and the file from the repository"
     ))
 }
 
 fn whole_domain_secret(ctx: &Ctx, domain: &str, rel: &str) -> Option<String> {
     let why = plist_secret(ctx, rel)?;
     Some(format!(
-        "{rel} {why}; take {domain} out of [defaults_whole] and the file out of the repository"
+        "{rel} {why}; remove {domain} from [defaults_whole] and the file from the repository"
     ))
 }
 
@@ -1251,7 +1251,7 @@ pub fn trust_notes(ctx: &Ctx) -> Vec<String> {
 
 pub(crate) fn trust_note(tap: &str, steps: &crate::taps::TrustSteps) -> String {
     format!(
-        "Homebrew installs nothing from the tap {tap} until you trust it on this Mac; {}, then run {}",
+        "Homebrew installs nothing from the tap {tap} until it is trusted on this Mac; {}, then run {}",
         steps.look, steps.command
     )
 }

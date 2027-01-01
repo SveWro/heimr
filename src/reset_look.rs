@@ -112,7 +112,7 @@ pub(crate) fn tell_gone(
         return Ok(());
     };
     ui::note(&format!(
-        "{friendly} under [{AREA}] in {} is gone, because it would undo the reset",
+        "{friendly} under [{AREA}] in {} has been removed, because it would undo the reset",
         layer.label()
     ));
     if !desired_here(ctx, doc)?.appearance.contains_key(friendly) {

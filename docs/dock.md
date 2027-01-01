@@ -1,10 +1,11 @@
 # The Dock
 
-heimr keeps the Dock as two lists, the apps on the left and the folders on the
-right. You can arrange it with the mouse as before and let heimr take the
-result over, or edit the lists and let heimr rebuild the Dock.
+heimr represents the Dock as two lists, one for the apps on the left and one
+for the folders on the right. The Dock can be arranged with the mouse, and the
+result is then recorded with `heimr capture dock`. Alternatively the lists are
+edited, and heimr rebuilds the Dock accordingly.
 
-## Take over the Dock you have
+## Take over an existing Dock
 
 ```console
 $ heimr capture dock
@@ -12,8 +13,8 @@ $ heimr capture dock
   on   dock  Dock, right (folders)  shared  on this Mac but not in the repo
 ```
 
-Press Return, and both sides are in `heimr.toml`. On a new Mac the left side
-starts like this:
+After the selection has been confirmed with Return, both sides are stored in
+`heimr.toml`. On a new Mac the left side begins as follows:
 
 ```toml
 [dock]
@@ -26,14 +27,14 @@ left = [
 right = ["~/Downloads"]
 ```
 
-The long path belongs to Safari, which macOS keeps outside the normal
-Applications folder. You can shorten the lists, reorder them or delete a whole
-side. heimr leaves a side alone when the file doesn't list it.
+The long path belongs to Safari, which macOS stores outside the usual
+Applications folder. The entries can be reordered or deleted, and a whole side
+can be removed. heimr does not change a side that the file does not list.
 
 ## Change it with the mouse
 
-Drag an icon where you want it, or out of the Dock. macOS saves the new order
-only after a few seconds. Wait a moment before you run `status`:
+An icon is moved or removed by dragging it. Since macOS saves the new order
+only after a few seconds, `status` should be run after a short delay:
 
 ```console
 $ heimr status dock
@@ -44,14 +45,13 @@ dock  Dock, left (apps)  capture  mac 14 entries, repo 15 entries; first differe
   ("heimr capture dock" takes this Mac's side where the Mac changed)
 ```
 
-Here the icon of Games was dragged out. `heimr diff dock` lists both sides
-position by position when you want to see what moved, and `heimr capture dock`
-takes the change over.
+In this example the icon of Games was removed. `heimr diff dock` lists both
+sides position by position, and `heimr capture dock` records the change.
 
 ## Change it from the command line
 
-Each command edits the list in the repository, and the Dock itself changes with
-`heimr apply dock`:
+Each of the following commands edits the list in the repository. The Dock
+itself is changed by `heimr apply dock`:
 
 ```bash
 heimr dock remove Notes
@@ -60,20 +60,21 @@ heimr dock spacer --small --after Terminal
 heimr apply dock
 ```
 
-`heimr dock move Mail --before Notes` changes the order. `--after`, `--first` and
-`--last` work as well, and an entry always stays on its side.
+`heimr dock move Mail --before Notes` changes the order. `--after`, `--first`
+and `--last` are supported as well. An entry always remains on its side.
 
-The name of an app is enough once it is in the list. Without `--after` or
-`--before`, a new entry goes to the end. This is the Dock afterwards, with the
-gap behind Terminal:
+An app that is already in the list can be given by its name alone. Without
+`--after` or `--before`, a new entry is added at the end. The following
+picture shows the resulting Dock, with the gap behind Terminal:
 
 ![A Dock with Terminal behind Safari, a small gap after it and the Downloads folder on the right](images/dock-spacer.png)
 
-`heimr dock list` shows both sides position by position, the repository next to
-this Mac.
+`heimr dock list` shows both sides position by position and compares the
+repository with this Mac.
 
-`heimr dock spacer` without `--small` makes a gap as wide as an icon. In
-`heimr.toml` the gaps are the entries `spacer`, `spacer:small` and `spacer:flex`.
+`heimr dock spacer` without `--small` creates a gap of the width of an icon.
+In `heimr.toml` the gaps are represented by the entries `spacer`,
+`spacer:small` and `spacer:flex`.
 
 ## Put folders on the right
 
@@ -82,14 +83,15 @@ heimr dock add ~/Documents --right
 heimr apply dock
 ```
 
-Paths in your home folder are written with `~` and fit every Mac. heimr
-doesn't record whether a folder opens as a fan, a grid or a list. A folder that
-is in the Dock already keeps that setting when heimr rebuilds it.
+Paths in the home folder are written with `~` and are therefore valid on every
+Mac. heimr does not record whether a folder opens as a fan, a grid or a list.
+However, a folder that is already in the Dock keeps this setting when the Dock
+is rebuilt.
 
-## Add an app that isn't installed yet
+## Add an app that is not installed yet
 
-List the app and its place in the Dock together, here on a Mac without
-Rectangle:
+An app and its position in the Dock can be listed at the same time, as in the
+following example on a Mac without Rectangle:
 
 ```console
 $ heimr add rectangle
@@ -101,39 +103,38 @@ $ heimr dock add /Applications/Rectangle.app --after Mail
 
 ✓ Added /Applications/Rectangle.app at position 7 of the left side in shared.
 
-$ heimr plan --all
-AREA      ENTRY                   CHANGE
-packages  Homebrew app rectangle  install from Homebrew
-/Applications/Rectangle.app goes into the Dock as soon as it is installed
+$ heimr plan --all AREA      ENTRY                   CHANGE packages  Homebrew
+app rectangle  install from Homebrew /Applications/Rectangle.app is added to
+the Dock as soon as it is installed
 
 1 change to apply.
 ```
 
-`heimr apply --all` then installs the app and puts it into the Dock in the same
+`heimr apply --all` then installs the app and adds it to the Dock in the same
 run.
 
-On a Mac that never gets the app, the entry is skipped. It also stays in the
-shared list when you capture the Dock there.
+On a Mac on which the app is not installed, the entry is skipped. It also
+remains in the shared list when the Dock is captured there.
 
 ## Use a different Dock on one Mac
 
-`--to here` gives this Mac a list of its own:
+With `--to here`, this Mac receives a separate list:
 
 ```console
 $ heimr dock remove "iPhone Mirroring" --to here
 ✓ Removed iPhone Mirroring from the Dock list in machine:Studio.
 ```
 
-heimr copies the whole left side into `[machine.Studio.dock]` and removes the
-app there. From then on this side no longer follows the shared list, so an app
-you add for all Macs has to be added here as well. The right side still comes
-from the shared list. To go back to it on both sides, delete the section from
-`heimr.toml` and run `heimr apply dock`.
+heimr copies the whole left side to `[machine.Studio.dock]` and removes the app
+there. Afterwards this side no longer follows the shared list, and an app that
+is added for all Macs has to be added here as well. The right side is still
+taken from the shared list. To return to the shared list on both sides, delete
+the section from `heimr.toml` and run `heimr apply dock`.
 
 ## Size, position and hiding
 
-The size of the Dock, its position and how it behaves are preferences of
-`com.apple.dock`. They have a section of their own in `heimr.toml`:
+The size of the Dock, its position and its behavior are preferences of
+`com.apple.dock` and have a separate section in `heimr.toml`:
 
 ```toml
 [defaults."com.apple.dock"]
@@ -153,21 +154,23 @@ show-recents = false
 | `minimize-to-application` | minimize windows into the icon of their app |
 | `mineffect` | `genie` or `scale` |
 
-You don't have to type them in.
-[`heimr record`](getting-started.md#record-a-setting) finds the key when you
-change the setting. If you do type one in, name it once, as in
-`heimr apply defaults com.apple.dock/autohide`, because a new line
-[waits for you](everyday.md#edit-heimrtoml-by-hand).
-`heimr reset com.apple.dock tilesize` goes back to the factory setting where the
-key is set now, which is every Mac for a shared size and only this one if it has
-a size of its own. heimr restarts the Dock after such a change, and it
-disappears for a moment.
+These keys do not have to be entered by hand, since [`heimr
+record`](getting-started.md#record-a-setting) determines the key when the
+setting is changed. A key that is entered by hand has to be named once, as in
+`heimr apply defaults com.apple.dock/autohide`, because a new line [is not
+applied automatically](everyday.md#edit-heimrtoml-by-hand).
+
+`heimr reset com.apple.dock tilesize` restores the factory setting in the
+layer that currently sets the key. For a shared size this affects every Mac,
+and for a size set by this Mac only this one. heimr restarts the Dock after
+such a change, during which the Dock disappears for a moment.
 
 ## What heimr leaves out
 
-The Finder, the Trash and the section for recent apps aren't part of the lists.
-A web link on the right side shows up as `other:url-tile`. heimr keeps it where
-it is but can't create it on another Mac. Add it there by hand.
+The Finder, the Trash and the section for recent apps are not part of the
+lists. A web link on the right side is shown as `other:url-tile`. heimr keeps
+its position but cannot create it on another Mac, where it has to be added by
+hand.
 
-`heimr dock --help` lists all commands, and [Commands](commands.md#heimr-dock)
-has their options.
+All commands are listed by `heimr dock --help`, and their options are
+described under [Commands](commands.md#heimr-dock).

@@ -1304,7 +1304,7 @@ fn rust_waits_scenario() {
 fn the_waiting_tools_are_named_with_the_rust_that_helps() {
     let text = printed!("rust_waits_scenario");
     for line in [
-        "left as they are: trunk 0.22.1 needs Rust 1.96.1, and cargo uses 1.90.0 here",
+        "left unchanged: trunk 0.22.1 needs Rust 1.96.1, and cargo uses 1.90.0 here",
         "heimr upgrade rustup/stable-aarch64-apple-darwin cargo/trunk",
         "upgrades Rust stable to 1.99.1 first, then the tool",
         "Nothing upgraded on TestMac; 1 package waits for a newer Rust.",
@@ -1366,7 +1366,7 @@ fn rust_hangs_scenario() {
 fn a_rustup_that_hangs_is_reported_with_the_reason() {
     let text = printed!("rust_hangs_scenario");
     assert!(
-        text.contains("heimr cannot tell whether rustup offers Rust 1.96.1: rustup check did not answer within 60 s"),
+        text.contains("heimr cannot determine whether rustup offers Rust 1.96.1: rustup check did not answer within 60 s"),
         "{text}"
     );
 }
@@ -3115,7 +3115,7 @@ fn silent_app_store_scenario() {
 fn an_app_the_app_store_said_nothing_about_and_could_not_check_is_not_upgraded() {
     let out = printed!("silent_app_store_scenario");
     assert!(
-        out.contains("not checked: Keynote; the run said nothing about it and the check afterwards got no answer"),
+        out.contains("not checked: Keynote; the run reported nothing about it and the check afterwards received no answer"),
         "{out}"
     );
     assert!(out.contains("done [] exit 1"), "{out}");

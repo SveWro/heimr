@@ -443,7 +443,7 @@ fn a_key_in_the_files_folder_of_another_mac_is_found() {
         assert_eq!(
             found,
             [format!(
-                "files: {at} looks like a private key; take it out of the repository"
+                "files: {at} looks like a private key; remove it from the repository"
             )],
             "{dir} {place}"
         );
@@ -469,7 +469,7 @@ fn a_key_that_two_files_dirs_lead_to_is_one_problem() {
             assert_eq!(
                 commands::problems(&ctx).unwrap(),
                 [format!(
-                    "files: {at} looks like a private key; take it out of the repository"
+                    "files: {at} looks like a private key; remove it from the repository"
                 )],
                 "{name} {dir} {place}"
             );
@@ -570,7 +570,7 @@ fn a_key_in_the_whole_domain_of_another_mac_is_a_problem_here_too() {
     let found = commands::problems(&ctx).unwrap();
     assert_eq!(
         found,
-        ["machine:Mini: defaults_whole dev.x: p/x.plist looks like a private key; take dev.x out of [defaults_whole] and the file out of the repository"]
+        ["machine:Mini: defaults_whole dev.x: p/x.plist looks like a private key; remove dev.x from [defaults_whole] and the file from the repository"]
     );
 }
 
@@ -588,7 +588,7 @@ fn a_token_in_the_terminal_profile_of_another_mac_is_a_problem_here_too() {
     let found = commands::problems(&ctx).unwrap();
     assert_eq!(
         found,
-        ["machine:Mini: terminal plist term/work.terminal holds what looks like a GitHub token; take it out of the file, or take [terminal] out of heimr.toml and the file out of the repository"]
+        ["machine:Mini: terminal plist term/work.terminal holds what looks like a GitHub token; remove it from the file, or remove [terminal] from heimr.toml and the file from the repository"]
     );
 }
 
@@ -688,7 +688,7 @@ fn notes_name_exclusions_that_exclude_nothing() {
     );
     assert!(
         !has("-jq"),
-        "an exclusion that removes a listed formula gets no note: {found:?}"
+        "an exclusion that removes a listed formula receives no note: {found:?}"
     );
     assert_eq!(found.len(), 4, "{found:?}");
 }

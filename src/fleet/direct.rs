@@ -134,7 +134,7 @@ fn addressed(ctx: &Ctx, only: Option<&str>) -> (Vec<Job>, usize) {
         .filter(|(machine, _)| *machine != ctx.machine);
     for (machine, ssh) in others {
         let without = |why: &str| {
-            let text = format!("{machine} gets no direct request: {why}");
+            let text = format!("{machine} receives no direct request: {why}");
             ui::mark(Mark::Warn, &text);
             machine_readable::not_asked(&machine, &text);
         };
@@ -165,7 +165,7 @@ fn halted(halt: Option<Halt>) -> String {
         Some(Halt::Failures(k)) => format!("{} failed before it", machines(k)),
         _ => "the first machines failed".into(),
     };
-    format!("got no request, because {why}")
+    format!("received no request, because {why}")
 }
 
 fn send(ctx: &Ctx, jobs: &[Job], letter: &Letter, how: &How) -> BTreeMap<String, Got> {
@@ -227,7 +227,7 @@ fn in_turns(ctx: &Ctx, jobs: &[Job], ask: &mut Ask, how: &How) -> Result<Asked> 
     });
     let why = match unsigned {
         Some(e) if sent.is_empty() => return Err(e),
-        Some(e) => format!("got no request, because heimr could not sign one: {e:#}"),
+        Some(e) => format!("received no request, because heimr could not sign one: {e:#}"),
         None => halted(halt),
     };
     for job in jobs {
@@ -259,7 +259,7 @@ pub(super) fn asked(
         return Ok(Err(0));
     }
     if jobs.is_empty() {
-        return Ok(Err(not_sent(command, "no Mac asked can get one")));
+        return Ok(Err(not_sent(command, "no Mac asked can receive one")));
     }
     if !ctx.sys.exists(&remote::direct::key_path(ctx)) {
         ui::failure(&ui::Failure {

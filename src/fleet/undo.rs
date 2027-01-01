@@ -1,5 +1,6 @@
 use super::*;
 use crate::agent::LastRun;
+use crate::commands::undo::TOOK_BACK;
 use crate::remote::Mode;
 use std::cell::RefCell;
 
@@ -24,14 +25,14 @@ enum Stays {
 
 fn too_old(m: &str, r: &Report) -> String {
     let has = remote::heimr_there(r);
-    format!("{m} runs {has}, which does not know undo from here; update heimr there first, or run heimr undo on that Mac if it has it")
+    format!("{m} runs {has}, which does not support undo from here; update heimr there first, or run heimr undo on that Mac if it has it")
 }
 
 fn found_in(m: &str, r: &Report, further: bool) -> Found {
     let problem = |why: String| Err(Stays::Problem(why));
     if remote::stopped(r) {
         return problem(format!(
-            "remote control is off on {m}, so it gets no request; heimr remote setup on that Mac switches it on"
+            "remote control is off on {m}, so it receives no request; heimr remote setup on that Mac switches it on"
         ));
     }
     let Some(last) = &r.undo else {
@@ -49,7 +50,7 @@ fn found_in(m: &str, r: &Report, further: bool) -> Found {
     }
     let Some(at) = last.run else {
         return Err(Stays::Nothing(format!(
-            "{m} has no recorded run of heimr apply to take back"
+            "{m} has no recorded run of heimr apply to revert"
         )));
     };
     if last.asked && further {
@@ -57,7 +58,7 @@ fn found_in(m: &str, r: &Report, further: bool) -> Found {
     }
     if last.earlier && !further {
         return problem(format!(
-            "{m} has taken back its last run already; --further goes on with the one before it, from {}",
+            "{m} has reverted its last run already; --further continues with the one before it, from {}",
             agent::local_time(at)
         ));
     }
@@ -67,7 +68,7 @@ fn found_in(m: &str, r: &Report, further: bool) -> Found {
 fn the_one_before(m: &str, last: &LastRun, at: u64) -> Found {
     let Some(before) = &last.before else {
         return Err(Stays::Nothing(format!(
-            "{m} has no recorded run before the one from {}, which it was asked to take back already",
+            "{m} has no recorded run before the one from {}, which it was asked to revert already",
             agent::local_time(at)
         )));
     };
@@ -81,12 +82,12 @@ fn found(m: &str, seen: Option<&Seen>, further: bool) -> Found {
     match seen {
         Some(Seen::Trusted(r)) => found_in(m, r, further),
         Some(Seen::Untrusted(why)) => Err(Stays::Problem(format!(
-            "{m} gets no request, because heimr cannot tell which run it would take back: {}",
+            "{m} receives no request, because heimr cannot determine which run it would revert: {}",
             ui::as_typed(why, "heimr fleet")
         ))),
-        Some(Seen::Renamed(why)) => Err(Stays::Problem(format!("{m} gets no request: {why}"))),
+        Some(Seen::Renamed(why)) => Err(Stays::Problem(format!("{m} receives no request: {why}"))),
         _ => Err(Stays::Problem(format!(
-            "{m} has never reported through the repository, so it gets no request"
+            "{m} has never reported through the repository, so it receives no request"
         ))),
     }
 }
@@ -98,11 +99,10 @@ fn total(last: &LastRun) -> usize {
 }
 
 fn left_of(m: &str, last: &LastRun) -> String {
-    let text =
-        format!("{m} was asked to take that run back before, and this is what is left of it");
+    let text = format!("{m} was asked to revert that run before, and this is what is left of it");
     match last.before.as_ref().and_then(|before| before.run) {
         Some(at) => format!(
-            "{text}; --further goes on with the one before it, from {}",
+            "{text}; --further continues with the one before it, from {}",
             agent::local_time(at)
         ),
         None => text,
@@ -138,9 +138,9 @@ fn preview(ready: &BTreeMap<String, LastRun>, packages: bool) {
         ui::note(&left_of(m, last));
     }
     if !packages && ready.values().any(|last| last.packages) {
-        ui::note("packages stay installed; --packages removes them where mode manage allows it");
+        ui::note("packages remain installed; --packages removes them where mode manage allows it");
     }
-    ui::note("what changed on a Mac since that run stays, and the answer names it");
+    ui::note("what changed on a Mac since that run remains, and the answer names it");
 }
 
 fn agreed(ctx: &Ctx, only: Option<&str>, count: usize, wish: &Wish) -> Result<bool> {
@@ -149,14 +149,14 @@ fn agreed(ctx: &Ctx, only: Option<&str>, count: usize, wish: &Wish) -> Result<bo
     }
     if !ctx.sys.person(ctx.interactive) {
         let why = format!(
-            "heimr asks before it takes anything back, and {}; needs --yes.",
+            "heimr asks before it reverts anything, and {}; needs --yes.",
             ui::no_question()
         );
         confirm_needed(only, "undo", &wish.again, &why);
         return Ok(false);
     }
     ui::blank();
-    let question = format!("Take back these runs on {}? y yes, n no", machines(count));
+    let question = format!("Revert these runs on {}? y yes, n no", machines(count));
     let answer = ctx.sys.ask(&question, "no")?.unwrap_or_default();
     if ui::is_yes(&answer.to_lowercase()) {
         return Ok(true);
@@ -240,7 +240,7 @@ pub fn undo(
     }
     if ready.is_empty() {
         let mark = if problems > 0 { Mark::Warn } else { Mark::Skip };
-        ui::done(mark, "Nothing taken back, and no request sent.");
+        ui::done(mark, "Nothing reverted, and no request sent.");
         return Ok(i32::from(problems > 0));
     }
     preview(&ready, ask.areas.iter().any(|a| a == "packages"));
@@ -306,7 +306,7 @@ pub fn over_ssh(
     hold_the_rollout_up(ctx, &reached, &ends.into_inner());
     if reached.here {
         ui::blank();
-        ui::hint("heimr undo", "takes back the last run on this Mac");
+        ui::hint("heimr undo", "reverts the last run on this Mac");
     }
     Ok(undo_summary(&reached))
 }
@@ -321,7 +321,7 @@ enum Took {
 fn took_there(answer: &Output) -> Took {
     let said = answer.stdout_str();
     let count = said.lines().map(remote_mark).find_map(|l| {
-        let rest = l.strip_prefix("Took back ")?;
+        let rest = l.strip_prefix(TOOK_BACK)?;
         rest.split(' ').next()?.parse::<usize>().ok()
     });
     let last = told(answer);
@@ -355,7 +355,7 @@ fn hold_the_rollout_up(ctx: &Ctx, reached: &Reached, ends: &Ends) {
         Ok(None) => {}
         Ok(Some(note)) => ui::note(&note),
         Err(e) => ui::warn(&format!(
-            "heimr could not note in the open rollout what was taken back: {e:#}"
+            "heimr could not note in the open rollout what was reverted: {e:#}"
         )),
     }
 }
@@ -383,7 +383,7 @@ fn undo_show(job: &Job, answer: &Output, remote: Remote) {
         255 => unreachable_why(&job.target, &answer.stderr),
         127 => return failed_on(m, 127, None),
         _ if unknown_there(answer) => {
-            "the heimr there does not know undo; update it first".to_string()
+            "the heimr there does not support undo; update it first".to_string()
         }
         _ if said.is_empty() => remote_error(&answer.stderr),
         _ => said,
@@ -394,7 +394,7 @@ fn undo_show(job: &Job, answer: &Output, remote: Remote) {
 fn undo_summary(reached: &Reached) -> i32 {
     if reached.failed > 0 {
         let text = format!(
-            "{} failed, {} taken back.",
+            "{} failed, {} reverted.",
             machines(reached.failed),
             reached.done
         );
@@ -404,18 +404,18 @@ fn undo_summary(reached: &Reached) -> i32 {
     if reached.done > 0 {
         ui::done(
             Mark::Ok,
-            &format!("Took back the last run on {}.", machines(reached.done)),
+            &format!("Reverted the last run on {}.", machines(reached.done)),
         );
         return 0;
     }
     if reached.current > 0 {
-        let text = format!("Nothing to take back on {}.", machines(reached.current));
+        let text = format!("Nothing to revert on {}.", machines(reached.current));
         ui::done(Mark::Ok, &text);
         return 0;
     }
     ui::done(
         reached.idle_mark(),
-        &format!("Nothing taken back; {} skipped.", machines(reached.skipped)),
+        &format!("Nothing reverted; {} skipped.", machines(reached.skipped)),
     );
     reached.idle()
 }

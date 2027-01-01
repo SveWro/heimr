@@ -170,15 +170,15 @@ fn a_named_mac_that_was_never_set_up_ends_the_command_with_1() {
     let (code, out) = w.ask("fleet apply --machines T,N --yes", "run");
     assert!(out.contains("N has never reported"), "{out}");
     assert!(
-        out.contains("Done on 1 machine: 0 applied. 1 machine got no request."),
+        out.contains("Done on 1 machine: 0 applied. 1 machine received no request."),
         "{out}"
     );
     assert_eq!(code, 1, "{out}");
     let (code, out) = w.ask("fleet plan --machines T,N", "run");
-    assert!(out.contains("1 machine got no request."), "{out}");
+    assert!(out.contains("1 machine received no request."), "{out}");
     assert_eq!(code, 1, "{out}");
     let (code, out) = w.ask("fleet apply --yes", "run");
-    assert!(!out.contains("got no request."), "{out}");
+    assert!(!out.contains("received no request."), "{out}");
     assert_eq!(code, 0, "N was not named: {out}");
 }
 

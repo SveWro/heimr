@@ -307,7 +307,7 @@ pub fn read(sys: &dyn System) -> Result<Vec<Item>, String> {
     }
     let id = sys.run("id", &["-u"]).map_err(|e| format!("{e:#}"))?;
     parse(&String::from_utf8_lossy(&listed), id.stdout_str().trim())
-        .ok_or_else(|| "heimr does not know this form of sfltool's output".to_string())
+        .ok_or_else(|| "heimr does not support this form of sfltool's output".to_string())
 }
 
 fn state(item: &Item) -> &'static str {

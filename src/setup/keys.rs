@@ -491,7 +491,7 @@ pub fn key(ctx: &Ctx, given: Option<&str>) -> Result<i32> {
                     ui::failure(&ui::Failure {
                         what: "No key chosen".into(),
                         why: vec![
-                            "heimr lists this Mac's keys only in an interactive terminal; --key picks one without asking".into(),
+                            "heimr lists this Mac's keys only in an interactive terminal; --key selects one without asking".into(),
                         ],
                         commands: vec!["heimr fleet key --key ~/.ssh/control.pub".into()],
                     });

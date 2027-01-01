@@ -148,7 +148,7 @@ fn capture_says_that_an_entry_without_an_app_stays() {
     };
     let listed = said("\".md\" = \"Mail\"\n\".zzz\" = \"Mail\"\n");
     assert!(
-        listed.contains("no app opens it on this Mac; the entry in heimr.toml stays"),
+        listed.contains("no app opens it on this Mac; the entry in heimr.toml is kept"),
         "{listed}"
     );
     let free = said("\".md\" = \"Mail\"\n");
@@ -347,7 +347,7 @@ fn a_kept_app_is_reported_and_the_others_go_on() {
         let note = &done.notes[0];
         assert!(
             note.starts_with(
-                "browser: stays with Safari, because the question of macOS was closed"
+                "browser: Safari remains the default app, because the question of macOS was closed"
             ),
             "{note}"
         );
@@ -381,7 +381,7 @@ fn nobody_at_the_screen_ends_the_questions_after_two_and_links_still_change() {
     let notes = done.notes.join("\n");
     assert!(
         notes.contains(
-            "browser: stays with Safari, because Orion was not chosen within two minutes"
+            "browser: Safari remains the default app, because Orion was not chosen within two minutes"
         ),
         "{notes}"
     );
@@ -437,7 +437,7 @@ fn a_file_type_that_went_along_with_the_browser_is_named() {
     let done = all.apply(&ctx, &browser).unwrap();
     assert_eq!(done.keys, ["default_apps/browser"]);
     assert_eq!(done.notes.len(), 1);
-    assert!(done.notes[0].starts_with(".html files went along and now open with Orion instead of Safari; heimr apply default_apps .html"), "{:?}", done.notes);
+    assert!(done.notes[0].starts_with(".html files changed as well and now open with Orion instead of Safari; heimr apply default_apps .html"), "{:?}", done.notes);
     desk.opens("http", SAFARI);
     desk.opens("public.html", EDIT);
     let done = written(&sys, true);
@@ -466,7 +466,7 @@ fn a_browser_that_went_along_with_html_files_is_named() {
     assert_eq!(
         done.notes,
         [format!(
-            "the browser went along and is now Orion instead of Safari, {ONE_CHOICE}; heimr undo default_apps .html changes both back"
+            "the browser changed as well and is now Orion instead of Safari, {ONE_CHOICE}; heimr undo default_apps .html changes both back"
         )]
     );
 
@@ -494,7 +494,7 @@ fn a_browser_and_html_files_that_contradict_each_other_do_not_both_count_as_appl
     assert_eq!(
         done.notes,
         [format!(
-            "the browser went along and is now Safari instead of Orion, {same}"
+            "the browser changed as well and is now Safari instead of Orion, {same}"
         )]
     );
 
@@ -511,7 +511,8 @@ fn a_browser_and_html_files_that_contradict_each_other_do_not_both_count_as_appl
 fn undo_says_that_the_browser_went_along() {
     let out = printed!("undo_with_browser_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
-    let said = format!("the browser went along and is now TextEdit instead of Orion, {ONE_CHOICE}");
+    let said =
+        format!("the browser changed as well and is now TextEdit instead of Orion, {ONE_CHOICE}");
     assert!(flat.contains(&said), "{out}");
 }
 
@@ -645,7 +646,7 @@ fn an_app_macos_has_not_noticed_yet_is_found_in_its_folder() {
 fn a_type_nobody_declares_is_named_and_left() {
     let (sys, desk) = mac("\"com.example.nothing\" = \"Mail\"\n");
     let done = written(&sys, true);
-    assert_eq!(done.notes, ["com.example.nothing files: no app on this Mac says that it knows the type com.example.nothing"]);
+    assert_eq!(done.notes, ["com.example.nothing files: no app on this Mac declares support for the type com.example.nothing"]);
     assert!(desk.sets().is_empty());
 }
 
@@ -656,7 +657,7 @@ fn links_macos_does_not_change_are_reported_without_a_long_wait() {
     let done = written(&sys, true);
     assert_eq!(
         done.notes,
-        ["ssh links: macOS did not take Orion, Terminal stays"]
+        ["ssh links: macOS did not take Orion, Terminal remains the default app"]
     );
     let pauses = sys.calls().iter().filter(|c| *c == "pause 1000").count();
     assert_eq!(pauses, 10);
@@ -721,7 +722,7 @@ fn a_mac_that_gives_no_answer_leaves_the_entries_alone() {
     assert_eq!(status(&sys, "browser"), Status::Unreadable);
     let why = entry(&sys, "mail").note.unwrap();
     assert!(
-        why.starts_with("macOS did not say which app opens what: execution error"),
+        why.starts_with("macOS did not report which app opens what: execution error"),
         "{why}"
     );
     let (sys, _) = mac("browser = \"Orion\"\n");
@@ -817,7 +818,7 @@ fn undo_does_not_wait_for_a_type_macos_no_longer_knows() {
         app: None,
     };
     let done = heimr::areas::default_apps::put_back(&ctx, &[&put]).unwrap();
-    let why = "no app on this Mac says that it knows the type public.plain-text";
+    let why = "no app on this Mac declares support for the type public.plain-text";
     assert_eq!(done.notes, [format!("public.plain-text files: {why}")]);
     assert!(desk.sets().is_empty());
 }
@@ -1260,7 +1261,7 @@ fn set_and_list_say_what_the_mac_has_and_what_is_missing() {
     let out = printed!("talking_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     let parts: Vec<&str> = flat.split("====").collect();
-    let older = "a heimr older than 0.4.0 does not know [default_apps]";
+    let older = "a heimr older than 0.4.0 does not support [default_apps]";
     assert!(parts[0].contains(older), "{out}");
     assert!(
         parts[0].contains("the Mac has Mail (com.apple.mail)"),
@@ -1282,7 +1283,7 @@ fn set_and_list_say_what_the_mac_has_and_what_is_missing() {
     for row in [
         "browser shared Firefox Safari (com.apple.Safari) Firefox is not installed on this Mac",
         "mail shared Orion (com.kagi.kagimacOS) Mail (com.apple.mail)",
-        "4 default apps listed for this Mac, 2 different here, 2 left alone because the repo names different apps for one type.",
+        "4 default apps listed for this Mac, 2 different here, 2 left unchanged because the repo names different apps for one type.",
     ] {
         assert!(parts[3].contains(row), "{row}\n{out}");
     }

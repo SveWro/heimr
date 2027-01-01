@@ -122,7 +122,7 @@ impl<'a> Audit<'a> {
         let plain = |why| {
             let at = self.ctx.repo.join(&at);
             format!(
-                "files: {} {why}; take it out of the repository",
+                "files: {} {why}; remove it from the repository",
                 at.display()
             )
         };
@@ -147,7 +147,7 @@ impl<'a> Audit<'a> {
             let using = using(&self.deciding, folder, rel, &listed.with);
             let listed = (!using.is_empty()).then(|| {
                 flaw(format!(
-                    "is listed under files.secrets for {} and holds no reference; put one in, or take it off the list",
+                    "is listed under files.secrets for {} and holds no reference; put one in, or remove it from the list",
                     listing(&using)
                 ))
             });
@@ -168,7 +168,7 @@ impl<'a> Audit<'a> {
                 }
                 if let Some(repo) = super::clone_around(self.ctx, rel) {
                     return Some(format!(
-                        "files.secrets lists {rel}, which lies inside the repository {}, and heimr writes no secret there; take it off the list",
+                        "files.secrets lists {rel}, which lies inside the repository {}, and heimr writes no secret there; remove it from the list",
                         repo.display()
                     ));
                 }
@@ -178,7 +178,7 @@ impl<'a> Audit<'a> {
                     .any(|f| self.ctx.sys.exists(&self.ctx.repo.join(&f.rel).join(rel)));
                 (!held).then(|| {
                     format!(
-                        "files.secrets lists {rel}, and heimr does not manage that file; `heimr files add` takes it in, or take it off the list"
+                        "files.secrets lists {rel}, and heimr does not manage that file; `heimr files add` takes it in, or remove it from the list"
                     )
                 })
             });
@@ -253,7 +253,7 @@ fn open_mode(ctx: &Ctx, folder: &LayerFolder, rel: &str, listed: &[String]) -> O
         .get(rel)?;
     let parsed = files::parse_mode(mode).filter(|m| m & 0o077 != 0)?;
     Some(format!(
-        "files.mode gives {rel} the mode {mode}; a file with references is written with {:o}, so that only you can read it",
+        "files.mode gives {rel} the mode {mode}; a file with references is written with {:o}, so that only its owner can read it",
         super::private_mode(Some(parsed))
     ))
 }

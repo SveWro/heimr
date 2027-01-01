@@ -554,7 +554,7 @@ fn found_only(count: usize) {
         ),
         (
             "heimr record".to_string(),
-            "in a terminal lets you pick from the list".to_string(),
+            "offers the list for selection in a terminal".to_string(),
         ),
     ]);
     ui::done(
@@ -642,7 +642,10 @@ fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>
         written.push((layer, w));
     }
     if written.is_empty() {
-        ui::done(ui::Mark::Fail, "Nothing tracked; the notes above say why.");
+        ui::done(
+            ui::Mark::Fail,
+            "Nothing tracked; the notes above show the reason.",
+        );
         return Ok(1);
     }
     let raised = raise_for_tracked(&mut doc, &written)?;
@@ -657,7 +660,7 @@ fn track(ctx: &Ctx, changes: &[Change], picked: &[usize], chosen: Option<&Layer>
         ui::done(
             ui::Mark::Warn,
             &format!(
-                "Tracked {} in {place}; {} could not be tracked, the notes above say why.",
+                "Tracked {} in {place}; {} could not be tracked, the notes above show the reason.",
                 crate::output::n(written.len(), "key", "keys"),
                 crate::output::n(left, "change", "changes")
             ),

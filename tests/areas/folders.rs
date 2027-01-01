@@ -121,7 +121,7 @@ fn files_add_names_a_way_that_takes_the_other_copy_out() {
     ] {
         let sys = world(&stored, held);
         let why = add(&sys, held).expect_err(held).to_string();
-        let way = format!("`heimr files remove {path} --to {layer}` takes it out");
+        let way = format!("`heimr files remove {path} --to {layer}` removes it");
         assert!(why.contains(&way), "{why}");
         let (ctx, mut state) = load(&sys);
         let path = path.replace('\'', "");
@@ -661,7 +661,7 @@ fn the_preview_names_files_sizes_and_what_stays_out() {
         "left out: .git (Git keeps it for itself)",
         "left out: lost (a link that leads nowhere)",
         "left out: pack/a (a Git repository of its own)",
-        "leaves the copies as they are: init.lua",
+        "leaves the copies unchanged: init.lua",
         "--yes does what is shown above",
         "heimr files add ~/.config/nvim --yes",
     ] {
@@ -1014,7 +1014,7 @@ fn copies_the_trash_does_not_take_stay_with_the_rest() {
     let e = edit::files_remove_and(&ctx, &mut state, FOLDER, agreed()).unwrap_err();
     let e = format!("{e:#}");
     assert!(
-        e.contains("3 files of ~/.config/nvim stay in the repository"),
+        e.contains("3 files of ~/.config/nvim remain in the repository"),
         "{e}"
     );
     assert_eq!(copies(&sys).len(), 3);
@@ -1050,7 +1050,7 @@ fn a_mac_that_goes_on_managing_some_of_the_files_is_told_apart() {
     let words = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for part in [
         "Pro keeps the files; they are no longer managed there once",
-        "2 files are no longer managed on Mini once the new heimr.toml arrives; they stay there",
+        "2 files are no longer managed on Mini once the new heimr.toml arrives; they remain there",
     ] {
         assert!(words.contains(part), "{part}: {out}");
     }

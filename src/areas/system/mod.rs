@@ -145,7 +145,7 @@ impl<'a> Reader<'a> {
             .as_deref()
             .and_then(of)
             .map(Value::Boolean)
-            .ok_or_else(|| Cannot::Read("socketfilterfw did not say what is set".into()))
+            .ok_or_else(|| Cannot::Read("socketfilterfw did not report what is set".into()))
     }
 
     pub fn value(&self, key: &str) -> Result<Value, Cannot> {
@@ -296,7 +296,7 @@ fn capture_layer(
     let own = Layer::Machine(ctx.machine.clone());
     match to {
         Some(layer) if *layer != own => Err(format!(
-            "{}: every Mac needs a name of its own, so it goes only into the section of this Mac; `--to here` writes it there",
+            "{}: every Mac needs a name of its own, so it is written only to the section of this Mac; `--to here` writes it there",
             label(key)
         )),
         _ => Ok(own),
@@ -310,7 +310,7 @@ fn stored(ctx: &Ctx, doc: &mut DocumentMut, e: &Entry, to: Option<&Layer>) -> Re
     };
     let left = match values::text(Some(mac)) {
         Some(name) if key == "computer_name" && name != ctx.machine => Some(format!(
-            "{}: this Mac calls itself {name:?}, and heimr finds its section by that name, so the key alone cannot change; `heimr machine rename {}` changes both",
+            "{}: this Mac has the name {name:?}, and heimr finds its section by that name, so the key alone cannot change; `heimr machine rename {}` changes both",
             e.label,
             quoted_names(&[&ctx.machine, name])
         )),

@@ -318,16 +318,16 @@ fn a_declaration_other_kinds_and_layers_above_are_named() {
     let out = printed!("said_child");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     for needle in [
-        "formula jq is listed in shared, and a Mac that gets it from there goes on managing it; `heimr remove jq --type formula` takes it off the list",
+        "formula jq is listed in shared, and a Mac that has it from there continues to manage it; `heimr remove jq --type formula` removes it from the list",
         "docker covers all of these here: formula docker, cask docker",
         "machine:TestMac has \"-wget\", so this Mac still shows it; `heimr ignore wget --to machine:TestMac` changes that",
         "not installed on this Mac under this name: wget",
         "shared now ignores formula jq, docker, wget",
         "jq is already ignored in shared",
         "Nothing to change in heimr.toml.",
-        "Took wget off the ignore list in shared.",
+        "Removed wget from the ignore list in shared.",
         "removed \"-wget\" from machine:TestMac, which has nothing left to leave out",
-        "machine:TestMac takes jq off the ignore list with \"-jq\"",
+        "machine:TestMac removes jq from the ignore list with \"-jq\"",
     ] {
         assert!(flat.contains(needle), "{needle}\n{out}");
     }
@@ -448,15 +448,15 @@ fn another_spelling_that_still_hides_the_package_is_named() {
         .map(|part| part.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect();
     for (part, needle) in parts.iter().zip([
-        "shared still ignores formula me/tap/tool on this Mac with \"me/tap/tool\"; `heimr unignore me/tap/tool` takes that entry out",
-        "shared still ignores uv my-tool on this Mac with \"my_tool\"; `heimr unignore my_tool` takes that entry out",
-        "machine:TestMac still ignores App Store Xcode (497799835) on this Mac with \"497799835\"; `heimr unignore 497799835` takes that entry out",
+        "shared still ignores formula me/tap/tool on this Mac with \"me/tap/tool\"; `heimr unignore me/tap/tool` removes that entry",
+        "shared still ignores uv my-tool on this Mac with \"my_tool\"; `heimr unignore my_tool` removes that entry",
+        "machine:TestMac still ignores App Store Xcode (497799835) on this Mac with \"497799835\"; `heimr unignore 497799835` removes that entry",
         "",
     ]) {
         let (one, both) = part.split_once("-- both").unwrap();
         assert!(one.contains(needle), "{needle}\n{out}");
         assert_eq!(one.contains("still ignores"), !needle.is_empty(), "{one}");
-        assert!(both.contains("Took"), "{both}");
+        assert!(both.contains("Removed"), "{both}");
         assert!(!both.contains("still ignores"), "{both}");
     }
     assert_eq!(parts.len(), 5, "{out}");
@@ -488,7 +488,7 @@ fn removed_base_entry_scenario() {
 #[test]
 fn a_package_shared_leaves_out_is_not_called_managed() {
     let out = printed!("removed_base_entry_scenario");
-    let note = "goes on managing it";
+    let note = "continues to manage it";
     assert_eq!(out.matches(note).count(), 3, "{out}");
     assert_eq!(out.matches("listed in base, and").count(), 2, "{out}");
     assert_eq!(

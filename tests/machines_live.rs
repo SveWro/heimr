@@ -400,7 +400,7 @@ fn a_mac_that_renames_itself_stays_in_step_and_trusted() {
     assert!(world.branches().contains("heimr/reports/Desk"));
     let said = world.works("Boss", &["machine", "rename", "Desk", "Studio", "--yes"]);
     assert!(
-        said.contains("the last one under the old name goes"),
+        said.contains("the last one under the old name is deleted"),
         "{said}"
     );
     assert_eq!(world.branches(), "heimr/reports/Studio\nmain");
@@ -427,12 +427,12 @@ fn a_mac_with_an_older_heimr_is_told_to_update_before_it_follows_a_rename() {
     let world = two_controlled("older");
     world.desk_reports_like_an_older_heimr();
     let said = world.works("Boss", &["machine", "rename", "Desk", "Studio", "--yes"]);
-    let way = "Desk runs heimr 0.3.2, which does not know heimr machine rename. Once the new name is published, update heimr there first, then run these two: heimr sync heimr machine rename Desk Studio --follow";
+    let way = "Desk runs heimr 0.3.2, which does not support heimr machine rename. Once the new name is published, update heimr there first, then run these two: heimr sync heimr machine rename Desk Studio --follow";
     assert!(said.contains(way), "{said}");
     assert!(!said.contains(NEEDS_NEWER), "{said}");
     world.works("Boss", &["commit", "--push"]);
     let (_, said) = world.heimr("Boss", &["fleet", "status"]);
-    let way = "still reports as Desk, its name before the rename, and runs heimr 0.3.2, which does not know heimr machine rename; once the new name is published, update heimr there, then heimr sync and heimr machine rename Desk Studio --follow on that Mac change it there";
+    let way = "still reports as Desk, its name before the rename, and runs heimr 0.3.2, which does not support heimr machine rename; once the new name is published, update heimr there, then heimr sync and heimr machine rename Desk Studio --follow on that Mac change it there";
     assert!(words(&said).contains(way), "{said}");
 }
 
@@ -450,7 +450,7 @@ fn a_mac_that_stopped_reporting_is_not_said_to_have_an_older_heimr() {
         said.contains("run these two: heimr sync heimr machine rename Desk Studio --follow"),
         "{said}"
     );
-    assert!(!said.contains("does not know"), "{said}");
+    assert!(!said.contains("does not support"), "{said}");
 }
 
 #[test]
@@ -478,7 +478,7 @@ fn a_mac_whose_report_is_gone_may_have_an_older_heimr() {
     world.git("origin.git", &["branch", "-D", "heimr/reports/Desk"]);
     world.without_files_of("Boss", "Desk");
     let said = world.works("Boss", &["fleet", "remove", "Desk", "--yes"]);
-    let way = "heimr remote off heimr uninstall A heimr there that is older than 0.4.0 does not know the second one; heimr agent uninstall takes its agent away";
+    let way = "heimr remote off heimr uninstall A heimr there that is older than 0.4.0 does not support the second one; heimr agent uninstall removes its agent";
     assert!(said.contains(way), "{said}");
 }
 
@@ -512,7 +512,7 @@ fn a_mac_follows_a_rename_made_on_another() {
     let gone = ["fleet", "remove", "Desk", "--web", web, "--yes"];
     let said = world.works("Boss", &gone);
     assert!(
-        said.contains("Reports and requests of Desk are gone."),
+        said.contains("Reports and requests of Desk have been removed."),
         "{said}"
     );
     assert!(!world.fleet_notes().contains(web));
@@ -619,7 +619,7 @@ fn a_section_renamed_here_and_changed_there_names_the_way_that_keeps_one() {
     world.put("Desk/name", "Studio");
     let keep = ["machine", "rename", "Studio", "Desk", "--keep"];
     let said = stopped(&world, "Desk", &["commit", "--push"]);
-    let back = "the rename to [machine.Studio] was taken back, and this Mac was [machine.Desk]";
+    let back = "the rename to [machine.Studio] was reverted, and this Mac was [machine.Desk]";
     assert!(
         said.contains(back) && said.contains(&keep.join(" ")),
         "{said}"
@@ -765,7 +765,7 @@ fn a_report_that_cannot_be_taken_back_now_goes_with_the_next_run() {
     let args = ["machine", "rename", "Desk", "Studio", "--yes"];
     let said = world.works("Desk", &args);
     assert!(
-        said.contains("the last report stays in the repository"),
+        said.contains("the last report remains in the repository"),
         "{said}"
     );
     std::fs::rename(&away, &origin).unwrap();
@@ -1025,7 +1025,7 @@ fn a_mac_that_is_gone_for_good_leaves_nothing_behind() {
     let said = world.works("Boss", &["fleet", "remove", "Desk", "--yes"]);
     assert!(said.contains("no longer count"), "{said}");
     assert!(
-        said.contains("Desk has not said that remote control is off there"),
+        said.contains("Desk has not reported that remote control is off there"),
         "{said}"
     );
     assert!(
@@ -1053,7 +1053,7 @@ fn a_mac_that_is_only_a_section_or_this_one_is_not_ended() {
     assert!(said.contains("heimr machine remove Mini"), "{said}");
     let (code, said) = world.heimr("Boss", &["fleet", "remove", "Boss", "--yes"]);
     assert_eq!(code, 2, "{said}");
-    assert!(said.contains("is the Mac you are on"), "{said}");
+    assert!(said.contains("is this Mac"), "{said}");
     let (code, said) = world.heimr("Boss", &["fleet", "remove", "Desk", "Nobody", "--yes"]);
     assert_eq!(code, 4, "{said}");
     assert_eq!(world.config("Boss"), before);
@@ -1217,7 +1217,7 @@ fn a_mac_still_under_its_old_name_is_not_called_silent() {
     }
     let begun = std::time::Instant::now();
     let (_, said) = world.heimr("Boss", &["fleet", "doctor", "Studio"]);
-    assert!(said.contains("Studio gets no request"), "{said}");
+    assert!(said.contains("Studio receives no request"), "{said}");
     assert!(begun.elapsed().as_secs() < 60, "{said}");
     assert!(said.contains("No doctor request sent"), "{said}");
 
@@ -1288,7 +1288,7 @@ fn a_new_mac_under_the_old_name_is_not_called_a_deleted_report() {
         assert!(said.contains("a key not trusted yet"), "{said}");
     }
     let (_, said) = world.heimr("Boss", &["fleet", "doctor", "Studio"]);
-    assert!(said.contains("Studio gets no request"), "{said}");
+    assert!(said.contains("Studio receives no request"), "{said}");
 }
 
 #[test]
@@ -1698,7 +1698,7 @@ fn one_file_git_cannot_read_leaves_the_others_alone() {
     let (code, said) = world.heimr("Desk", &["files", "remove", "~/.d"]);
     let said = words(&said);
     assert_eq!(code, 2, "{said}");
-    let why = "files/home/.d/b is not the same on this Mac and goes to the Trash; Git does not say";
+    let why = "files/home/.d/b is not the same on this Mac and is moved to the Trash; Git does not report";
     assert!(said.contains(why), "{said}");
 }
 
@@ -2141,7 +2141,7 @@ fn a_mac_follows_its_rename_although_another_one_has_the_old_name() {
     );
     let said = world.works("Desk", &FOLLOW);
     assert!(
-        said.contains("[machine.Desk] stays, it is for another Mac now"),
+        said.contains("[machine.Desk] remains, it is for another Mac now"),
         "{said}"
     );
     assert!(said.contains("export HEIMR_MACHINE=Old"), "{said}");
@@ -2225,7 +2225,7 @@ fn follows_as_old(world: &World) {
     assert!(said.contains(way), "{said}");
     let follow = [&rename[..], &["--follow"]].concat();
     let said = world.works("Desk", &follow);
-    let stays = "[machine.Desk] stays, it is for another Mac now";
+    let stays = "[machine.Desk] remains, it is for another Mac now";
     assert!(said.contains(stays), "{said}");
     assert!(said.contains("Desk is called Old now"), "{said}");
     assert_eq!(world.git(REPO, &["status", "--short"]), "");
@@ -2416,7 +2416,8 @@ fn a_second_rename_after_the_push_names_a_command_for_either_name() {
         let said = renamed_twice(&world);
         let told = "heimr machine rename Atlier Atelier --follow";
         assert!(said.contains(told), "{said}");
-        let other = format!("If heimr there still goes by Desk, the second one is this: {ATELIER}");
+        let other =
+            format!("If heimr there still uses the name Desk, the second one is this: {ATELIER}");
         assert!(said.contains(&other), "{said}");
         if again {
             world.works("Boss", &["machine", "add", "Desk", "--ssh", "me@new"]);
@@ -2476,7 +2477,7 @@ fn a_section_changed_between_two_renames_still_names_the_command_that_works() {
     let (code, said) = world.heimr("Desk", &rename);
     assert_eq!(code, 1, "{said}");
     let said = words(&said);
-    assert!(said.contains("still goes by Desk"), "{said}");
+    assert!(said.contains("still uses the name Desk"), "{said}");
     let open = "heimr machine rename Desk <new name> --follow";
     assert!(said.contains(open), "{said}");
     let (code, said) = world.heimr("Desk", &[&rename[..], &["--follow"]].concat());
@@ -3244,7 +3245,7 @@ fn a_rename_of_this_mac_known_by_its_agent_alone_is_remembered() {
         "Desk",
         &[&["--machine", "Old"], &APPLY[..]].concat(),
     );
-    assert!(said.contains("was taken back"), "{said}");
+    assert!(said.contains("was reverted"), "{said}");
     assert_eq!(value(&world, "Desk"), "1");
 }
 
@@ -3265,7 +3266,7 @@ fn a_mac_whose_name_went_to_another_one_is_asked_and_told_who_has_it() {
     world.works("Boss", &["commit", "--push"]);
     let said = stopped(&world, "Desk", &["sync"]);
     assert!(said.contains("machine rename Old Mini --keep"), "{said}");
-    let told = "[machine.Mini] was renamed to [machine.Old], so heimr cannot tell whether that section is still for this Mac";
+    let told = "[machine.Mini] was renamed to [machine.Old], so heimr cannot determine whether that section is still for this Mac";
     assert!(said.contains(told), "{said}");
     stopped(&world, "Desk", &APPLY);
     assert_eq!(value(&world, "Desk"), "1");
@@ -3474,7 +3475,7 @@ fn a_committed_note_stays_where_heimr_toml_is_in_a_subfolder() {
     world.works("Boss", &["commit", "--push"]);
     edited(&world, "Boss", "[machine.Old]\nssh = \"me@desk\"\n", "");
     let said = words(&world.works("Boss", &["commit", "--push"]));
-    assert!(!said.contains("taken back"), "{said}");
+    assert!(!said.contains("reverted"), "{said}");
     let listed = world.git("origin.git", &["ls-tree", "-r", "--name-only", "main"]);
     assert!(listed.contains("macs/.heimr/renames/0001-"), "{listed}");
     give_desk_away(&world);
@@ -4118,7 +4119,7 @@ fn a_mac_that_took_a_rename_writes_nothing_under_the_old_name() {
     ] {
         let said = stopped(&world, "Desk", args);
         let told =
-            "[machine.Desk] was renamed to [machine.Old], and this Mac still goes by the old name";
+            "[machine.Desk] was renamed to [machine.Old], and this Mac still uses the old name";
         assert!(said.contains(told) && said.contains(follow), "{said}");
         assert!(!said.contains("capture --to here"), "{said}");
         assert!(
@@ -4344,7 +4345,7 @@ fn a_commit_without_the_branch_that_heimr_left_is_refused() {
     let world = left_without_a_branch("no-branch");
     let before = world.git(REPO, &["rev-parse", "HEAD"]);
     let said = stopped(&world, "Desk", &["commit"]);
-    assert!(said.contains("switch main` goes back to main"), "{said}");
+    assert!(said.contains("switch main` returns to main"), "{said}");
     assert!(!said.contains("stash"), "{said}");
     world.works("Desk", &["set", "appearance", "dark", "true"]);
     let said = stopped(&world, "Desk", &["commit"]);
@@ -4391,7 +4392,7 @@ fn a_new_dotfile_left_under_a_name_of_another_mac_stops_the_follow() {
     let said = stopped(&world, "Desk", &FOLLOW);
     let told = "[machine.Desk] is for another Mac now, and uncommitted changes are in files/machines/Desk/.newrc, so nothing was changed";
     assert!(said.contains(told), "{said}");
-    assert!(said.contains("to files/machines/Old and take"), "{said}");
+    assert!(said.contains("to files/machines/Old and revert"), "{said}");
     let place = |name: &str| {
         world
             .dir
@@ -4449,7 +4450,7 @@ fn a_mac_whose_fetches_keep_failing_is_named_once_a_report_would_be_stale() {
         let said = words(&said);
         assert_eq!(code, 1, "{said}");
         for part in [
-            "Desk gets no new commits, because its fetches have failed since 20",
+            "Desk receives no new commits, because its fetches have failed since 20",
             "upstream.lock",
             "if no Git runs on that Mac, delete that lock file",
         ] {
@@ -4498,9 +4499,9 @@ fn macs_that_are_stuck_for_different_reasons_are_counted_in_one_sentence() {
     let said = words(&said);
     assert_eq!(code, 1, "{said}");
     for part in [
-        "Desk gets no new commits",
+        "Desk receives no new commits",
         "Mini works with other commits than the repository",
-        "2 machines work with other commits than the repository or get no new ones.",
+        "2 machines work with other commits than the repository or receive no new ones.",
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
@@ -4696,7 +4697,7 @@ fn a_mac_that_goes_on_under_a_new_computer_name_keeps_its_deploy_key() {
 
     let said = world.works("Boss", &["fleet", "remove", "Desk", "--yes"]);
     assert!(world.is_let_in(), "{said}");
-    let stays = "deploy key stays, because the same Mac also reports as Pult 2 and uses it";
+    let stays = "deploy key remains, because the same Mac also reports as Pult 2 and uses it";
     assert!(said.contains(stays), "{said}");
     assert!(!said.contains("heimr uninstall"), "{said}");
     assert!(!said.contains("heimr remote off"), "{said}");
@@ -4706,7 +4707,7 @@ fn a_mac_that_goes_on_under_a_new_computer_name_keeps_its_deploy_key() {
     assert!(!said.contains("Permission denied"), "{said}");
 
     let said = world.works("Boss", &["fleet", "remove", "Pult 2", "--yes"]);
-    assert!(said.contains("goes from the Git host"), "{said}");
+    assert!(said.contains("is deleted from the Git host"), "{said}");
     assert!(!world.is_let_in(), "{said}");
 }
 
@@ -4733,7 +4734,7 @@ fn a_deploy_key_goes_although_the_mac_still_reports_under_its_earlier_name() {
     world.boss_has_no_files_of("Studio");
     world.works("Boss", &["commit"]);
     let said = world.works("Boss", &["fleet", "remove", "Studio", "--yes"]);
-    assert!(said.contains("goes from the Git host"), "{said}");
+    assert!(said.contains("is deleted from the Git host"), "{said}");
     assert!(!world.is_let_in(), "{said}");
 }
 
@@ -4748,7 +4749,7 @@ fn a_deploy_key_stays_while_the_reports_cannot_be_read() {
     let said = words(&said);
     assert_eq!(code, 1, "{said}");
     assert!(world.is_let_in(), "{said}");
-    let stays = "stays for now, because heimr cannot tell whether that Mac uses it under another name: git ls-remote origin failed: ssh: connect to host github.com port 22: Connection refused";
+    let stays = "remains for now, because heimr cannot determine whether that Mac uses it under another name: git ls-remote origin failed: ssh: connect to host github.com port 22: Connection refused";
     assert!(said.contains(stays), "{said}");
     std::fs::remove_file(world.dir.join("away")).unwrap();
     world.works("Boss", &remove);
@@ -4848,7 +4849,7 @@ fn said_by(name: &str, key: &str) -> String {
     serde_json::json!({"machine": name, "key": key, "at": 9_999_999_999u64}).to_string()
 }
 
-const STAYS: &str = "deploy key stays, because";
+const STAYS: &str = "deploy key remains, because";
 
 #[test]
 fn a_report_from_a_stranger_does_not_keep_a_deploy_key() {
@@ -4861,7 +4862,7 @@ fn a_report_from_a_stranger_does_not_keep_a_deploy_key() {
     }
     world.pushes_report("zz", "zz", &"a".repeat(6_000_000), None);
     let said = world.removes(&["Desk"], 0);
-    assert!(said.contains("goes from the Git host"), "{said}");
+    assert!(said.contains("is deleted from the Git host"), "{said}");
     assert!(!world.is_let_in(), "{said}");
 }
 
@@ -4881,7 +4882,7 @@ fn a_deploy_key_stays_when_the_report_under_the_trusted_new_name_is_gone_or_spoi
         }
         let said = world.removes(&["Desk"], 0);
         assert!(world.is_let_in(), "{said}");
-        let why = format!("{STAYS} Pult 2 is the same Mac, and no report shows whether it still goes by that name and uses the key");
+        let why = format!("{STAYS} Pult 2 is the same Mac, and no report shows whether it still has that name and uses the key");
         assert!(said.contains(&why), "{said}");
         let both = "`heimr fleet remove Desk 'Pult 2'` removes both names together";
         assert!(said.contains(both), "{said}");
@@ -4900,8 +4901,8 @@ fn removing_a_mac_that_goes_on_under_an_unknown_name_is_no_success() {
         let said = world.removes(&["Desk"], 1);
         assert!(world.is_let_in(), "{said}");
         for part in [
-            "heimr cannot tell whether Desk goes on under another name",
-            "also came in as Pult 2, and nothing this Mac noted",
+            "heimr cannot determine whether Desk continues under another name",
+            "also came in as Pult 2, and no record on this Mac shows",
             "heimr fleet remove Desk 'Pult 2'",
             sync,
         ] {
@@ -4945,7 +4946,7 @@ fn a_deploy_key_the_git_host_no_longer_has_counts_as_gone() {
     world.goes_on_as("Pult 2");
     std::fs::remove_file(world.dir.join("listed")).unwrap();
     let said = world.removes(&["Desk"], 0);
-    assert!(!said.contains("deploy key stays"), "{said}");
+    assert!(!said.contains("deploy key remains"), "{said}");
 }
 
 #[test]
@@ -4967,7 +4968,11 @@ fn both_names_of_a_mac_go_together_with_one_deploy_key() {
         }
         let said = world.removes(&names, 0);
         assert!(!world.is_let_in(), "{said}");
-        assert_eq!(said.matches("goes from the Git host").count(), 1, "{said}");
+        assert_eq!(
+            said.matches("is deleted from the Git host").count(),
+            1,
+            "{said}"
+        );
         let same = said.contains("is the same one as for Desk");
         assert_eq!(same, known == "trusted", "{said}");
         let asked = said.contains("if Pult 2 is another Mac than Desk, delete its deploy key");
@@ -5082,7 +5087,7 @@ fn a_deploy_key_that_stays_without_gh_is_no_success_even_with_quiet() {
         let said = words(&said);
         assert_eq!(code, 1, "{said}");
         for part in [
-            "Desk can read and write the repository until it is gone, and heimr keeps its note of the key",
+            "Desk can read and write the repository until that key has been deleted, and heimr keeps its note of the key",
             "delete the deploy key of Desk at https://github.com/",
         ] {
             assert!(said.contains(part), "{part}: {said}");
@@ -5121,7 +5126,10 @@ fn a_key_deleted_by_hand_without_gh_ends_the_control_on_your_word() {
         "{said}"
     );
     let said = world.removes(&["Desk", "--key-deleted"], 0);
-    assert!(said.contains("heimr took your word"), "{said}");
+    assert!(
+        said.contains("counts as deleted, because the user confirmed it"),
+        "{said}"
+    );
     assert!(!world.fleet_notes().contains("heimr agent Desk"));
 }
 
@@ -5238,7 +5246,7 @@ fn a_report_names_the_mac_that_waits_for_its_name() {
     world.agent_runs("Desk");
     let last = std::fs::read_to_string(world.last_report("Desk")).unwrap();
     for part in [
-        "heimr cannot tell which of the two is for the agent's Mac",
+        "heimr cannot determine which of the two is for the agent's Mac",
         "run `heimr machine rename Desk Old --follow` there if it is Old, or `heimr machine rename Desk Old --keep` if it is Desk",
     ] {
         assert!(last.contains(part), "{part}: {last}");
@@ -5457,7 +5465,7 @@ fn a_profile_that_finds_files_in_its_folder_says_so() {
     let world = plain_macs("office-finds", OFFICE, &["Boss", "Desk"]);
     world.put(&format!("{BOSS}/files/profiles/lab/.newrc"), "old\n");
     let told =
-        "files/profiles/lab already holds 1 file, and every Mac with the profile lab gets them";
+        "files/profiles/lab already holds 1 file, and every Mac with the profile lab receives them";
     let said = words(&world.works("Boss", &["profile", "add", "lab"]));
     assert!(said.contains(told), "{said}");
     let said = words(&world.works("Boss", &["profile", "assign", "lab", "Desk"]));
@@ -5596,7 +5604,7 @@ fn was_set_up_with_0_3_2(world: &World, mac: &str) {
     forgets(world, mac, &["named"]);
 }
 
-const GOES_ON_AS_DESK: &str = "[machine.Mini] was renamed to [machine.Desk], so heimr cannot tell whether that section is still for this Mac";
+const GOES_ON_AS_DESK: &str = "[machine.Mini] was renamed to [machine.Desk], so heimr cannot determine whether that section is still for this Mac";
 
 #[test]
 fn a_mac_from_before_0_4_0_is_asked_once_when_another_one_gets_its_name() {
@@ -5625,7 +5633,7 @@ fn a_mac_from_before_0_4_0_is_asked_once_when_another_one_gets_its_name() {
         world.works("Desk", &APPLY);
         assert_eq!(value(&world, "Desk"), "2", "{by} {at_once}");
         let (_, said) = world.heimr("Boss", &["status"]);
-        assert!(!said.contains("cannot tell"), "{said}");
+        assert!(!said.contains("cannot determine"), "{said}");
     }
 }
 
@@ -5681,7 +5689,7 @@ fn the_question_about_a_rename_names_the_files_left_under_the_new_name() {
     world.git(BOSS, &["restore", "heimr.toml"]);
     let before = world.git(BOSS, &["status", "--short"]);
     let said = stopped(&world, "Boss", &["commit"]);
-    let told = String::from("if it was taken back, move what [machine.Desk] needs from files/machines/Old/.own to files/machines/Desk, run ");
+    let told = String::from("if it was reverted, move what [machine.Desk] needs from files/machines/Old/.own to files/machines/Desk, run ");
     assert!(said.contains(&told), "{said}");
     assert_eq!(world.git(BOSS, &["status", "--short"]), before);
     let files = world.dir.join(BOSS).join("files/machines");
@@ -6148,13 +6156,13 @@ fn a_name_an_earlier_commit_had_is_warned_about() {
     world.works("Boss", &["commit", "--push"]);
     let add = ["machine", "add", "Desk", "--ssh", "me@new"];
     let said = world.works("Boss", &add);
-    let told = "an earlier commit had [machine.Desk] too; if another Mac still goes by that name, it takes the new section for its own";
+    let told = "an earlier commit had [machine.Desk] too; if another Mac still uses that name, it takes the new section for its own";
     assert!(said.contains(told), "{said}");
     renamed(&world, &[("Mini", "Shop")]);
     world.works("Boss", &["commit", "--push"]);
     let said = world.works("Boss", &["machine", "add", "Mini"]);
     assert!(!said.contains("an earlier commit"), "{said}");
-    assert!(said.contains("holds back until then"), "{said}");
+    assert!(said.contains("changes nothing until then"), "{said}");
 }
 
 #[test]
@@ -6171,7 +6179,7 @@ fn a_rename_without_a_note_is_no_promise_that_the_mac_holds_back() {
     );
     let told = "without a note of that rename in the repository, heimr on that Mac takes the new section of Desk for its own until then";
     assert!(said.contains(told), "{said}");
-    assert!(!said.contains("holds back"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
 }
 
 fn by_shell(world: &World, mac: &str, script: &str) {
@@ -6192,13 +6200,13 @@ fn a_new_old(world: &World, mac: &str) {
 
 fn never_takes_a_new_old(world: &World, case: &str) {
     let said = stopped(world, "Desk", &APPLY);
-    assert!(said.contains("heimr holds back"), "{case}: {said}");
+    assert!(said.contains("heimr changes nothing"), "{case}: {said}");
     assert_eq!(value(world, "Desk"), "1", "{case}");
     by_shell(world, "Desk", "git push -q");
     a_new_old(world, "Mini");
     runs_everything(world, "Desk");
     let said = stopped(world, "Desk", &APPLY);
-    assert!(said.contains("heimr holds back"), "{case}: {said}");
+    assert!(said.contains("heimr changes nothing"), "{case}: {said}");
     assert_eq!(value(world, "Desk"), "1", "{case}");
 }
 
@@ -6211,7 +6219,10 @@ fn asks_nothing(world: &World, mac: &str, case: &str) {
     ] {
         let (code, said) = world.heimr(mac, command);
         assert_eq!(code, 0, "{case} {command:?}: {said}");
-        assert!(!said.contains("holds back"), "{case} {command:?}: {said}");
+        assert!(
+            !said.contains("changes nothing"),
+            "{case} {command:?}: {said}"
+        );
         assert!(!said.contains("--keep"), "{case} {command:?}: {said}");
     }
     let (code, said) = world.agent_runs(mac);
@@ -6306,7 +6317,7 @@ fn settled_and_lost(end: &str, lose: &str) {
         assert_eq!(value(&world, "Desk"), "1", "{case}");
         assert_eq!(world.read("Desk/.own"), "own\n", "{case}");
         let said = stopped(&world, "Desk", &APPLY);
-        assert!(said.contains("heimr holds back"), "{case}: {said}");
+        assert!(said.contains("heimr changes nothing"), "{case}: {said}");
     }
 }
 
@@ -6350,7 +6361,7 @@ fn lost_on_boss(case: &str) -> World {
 
 fn asks_which_of_the_two(world: &World) {
     let said = stopped(world, "Desk", &APPLY);
-    assert!(said.contains("heimr holds back"), "{said}");
+    assert!(said.contains("heimr changes nothing"), "{said}");
     for way in ["--follow", "--keep"] {
         let way = format!("heimr machine rename Desk Old {way}");
         assert!(said.contains(&way), "{said}");
@@ -6519,13 +6530,13 @@ fn a_section_for_a_name_a_lost_rename_led_to_says_whose_files_are_there() {
     let said = words(&world.works("Boss", &["machine", "add", "Old"]));
     let told = "files/machines/Old already holds 1 file: [machine.Desk] was renamed to [machine.Old], and heimr.toml does not have that rename any more, so move them back to files/machines/Desk if they are still for Desk";
     assert!(said.contains(told), "{said}");
-    assert!(!said.contains("Old gets them"), "{said}");
+    assert!(!said.contains("Old receives them"), "{said}");
 
     let world = three("nobodys-files");
     world.put(&format!("{BOSS}/files/machines/Old/.own"), "left\n");
     let said = words(&world.works("Boss", &["machine", "add", "Old"]));
     assert!(
-        said.contains("already holds 1 file, and Old gets them"),
+        said.contains("already holds 1 file, and Old receives them"),
         "{said}"
     );
 }
@@ -6555,7 +6566,7 @@ fn a_name_that_comes_back_is_settled_again() {
     world.works("Desk", &["commit"]);
     by_shell(&world, "Desk", "git checkout HEAD~1 -- heimr.toml");
     let said = stopped(&world, "Desk", &APPLY);
-    assert!(said.contains("heimr holds back"), "{said}");
+    assert!(said.contains("heimr changes nothing"), "{said}");
     assert!(is_unsettled(&world));
     by_shell(&world, "Desk", "git checkout HEAD -- heimr.toml");
     asks_nothing(&world, "Desk", "comes back");
@@ -6653,7 +6664,7 @@ fn a_run_in_the_middle_of_a_merge_does_not_settle_the_new_name() {
     world.works("Desk", &["machine", "rename", "Desk", "Old", "--yes"]);
     by_shell(&world, "Desk", "git commit -qam side; git switch -q main; echo x > README; git add README; git commit -qm main; git merge -q --no-ff --no-commit side");
     let said = world.works("Desk", &APPLY);
-    assert!(!said.contains("holds back"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
     by_shell(
         &world,
         "Desk",
@@ -6668,7 +6679,7 @@ fn a_rename_is_only_offered_to_be_kept_when_the_new_section_is_there() {
     world.works("Boss", &["machine", "rename", "Desk", "Old", "--yes"]);
     by_shell(&world, "Boss", "git restore heimr.toml");
     let said = stopped(&world, "Boss", &["commit"]);
-    assert!(said.contains("if it was taken back"), "{said}");
+    assert!(said.contains("if it was reverted"), "{said}");
     assert!(!said.contains("if it holds"), "{said}");
     typed_in(&world, "Boss", "[machine.Old]\ndefaults.\"dev.t\".k = 1");
     let said = stopped(&world, "Boss", &["commit"]);
@@ -7162,7 +7173,10 @@ fn a_mac_that_threw_its_rename_away_never_gets_the_section_of_a_new_one() {
             runs_everything(&world, "Desk");
             assert_eq!(value(&world, "Desk"), "1", "{case} {with_note}");
             let said = stopped(&world, "Desk", &APPLY);
-            assert!(said.contains("holds back"), "{case} {with_note}: {said}");
+            assert!(
+                said.contains("changes nothing"),
+                "{case} {with_note}: {said}"
+            );
         }
     }
 }
@@ -7333,7 +7347,7 @@ fn a_command_without_the_name_of_the_mac_does_not_end_its_wait_after_a_rename() 
         world.heimr("Desk", first);
         let apply = [&["--machine", "Desk"][..], &APPLY].concat();
         let said = stopped(&world, "Desk", &apply);
-        assert!(said.contains("holds back"), "{first:?}: {said}");
+        assert!(said.contains("changes nothing"), "{first:?}: {said}");
         names_both(&said);
         assert_eq!(value(&world, "Desk"), "1", "{first:?}");
     }
@@ -7728,7 +7742,7 @@ fn a_rename_says_to_commit_it_on_its_own() {
     let world = with_a_profile("on-its-own");
     for (group, old, new) in [("machine", "Desk", "Old"), ("profile", "office", "work")] {
         let said = world.works("Boss", &[group, "rename", old, new, "--yes"]);
-        let told = "publishes the new name; do that before you change the section any further";
+        let told = "publishes the new name; do that before the section is changed again";
         assert!(words(&said).contains(told), "{said}");
     }
 }
@@ -7913,7 +7927,7 @@ fn a_section_is_not_renamed_while_files_under_its_name_are_in_doubt() {
 }
 
 const CANNOT_TELL: &str =
-    "so heimr cannot tell where the changes on the other side belong and left everything as it was, your commits included";
+    "so heimr cannot determine where the changes on the other side belong and left everything unchanged, including the local commits";
 
 #[test]
 fn a_name_that_went_to_another_mac_after_a_removal_takes_nothing() {
@@ -8110,7 +8124,7 @@ fn a_last_report_heimr_cannot_read_is_not_taken_for_one_that_says_nothing() {
     world.works("Desk", &["remote", "off"]);
     world.boss_has_no_files_of("Desk");
     world.put("away", "");
-    let unread = "heimr could not read the last report of Desk, so it cannot tell whether remote control is off there or which heimr runs there: git fetch of the reports from origin failed: ssh: connect to host github.com port 22: Connection refused";
+    let unread = "heimr could not read the last report of Desk, so it cannot determine whether remote control is off there or which heimr runs there: git fetch of the reports from origin failed: ssh: connect to host github.com port 22: Connection refused";
     let said = world.works("Boss", &["machine", "rename", "Desk", "Studio", "--yes"]);
     assert!(said.contains(unread), "{said}");
     world.works("Boss", &["machine", "rename", "Studio", "Desk", "--yes"]);
@@ -8166,7 +8180,7 @@ fn a_new_computer_name_shows_on_both_macs_until_the_section_has_it() {
 
 #[test]
 fn a_mac_with_a_new_computer_name_can_stay_who_it_is() {
-    let world = two_controlled("new-stays");
+    let world = two_controlled("new-remains");
     let before = world.config("Desk");
     world.put("Desk/name", "Pult 2");
     assert_eq!(world.agent_runs("Desk").0, 1);
@@ -8319,7 +8333,7 @@ impl World {
         assert!(!started.contains("kickstart"), "{started}");
         let (code, said) = self.agent_runs(copy);
         assert_eq!(code, 1, "{said}");
-        assert!(said.contains("holds back on this Mac"), "{said}");
+        assert!(said.contains("changes nothing on this Mac"), "{said}");
         assert_eq!(self.git("origin.git", &tip), before);
         assert_eq!(self.agent_runs("Desk").0, 0);
         self.works("Boss", &["fleet", "status"]);
@@ -8408,7 +8422,7 @@ fn a_mac_that_waits_for_its_section_keeps_its_deploy_key() {
     let before = world.config("Boss");
     let said = world.removes(&["Desk"], 1);
     assert!(world.is_let_in(), "{said}");
-    let told = "Desk has a new computer name and has not settled its section yet its last report says that macOS calls it Pult 2 now";
+    let told = "Desk has a new computer name and has not settled its section yet its last report shows that macOS calls it Pult 2 now";
     assert!(said.contains(told), "{said}");
     assert!(said.contains(" heimr sync heimr fleet status "), "{said}");
     for wrong in ["heimr remote off", "heimr uninstall", "agent uninstall"] {
@@ -8460,7 +8474,11 @@ fn both_names_of_a_mac_end_with_one_deletion_and_no_step_by_hand() {
         }
         let said = world.removes(&["Desk", "Pult 2"], 0);
         assert!(!world.is_let_in(), "{said}");
-        assert_eq!(said.matches("goes from the Git host").count(), 1, "{said}");
+        assert_eq!(
+            said.matches("is deleted from the Git host").count(),
+            1,
+            "{said}"
+        );
         assert!(!said.contains("delete the deploy key"), "{said}");
     }
 }
@@ -8477,7 +8495,7 @@ fn a_mac_with_another_deploy_key_under_its_new_name_loses_the_old_one() {
     notes["deploy_keys"]["Pult 2"] = other.into();
     world.put(&world.fleet_file(), &notes.to_string());
     let said = world.removes(&["Desk"], 0);
-    assert!(said.contains("goes from the Git host"), "{said}");
+    assert!(said.contains("is deleted from the Git host"), "{said}");
     assert!(!world.is_let_in(), "{said}");
 }
 
@@ -8543,7 +8561,7 @@ impl World {
         assert_eq!(self.started(copy), started);
         let (code, said) = self.agent_runs(copy);
         assert_eq!(code, 1, "{said}");
-        assert!(said.contains("holds back on this Mac"), "{said}");
+        assert!(said.contains("changes nothing on this Mac"), "{said}");
         assert_eq!(tip(), before, "{said}");
     }
 }
@@ -8612,19 +8630,28 @@ fn a_mac_with_a_new_logic_board_goes_on_after_agent_install() {
         assert!(said.contains(" agent install"), "{said}");
         let (code, said) = world.heimr("Desk", &["status"]);
         assert_eq!(code, 0, "{said}");
-        assert!(said.contains("the agent holds back"), "{said}");
+        assert!(
+            said.contains("the agent changes nothing on this Mac"),
+            "{said}"
+        );
         assert!(said.contains("agent install"), "{said}");
         let said = world.works("Desk", &["--machine", "Desk", "status"]);
-        assert!(!said.contains("the agent holds back"), "{said}");
+        assert!(
+            !said.contains("the agent changes nothing on this Mac"),
+            "{said}"
+        );
         world.works("Desk", &install);
         let (code, said) = world.agent_runs("Desk");
         assert_eq!(code, 0, "{said}");
         let said = world.works("Desk", &["status"]);
-        assert!(!said.contains("the agent holds back"), "{said}");
+        assert!(
+            !said.contains("the agent changes nothing on this Mac"),
+            "{said}"
+        );
     }
 }
 
-const NUMBER: &str = "only the number at the end is different, so heimr goes on as Desk";
+const NUMBER: &str = "only the number at the end is different, so heimr continues as Desk";
 
 #[test]
 fn a_mac_goes_on_when_macos_adds_a_number_to_its_name() {
@@ -8925,7 +8952,7 @@ fn a_copy_with_a_named_agent_gets_a_section_under_its_own_name() {
     let (code, said) = world.at_its_paths("Copy", &install);
     assert_eq!(code, 0, "{said}");
     let (_, said) = world.agent_runs("Copy");
-    assert!(!said.contains("holds back"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
 }
 
 #[test]
@@ -8952,14 +8979,18 @@ fn a_mac_whose_agent_holds_says_so_in_agent_status_and_install() {
         world.put("Copy/name", name);
         let (code, said) = world.at_its_paths("Copy", &["agent", "status"]);
         assert_eq!(code, 1, "{said}");
-        assert!(said.contains("holds back on this Mac"), "{said}");
-        assert!(!said.contains("went through"), "{said}");
+        assert!(said.contains("changes nothing on this Mac"), "{said}");
+        assert!(!said.contains("was completed"), "{said}");
         let settles = if n == 0 { " agent install" } else { TAKES };
         assert!(said.contains(settles.trim_start_matches("heimr")), "{said}");
         let (code, said) = world.at_its_paths("Copy", &["agent", "install"]);
         assert_eq!(code, i32::try_from(n).unwrap(), "{said}");
         assert_eq!(said.contains("answers them again"), n == 0, "{said}");
-        assert_eq!(said.contains("holds back on this Mac"), n == 1, "{said}");
+        assert_eq!(
+            said.contains("changes nothing on this Mac"),
+            n == 1,
+            "{said}"
+        );
         assert_eq!(world.agent_runs("Copy").0, i32::try_from(n).unwrap());
     }
 }
@@ -9117,7 +9148,7 @@ fn an_agent_keeps_its_name_when_the_computer_name_stands_for_another() {
     let settles = "heimr --machine Desk agent install";
     in_order(
         &words(&said),
-        &["the agent on this Mac still goes by Pult 2", settles],
+        &["the agent on this Mac still uses the name Pult 2", settles],
     );
     assert_eq!(world.jobs_name("Desk"), [true, true]);
 }
@@ -9127,7 +9158,7 @@ fn doctor_says_what_keeps_apply_from_running() {
     let world = two_controlled("doctor-holds");
     let ready = "ready for heimr apply";
     let (_, said) = world.heimr("Desk", &["doctor"]);
-    assert!(!words(&said).contains("holds back"), "{said}");
+    assert!(!words(&said).contains("changes nothing"), "{said}");
     world.put("Desk/name", "Pult 2");
     let (code, said) = world.heimr("Desk", &["doctor"]);
     let said = words(&said);
@@ -9241,7 +9272,7 @@ fn a_copied_mac_with_a_section_is_shown_that_one_first() {
     assert_eq!(code, 1, "{said}");
     let told = [
         OTHER_HARDWARE,
-        "run the first one if this Mac is a copy; it goes by [machine.Mini] then, and the original keeps its section",
+        "run the first one if this Mac is a copy; it uses [machine.Mini] then, and the original keeps its section",
         "run the second one if this Mac replaces Desk and keeps that name",
         "machine rename Desk Mini --follow",
         "machine rename Mini Desk --follow",
@@ -9348,7 +9379,7 @@ fn a_copied_mac_whose_original_was_renamed_gets_a_section_of_its_own() {
     let (code, said) = world.at_its_paths("Copy", &first);
     assert_eq!(code, 0, "{said}");
     let (_, said) = world.at_its_paths("Copy", &["status"]);
-    assert!(!said.contains("holds back"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
     world.publishes("Copy");
     world.desk_goes_on("[machine.Studio]");
 }
@@ -9363,13 +9394,13 @@ fn a_copy_under_the_same_name_is_told_to_change_it_first() {
     let told = [
         OTHER_HARDWARE,
         "if it is a copy, give it a name of its own in System Settings first",
-        "run the command if this Mac replaces Desk or got a new logic board",
+        "run the command if this Mac replaces Desk or has a new logic board",
         " agent install",
     ];
     in_order(&said, &told);
 }
 
-const BOTH_GO_ON: &str = "if the Mac it ran on is still in use, both go on as";
+const BOTH_GO_ON: &str = "if the Mac it ran on is still in use, both continue as";
 
 impl World {
     fn renames_the_original(&self, copy: &str) {
@@ -9400,7 +9431,7 @@ fn a_copy_that_cannot_keep_its_name_is_told_so_after_a_rename_of_the_original() 
         for args in [&["apply", "--yes"][..], &["agent", "run"]] {
             let (code, said) = world.at_its_paths("Copy", args);
             assert_eq!(code, 1, "{said}");
-            let shown = said.rsplit("holds back on this Mac").next().unwrap();
+            let shown = said.rsplit("changes nothing on this Mac").next().unwrap();
             let told = [
                 OTHER_HARDWARE,
                 "if this Mac is a copy, change its name in System Settings first,",
@@ -9437,7 +9468,7 @@ fn apply_and_the_agent_of_a_copy_name_the_same_commands() {
     let shown = |args: &[&str]| {
         let (code, said) = world.at_its_paths("Copy", args);
         assert_eq!(code, 1, "{said}");
-        let at = said.find("holds back on this Mac").unwrap();
+        let at = said.find("changes nothing on this Mac").unwrap();
         said[at..].to_string()
     };
     let applies = shown(&["apply", "--yes"]);
@@ -9447,7 +9478,7 @@ fn apply_and_the_agent_of_a_copy_name_the_same_commands() {
 }
 
 const STILL_GOES_BY: &str =
-    "the agent on this Mac still goes by Desk, and what heimr remembers here belongs to";
+    "the agent on this Mac still uses the name Desk, and what heimr remembers here belongs to";
 
 #[test]
 fn a_copy_with_its_own_section_does_not_speak_under_the_old_name_of_its_agent() {
@@ -9481,11 +9512,11 @@ fn a_copy_with_its_own_section_does_not_speak_under_the_old_name_of_its_agent() 
     let (code, said) = world.at_its_paths("Copy", &settle);
     assert_eq!(code, 0, "{said}");
     let (_, said) = world.agent_runs("Copy");
-    assert!(!said.contains("goes by"), "{said}");
+    assert!(!said.contains("uses"), "{said}");
     assert!(world.branches().contains("heimr/reports/Pult"), "{said}");
     assert_eq!(tip(), before, "{said}");
     let (_, said) = world.at_its_paths("Copy", &["status"]);
-    assert!(!said.contains("still goes by"), "{said}");
+    assert!(!said.contains("still uses"), "{said}");
     assert_eq!(world.agent_runs("Desk").0, 0);
 }
 
@@ -9514,15 +9545,15 @@ fn an_agent_under_the_new_name_of_the_original_names_the_rename_that_settles_it(
     world.renames_the_original("Studio");
     let (code, said) = world.at_its_paths("Copy", &["agent", "install"]);
     assert_eq!(code, 1, "{said}");
-    let shown = said.rsplit("holds back on this Mac").next().unwrap();
+    let shown = said.rsplit("changes nothing on this Mac").next().unwrap();
     let follow = "machine rename Desk Studio --follow";
-    in_order(shown, &["until you say that it is Studio", follow]);
+    in_order(shown, &["until this Mac is confirmed as Studio", follow]);
     assert!(!shown.contains(" agent install"), "{said}");
     let follow = ["machine", "rename", "Desk", "Studio", "--follow", "--yes"];
     let (code, said) = world.at_its_paths("Copy", &follow);
     assert_eq!(code, 0, "{said}");
     let (_, said) = world.agent_runs("Copy");
-    assert!(!said.contains("holds back"), "{said}");
+    assert!(!said.contains("changes nothing"), "{said}");
 }
 
 #[test]
@@ -9568,7 +9599,7 @@ fn a_rename_that_never_arrived_leads_back_to_the_old_name() {
         world.put("Copy/name", name);
         let (code, said) = world.at_its_paths("Copy", &["apply", "--yes"]);
         assert_eq!(code, 1, "{said}");
-        let shown = said.rsplit("holds back on this Mac").next().unwrap();
+        let shown = said.rsplit("changes nothing on this Mac").next().unwrap();
         in_order(
             shown,
             &["so this Mac is either a copy of Studio", why, back],
@@ -9600,7 +9631,7 @@ fn a_copy_comes_first_when_a_new_mac_has_the_old_name_of_the_original() {
     world.git("Copy/.config/heimr/repo", &["pull", "--quiet", "--rebase"]);
     let (code, said) = world.at_its_paths("Copy", &["apply", "--yes"]);
     assert_eq!(code, 1, "{said}");
-    let shown = said.rsplit("holds back on this Mac").next().unwrap();
+    let shown = said.rsplit("changes nothing on this Mac").next().unwrap();
     let follow = "machine rename Desk Studio --follow";
     let keep = "machine rename Desk Studio --keep";
     in_order(shown, &[OWN_SECTION, follow, keep]);
@@ -9757,7 +9788,7 @@ fn a_rename_that_git_took_back_on_the_controlling_mac_can_be_taken_back_there_to
     assert_eq!(code, 1, "{said}");
     let ways = [
         "trusts the report key of a Mac called Studio",
-        "if it is the same Mac and the rename was taken back",
+        "if it is the same Mac and the rename was reverted",
         "if Studio was another Mac",
         "heimr machine rename Studio Desk",
         "heimr fleet remove Studio",
@@ -9793,7 +9824,7 @@ fn apply_and_the_agent_name_the_same_way_back_after_a_rename_that_git_took_back(
         let (code, said) = world.at_its_paths("Desk", args);
         assert_eq!(code, 1, "{said}");
         let at = said
-            .find("holds back on this Mac")
+            .find("changes nothing on this Mac")
             .unwrap_or_else(|| panic!("{said}"));
         said[at..].to_string()
     };

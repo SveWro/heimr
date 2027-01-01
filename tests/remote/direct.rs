@@ -205,7 +205,7 @@ fn without_a_person_nothing_is_written() {
     let code = authorized::open(&ctx, &access(CARRIER, None), BINARY).unwrap();
     assert_eq!(code, 2);
     assert!(!sys.exists(path(FILE)));
-    assert!(sys.questions().is_empty(), "nobody is there to be asked");
+    assert!(sys.questions().is_empty(), "no user is there to be asked");
     sys.set_answers(&["n"]);
     let code = authorized::open(&ctx, &access(CARRIER, None), BINARY).unwrap();
     assert_eq!(code, 2);
@@ -859,7 +859,7 @@ fn only_one_direct_request_runs_at_a_time() {
     sys.hold_lock(path("/direct-door.lock"));
     let said = served(&sys, Some(message(&request("plan", 5), "SIG")));
     assert_eq!(said.refusal(), "");
-    assert!(!said.heard, "nothing is read while somebody is at the door");
+    assert!(!said.heard, "nothing is read while a user is at the door");
 }
 
 #[test]
@@ -888,7 +888,10 @@ fn what_keeps_the_agent_from_answering_is_said() {
     let said = served(&sys, Some(message(&request("plan", 5), "SIG")));
     assert!(said.refusal().contains("did not start"), "{}", said.text);
     assert!(!reached_the_agent(&said), "{}", said.text);
-    assert!(!sys.exists(path(INBOX)), "a request nobody runs is gone");
+    assert!(
+        !sys.exists(path(INBOX)),
+        "a request nobody runs has been removed"
+    );
 }
 
 #[test]
@@ -1052,7 +1055,7 @@ fn answers_stay_when_a_later_request_cannot_be_signed() {
     let shown = printed!("answers_stay_when_a_later_request_cannot_be_signed");
     let flat = shown.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("C got no request, because heimr could not sign one"),
+        flat.contains("C received no request, because heimr could not sign one"),
         "{shown}"
     );
     assert!(flat.contains("2 of 2 machines"), "{shown}");
@@ -1115,7 +1118,7 @@ fn several_macs_share_one_signed_request() {
     assert_eq!(request.expires - request.issued, 720);
     assert!(
         !sys.calls().iter().any(|c| c.contains("push")),
-        "a direct request leaves the repository alone"
+        "a direct request leaves the repository unchanged"
     );
 }
 
@@ -1164,7 +1167,7 @@ fn a_mac_that_may_wait_for_filevault_is_not_only_sent_to_fleet_add() {
     );
     assert_eq!(flat.matches("does not take the key").count(), 1, "{shown}");
     assert!(
-        flat.contains("a Mac that waits for its FileVault password says the same, and heimr fleet unlock opens it"),
+        flat.contains("a Mac that waits for its FileVault password gives the same answer, and heimr fleet unlock opens it"),
         "{shown}"
     );
 }

@@ -114,7 +114,7 @@ fn troubled_status_json_scenario() {
             &|r| {
                 full(r);
                 r.ok = false;
-                r.why = Some("brew is gone".into());
+                r.why = Some("brew has been removed".into());
             },
             Some("Air"),
         ),
@@ -146,7 +146,7 @@ fn case(name: &str) -> (Vec<Value>, String) {
 fn trouble_is_named_in_the_json_and_the_exit_code_stays() {
     let (rows, out) = case("failed");
     assert_eq!(rows[0]["state"], "failed");
-    assert_eq!(rows[0]["problem"], "brew is gone");
+    assert_eq!(rows[0]["problem"], "brew has been removed");
     assert!(rows[0]["apply"].is_null(), "old numbers would mislead");
     assert!(out.contains("exit 1"), "{out}");
     let (rows, _) = case("off");

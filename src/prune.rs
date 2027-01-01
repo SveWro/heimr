@@ -140,7 +140,7 @@ fn kept_tap_words(tap: &str, who: &str, names: &[String]) -> Words {
     (
         format!("The tap {tap} is still in use"),
         format!(
-            "{who} {} from it, so the tap stays",
+            "{who} {} from it, so the tap remains",
             and_list(&some_of(names))
         ),
         Vec::new(),
@@ -179,7 +179,7 @@ fn unread_words(name: &str, sources: &[(&'static str, String)]) -> Words {
             "heimr could not read what is installed from {}",
             and_list(&from)
         ),
-        format!("so it cannot tell whether {name:?} is installed from there"),
+        format!("so it cannot determine whether {name:?} is installed from there"),
         sources.iter().map(|(_, command)| command.clone()).collect(),
     )
 }
@@ -197,7 +197,7 @@ fn listed_words(ctx: &Ctx, id: &EntryId) -> Words {
         ),
         None => (
             what,
-            "heimr prune removes only what the repo does not list; take it out of heimr.toml first"
+            "heimr prune removes only what the repo does not list; remove it from heimr.toml first"
                 .to_string(),
             Vec::new(),
         ),
@@ -211,7 +211,7 @@ fn ignored_words(name: &str, file: &str) -> Words {
             packages::off_the_list(file)
         )
     } else {
-        "prune keeps what that list names; take it out of the list first".to_string()
+        "prune keeps what that list names; remove it from the list first".to_string()
     };
     let what = format!("{name} is listed under [packages] ignore");
     (what, why, Vec::new())
@@ -219,7 +219,7 @@ fn ignored_words(name: &str, file: &str) -> Words {
 
 fn shell_words(formula: &str, shell: &str) -> Words {
     (
-        format!("{formula} stays, because {shell} is your login shell"),
+        format!("{formula} remains, because {shell} is the login shell"),
         "without it new terminal windows and SSH sessions do not start; switch to another shell first, then prune it".into(),
         vec![OTHER_SHELL.into()],
     )
@@ -537,7 +537,7 @@ fn held_open(ctx: &Ctx, seen: &Seen, t: &Target) -> Option<String> {
                 app_name(app)
             )
         }),
-        None => Some("heimr could not tell whether the app is running".into()),
+        None => Some("heimr could not determine whether the app is running".into()),
     }
 }
 
@@ -965,7 +965,7 @@ fn unread_sources(ctx: &Ctx, inst: &Installed, name: &str) -> Vec<(&'static str,
 fn unread_taps(inst: &Installed, name: &str) -> Option<(&'static str, String)> {
     let named = strip_kind(name, PackageKind::Tap).is_some();
     let like_one = without_kind(name) == name && name.split('/').count() == 2;
-    (!inst.taps_read && (named || like_one)).then(|| ("your taps", "brew tap".to_string()))
+    (!inst.taps_read && (named || like_one)).then(|| ("the taps", "brew tap".to_string()))
 }
 
 fn way_of(
@@ -1276,7 +1276,7 @@ fn blocker(
         Some(Some(app)) => return Some(running_failure(app, names, zap)),
         None => {
             return Some(Failure {
-                what: format!("heimr could not tell whether {} is running", t.name),
+                what: format!("heimr could not determine whether {} is running", t.name),
                 why: vec!["ps did not answer, so heimr leaves the app where it is".to_string()],
                 commands: vec![command(names, zap)],
             })
@@ -1315,7 +1315,11 @@ fn left_in_place(ctx: &Ctx, l: &Leftovers) {
         ui::note(&format!(
             "left in place, because {} of the same cask {} on this Mac: {}",
             tildes(ctx, &l.stays),
-            if l.stays.len() == 1 { "stays" } else { "stay" },
+            if l.stays.len() == 1 {
+                "remains"
+            } else {
+                "remain"
+            },
             tildes(ctx, &l.inside)
         ));
     }
@@ -1341,12 +1345,12 @@ fn left_in_place(ctx: &Ctx, l: &Leftovers) {
     if !l.outside.is_empty() {
         ui::note(&if l.no_home {
             format!(
-                "left in place, because heimr cannot tell which folder is your home: {}",
+                "left in place, because heimr cannot determine where the home folder is: {}",
                 tildes(ctx, &l.outside)
             )
         } else {
             format!(
-                "left in place, outside your home folder: {}",
+                "left in place, outside the home folder: {}",
                 tildes(ctx, &l.outside)
             )
         });
@@ -1661,7 +1665,7 @@ fn zap_warnings(ctx: &Ctx, patterns: &[String], others: &Others) {
     paths.dedup();
     if !paths.is_empty() && !others.unknown.is_empty() {
         ui::note(&format!(
-            "heimr does not know which leftovers {} may have, so it cannot tell whether Homebrew deletes any of them",
+            "heimr does not know which leftovers {} may have, so Homebrew may delete some of them",
             and_list(&some_of(&others.unknown))
         ));
     }
@@ -1702,13 +1706,13 @@ fn zap_notes(
             )),
             Some(f) => {
                 ui::note(&format!(
-                    "--zap lets Homebrew delete the leftovers {name} names, for good and outside your home folder too: {}",
+                    "--zap lets Homebrew delete the leftovers {name} names, permanently and outside the home folder as well: {}",
                     f.zap.join(", ")
                 ));
                 zap_warnings(ctx, &f.zap, others);
             }
             None => ui::note(&format!(
-                "Homebrew did not say which leftovers {name} has; --zap deletes whatever its cask names"
+                "Homebrew did not report which leftovers {name} has; --zap deletes whatever its cask names"
             )),
         }
     }
@@ -1736,7 +1740,7 @@ fn open_app(ctx: &Ctx, names: &[String], zap: bool, apps: &[PathBuf]) -> Option<
         Some(Some(app)) => Some(running_failure(app, names, zap)),
         Some(None) => None,
         None => Some(Failure {
-            what: "heimr could not tell whether one of these apps is running".to_string(),
+            what: "heimr could not determine whether one of these apps is running".to_string(),
             why: vec!["ps did not answer, so heimr leaves them where they are".to_string()],
             commands: vec![command(names, zap)],
         }),
@@ -1819,7 +1823,11 @@ fn hand_notes(ctx: &Ctx, t: &Target, apps: &[PathBuf]) {
     ui::note(&format!(
         "{} {} to the Trash",
         tildes(ctx, apps),
-        if apps.len() == 1 { "goes" } else { "go" }
+        if apps.len() == 1 {
+            "is moved"
+        } else {
+            "are moved"
+        }
     ));
     match running(ctx, apps) {
         Some(Some(app)) => ui::note(&format!(
@@ -1827,7 +1835,7 @@ fn hand_notes(ctx: &Ctx, t: &Target, apps: &[PathBuf]) {
             app_name(app)
         )),
         None => ui::note(&format!(
-            "heimr could not tell whether {} is running, so --yes leaves it where it is",
+            "heimr could not determine whether {} is running, so --yes leaves it where it is",
             t.name
         )),
         Some(None) => {}
@@ -1867,13 +1875,13 @@ fn leftover_notes(ctx: &Ctx, t: &Target, leftovers: Option<&Leftovers>, zap: boo
             left_in_place(ctx, l);
         }
         Some(l) if !l.inside.is_empty() && l.stays.is_empty() => ui::note(&format!(
-            "{} has {} in your home folder; --zap moves {} to the Trash as well",
+            "{} has {} in the home folder; --zap moves {} to the Trash as well",
             t.name,
             n(l.inside.len(), "leftover", "leftovers"),
             it_or_them(l.inside.len())
         )),
         None if zap => ui::note(&format!(
-            "Homebrew did not say which leftovers {} has, so only the app goes to the Trash",
+            "Homebrew did not report which leftovers {} has, so only the app is moved to the Trash",
             t.name
         )),
         _ => {}
@@ -2315,7 +2323,7 @@ impl Removing<'_> {
         let unknown = self.leftovers(t).map(|l| l.unknown.as_slice());
         if let Some(casks @ [_, ..]) = unknown {
             ui::note(&format!(
-                "heimr does not know which leftovers {} may have, so look in the Trash if something of {} is missing",
+                "heimr does not know which leftovers {} may have, so check the Trash if something of {} is missing",
                 and_list(&some_of(casks)),
                 it_or_them(casks.len())
             ));

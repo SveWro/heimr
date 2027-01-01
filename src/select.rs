@@ -71,7 +71,7 @@ fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String
                 format!("{CONFIG_FILE} has no profiles, so {token} names no machine")
             } else {
                 format!(
-                    "{CONFIG_FILE} has no profile {profile}; it knows {}",
+                    "{CONFIG_FILE} has no profile {profile}; it contains {}",
                     known.join(", ")
                 )
             });
@@ -90,7 +90,7 @@ fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String
             .collect();
         if found.is_empty() {
             return Err(format!(
-                "{} matches no machine; {CONFIG_FILE} knows {}",
+                "{} matches no machine; {CONFIG_FILE} contains {}",
                 shell_quote(token),
                 cfg.managed_machines().join(", ")
             ));
@@ -99,7 +99,7 @@ fn expand(cfg: &Config, token: &str, strict: bool) -> Result<Vec<String>, String
     }
     if strict && !cfg.root.machine.contains_key(token) {
         return Err(format!(
-            "--except names {}, which {CONFIG_FILE} does not know",
+            "--except names {}, which {CONFIG_FILE} does not contain",
             shell_quote(token)
         ));
     }

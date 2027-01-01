@@ -71,7 +71,7 @@ fn plan_names_the_new_entries_it_leaves_out() {
         out.contains("new in the repo  packages: formula gh, Homebrew font font-jetbrains-mono"),
         "{out}"
     );
-    assert!(!out.contains("p offers"), "{out}");
+    assert!(!out.contains("can be selected with p"), "{out}");
     assert!(!out.contains("lists all of them"), "{out}");
     assert!(
         out.contains(
@@ -828,7 +828,7 @@ fn status_and_plan_say_when_part_of_the_config_is_not_read() {
     let out = printed!("unknown_key_scenario");
     assert_eq!(
         out.matches(
-            "heimr.toml has 1 key heimr does not know, so part of it is not read (pakages)"
+            "heimr.toml has 1 key heimr does not recognize, so part of it is not read (pakages)"
         )
         .count(),
         2,

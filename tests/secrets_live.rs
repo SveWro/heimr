@@ -227,7 +227,7 @@ fn a_reference_goes_through_apply_refresh_and_capture() {
     let world = World::new("round");
     world.write("repo/files/home/.npmrc", COPY);
     let (_, text) = world.piped(&["apply", "files", "--all", "--yes"]);
-    assert!(text.contains("while a person is at this Mac"), "{text}");
+    assert!(text.contains("while a user is at this Mac"), "{text}");
     assert_eq!(world.text(".npmrc") + &world.text("op.log"), "");
 
     let (code, text) = world.at_a_terminal(&["apply", "files", "--all", "--yes"]);
@@ -392,7 +392,7 @@ fn hints_name_commands_that_can_work() {
     let (code, text) = world.piped(&["capture", "files", ".npmrc"]);
     assert_eq!(code, 2, "{text}");
     assert!(
-        text.contains("only while a person is at the terminal"),
+        text.contains("only while a user is at the terminal"),
         "{text}"
     );
     assert!(
@@ -425,7 +425,7 @@ fn recording_a_setting_leaves_a_filled_in_value_out() {
     let (_, text) = world.answering(&args, "all\n");
     assert!(text.contains("(holds a secret, not shown)"), "{text}");
     assert!(!text.contains(FIRST), "{text}");
-    let why = "dev.rec login holds a value heimr knows for op://Private/npm/token, and heimr puts references only into files, so it stays on this Mac";
+    let why = "dev.rec login holds a value heimr knows for op://Private/npm/token, and heimr puts references only into files, so it remains on this Mac";
     let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(shown.contains(why), "{text}");
     let config = world.text("repo/heimr.toml");
@@ -633,7 +633,7 @@ fn damaged_notes_print_no_text_that_could_be_a_value() {
     }
     let (_, text) = world.at_a_terminal(&["set", "dev.rec", "login", FIRST]);
     let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "heimr cannot tell right now whether the value is a secret";
+    let why = "heimr cannot determine at present whether the value is a secret";
     assert!(shown.contains(why), "{text}");
     assert!(!text.contains(FIRST), "{text}");
 }
@@ -973,7 +973,7 @@ fn damaged_notes_let_no_value_into_the_config() {
     assert_eq!(world.text("repo/heimr.toml"), before);
 
     let unsure =
-        "dev.rec login may hold a secret, and heimr cannot tell right now, so it stays on this Mac";
+        "dev.rec login may hold a secret, and heimr cannot check this at the moment, so it remains on this Mac";
     let shown = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     world.write("bin/defaults", DEFAULTS);
     let args = ["record", "--domain", "dev.rec", "--wait", "0"];
@@ -1039,7 +1039,7 @@ fn recording_a_setting_leaves_a_token_out() {
     world.write("bin/defaults", DEFAULTS);
     let args = ["record", "--domain", "dev.rec", "--wait", "0"];
     let (_, text) = world.answering(&args, "all\n");
-    let why = "dev.rec login holds what looks like an npm token, so it stays on this Mac; if it is no secret, write it into heimr.toml by hand and end the line with # heimr: not a secret";
+    let why = "dev.rec login holds what looks like an npm token, so it remains on this Mac; if it is no secret, write it into heimr.toml by hand and end the line with # heimr: not a secret";
     let shown = text.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(shown.contains(why), "{text}");
     let config = world.text("repo/heimr.toml");
@@ -1068,7 +1068,7 @@ fn the_hook_reads_what_is_staged_and_every_way_it_names_works() {
     assert_eq!(code, 0, "{text}");
     world.commit_is_refused("`git -C ~/repo add files/home/.npmrc` stages it as it is now");
     world.stages(&["add", "files/home/.npmrc"]);
-    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it goes with");
+    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it belongs to");
     world.stages(&["add", "heimr.toml"]);
     world.commits("npmrc");
     let (_, log) = world.git(&["log", "-p", "--all"]);
@@ -1455,7 +1455,7 @@ fn a_catalog_line_from_an_unstaged_source_stops_the_commit() {
     world.commit_is_refused("heimr writes this file, so take the value out where it comes from");
     let marked = format!("{config}\n[defaults.\"a.b\"]\nx = \"{FIRST}\" # heimr: not a secret\n");
     world.write("repo/heimr.toml", &marked);
-    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it goes with");
+    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it belongs to");
 
     cask("https://dl.example.com/x.zip");
     let (code, text) = world.piped(&["docs"]);
@@ -1463,7 +1463,7 @@ fn a_catalog_line_from_an_unstaged_source_stops_the_commit() {
     world.stages(&["rm", "-q", "--cached", "heimr.toml"]);
     world.stages(&["commit", "-qnm", "no config"]);
     world.stages(&["add", "docs"]);
-    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it goes with");
+    world.commit_is_refused("`git -C ~/repo add heimr.toml` stages the heimr.toml it belongs to");
     world.stages(&["add", "heimr.toml"]);
     world.commits("with its source");
 }
@@ -1786,7 +1786,7 @@ fn a_token_that_moved_to_another_file_never_gets_into_a_commit() {
     world.write("repo/files/home/.zshrc", &line);
     world.stages(&["add", "-A"]);
     world.commit_is_refused(
-        "op://Private/npm/token in files.not_secret in heimr.toml lets it pass for good",
+        "op://Private/npm/token in files.not_secret in heimr.toml lets it pass permanently",
     );
     let free = format!("{CONFIG}not_secret = [\"op://Private/npm/token\"]\n");
     world.write("repo/heimr.toml", &free);
@@ -1831,7 +1831,7 @@ fn a_person_decides_about_new_lines_in_a_file_with_a_reference() {
     assert_eq!(code, 2, "{text}");
     let (code, text) = world.piped(&["capture", "files", "--yes", "--allow-text"]);
     assert_eq!(code, 1, "{text}");
-    assert!(text.contains("only for a person at a terminal"), "{text}");
+    assert!(text.contains("only for a user at a terminal"), "{text}");
     let (code, text) = world.at_a_terminal(&["capture", "files", "--yes"]);
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("the same command with"), "{text}");
@@ -1954,7 +1954,7 @@ fn refused_elsewhere(world: &World) {
 }
 
 const TAKEN_BACK: &str =
-    "heimr had staged dots/home/.npmrc for a commit that did not go through and took it back out";
+    "heimr had staged dots/home/.npmrc for a commit that failed and unstaged it";
 
 #[test]
 fn a_refused_file_stays_out_when_git_cannot_take_it_back_at_first() {
@@ -2053,7 +2053,7 @@ fn what_a_stopped_commit_had_staged_is_not_in_the_next_one() {
 fn next_commit_holds(world: &World, expected: &str) {
     let (code, text) = world.piped(&["commit"]);
     assert_eq!(code, 0, "{text}");
-    assert!(!text.contains("did not go through"), "{text}");
+    assert!(!text.contains("failed"), "{text}");
     let (_, held) = world.git(&["show", "--format=", "--name-only", "HEAD"]);
     assert_eq!(held, expected);
 }

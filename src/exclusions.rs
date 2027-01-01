@@ -43,7 +43,7 @@ impl Listing<'_> {
 
     fn still_wins(&self, kept: &[&Layer]) -> String {
         format!(
-            "{}: {} still {} it and {} on this Mac; removing that would change what other Macs get. `--to here` changes what this Mac uses",
+            "{}: {} still {} it and {} on this Mac; removing that would change what other Macs receive. `--to here` changes what this Mac uses",
             self.label,
             joined(kept),
             verb(kept, "excludes", "exclude"),
@@ -121,7 +121,7 @@ impl Listing<'_> {
                     "{} also {} it for other Macs and {}",
                     joined(layers),
                     verb(layers, one, more),
-                    verb(layers, "stays", "stay")
+                    verb(layers, "remains", "remain")
                 ));
             }
         }
@@ -132,11 +132,11 @@ impl Listing<'_> {
             parts.push(format!(
                 "{} {} listing it",
                 joined(holding),
-                verb(holding, "goes on", "go on")
+                verb(holding, "continues", "continue")
             ));
         }
         Some(format!(
-            "{}: {}; this Mac gets it anyway",
+            "{}: {}; this Mac still receives it",
             self.label,
             parts.join(", and ")
         ))
@@ -157,7 +157,7 @@ impl Added<'_> {
 
     pub fn note(&self) -> String {
         let cleared: Vec<&Layer> = self.cleared.iter().collect();
-        let gone = format!("the exclusion in {} is gone", joined(&cleared));
+        let gone = format!("the exclusion in {} has been removed", joined(&cleared));
         let label = self.label;
         match (self.lister, cleared.is_empty()) {
             (None, true) => format!("added {label} to {}", self.layer.label()),

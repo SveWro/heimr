@@ -223,7 +223,7 @@ fn folder_state(sys: &dyn System, dir: &Path, init: &Init) -> Result<Folder> {
     let top = sys.exists(&dir.join(".git"));
     if !top || !is_git(sys, dir) {
         bail!(
-            "{} exists and is not empty; heimr init wants an empty folder, so name another one with --repo or empty this one",
+            "{} exists and is not empty; heimr init requires an empty folder, so name another one with --repo or empty this one",
             dir.display()
         );
     }
@@ -325,7 +325,7 @@ fn choose_branch(sys: &dyn System, dir: &Path, branches: &[String]) -> String {
         .map(|b| b.split_once('/').map_or(b.as_str(), |(_, name)| name))
         .collect();
     format!(
-        "the default branch of the clone at {} has no commits; the remote has commits on {}\nmake the one with your {CONFIG_FILE} the default branch on the Git host, then remove the folder and run heimr init again",
+        "the default branch of the clone at {} has no commits; the remote has commits on {}\nmake the one with {CONFIG_FILE} the default branch on the Git host, then remove the folder and run heimr init again",
         ui::tilde(&sys.home(), dir),
         names.join(", ")
     )
@@ -503,7 +503,7 @@ fn ways_to_the_section(known: &str) -> [(String, String); 2] {
         ),
         (
             format!("export HEIMR_MACHINE={quoted}"),
-            "instead, in the profile of your shell: the Mac keeps its name and heimr finds the section".to_string(),
+            "instead, in the profile of the shell: the Mac keeps its name and heimr finds the section".to_string(),
         ),
     ]
 }
@@ -523,7 +523,7 @@ fn ways_to_the_new_name(
     let remove = matches!(section, Section::Added).then(|| {
         (
             crate::output::named_command("heimr machine remove", &[machine], ""),
-            "after that, takes the empty section out again".to_string(),
+            "after that, removes the empty section again".to_string(),
         )
     });
     std::iter::once(follow).chain(remove).collect()
@@ -942,7 +942,7 @@ pub(crate) fn not_utf8(sys: &dyn System, repo: &Path, e: anyhow::Error) -> anyho
     }
     let file = repo.join(CONFIG_FILE);
     let [file, place] = [file.to_string_lossy(), place].map(|p| crate::output::shell_quote(&p));
-    anyhow!("{e:#}; the last commit has the file as UTF-8 still; saving it as UTF-8 in an editor keeps your own changes, and `rm {file} && git -C {place} checkout -- {CONFIG_FILE}` writes it again from that commit and discards your own changes to the file")
+    anyhow!("{e:#}; the last commit has the file as UTF-8 still; saving it as UTF-8 in an editor keeps the local changes, and `rm {file} && git -C {place} checkout -- {CONFIG_FILE}` writes it again from that commit and discards the local changes to the file")
 }
 
 pub(crate) fn unusable_elsewhere(ctx: &Ctx) -> Option<String> {
@@ -963,7 +963,7 @@ pub(crate) fn unusable_elsewhere(ctx: &Ctx) -> Option<String> {
         let own = crate::output::shell_quote(&own);
         format!("`git -C {top} mv -- {path} {own}` renames it")
     } else {
-        format!("`git -C {top} rm --cached -- {path}` takes it out of Git")
+        format!("`git -C {top} rm --cached -- {path}` removes it from Git")
     };
     Some(format!(
         "{}, and other Macs take nothing from Git until that is fixed; {way}",
@@ -1033,12 +1033,12 @@ pub(crate) fn no_config_in(sys: &dyn System, repo: &Path) -> Option<String> {
     let back = format!("`git -C {place} checkout {last} -- {CONFIG_FILE}`");
     if last == "HEAD" {
         return Some(format!(
-            "it was deleted here and not committed; {back} brings it back"
+            "it was deleted here and not committed; {back} restores it"
         ));
     }
     Some(match removal(sys, repo) {
-        Removal::NoBranch(branch) => format!("a commit removed it, and no branch is checked out here; `git -C {place} switch {branch}` goes back to one, and if {CONFIG_FILE} is missing there too, heimr then says how to bring it back"),
-        Removal::Followed => format!("a commit removed it; `heimr sync` takes the commit of another Mac that puts it back, and {back} takes the last version from the history"),
+        Removal::NoBranch(branch) => format!("a commit removed it, and no branch is checked out here; `git -C {place} switch {branch}` returns to one, and if {CONFIG_FILE} is missing there too, heimr then shows how to restore it"),
+        Removal::Followed => format!("a commit removed it; `heimr sync` takes the commit of another Mac that restores it, and {back} takes the last version from the history"),
         Removal::Alone(whose) => format!("{whose} removed it; {back} takes the last version from the history, and `heimr commit` records that"),
     })
 }
@@ -1309,7 +1309,7 @@ fn catalog_of(fresh: &Ctx) -> Result<Option<(String, String)>> {
     let rel = match docs::catalog_path(fresh) {
         Ok((rel, _)) => rel,
         Err(why) => {
-            ui::warn(&format!("{why}; the catalog is left as it is"));
+            ui::warn(&format!("{why}; the catalog is left unchanged"));
             return Ok(None);
         }
     };
@@ -1352,7 +1352,7 @@ fn left_rebasing(ctx: &Ctx, e: anyhow::Error) -> anyhow::Error {
         return taken_back;
     }
     anyhow::anyhow!(
-        "{e:#}\ngit could not end the rebase either; `git -C {} rebase --abort` goes back to the state before",
+        "{e:#}\ngit could not end the rebase either; `git -C {} rebase --abort` returns to the state before",
         crate::output::shell_quote(&ctx.repo.to_string_lossy())
     )
 }
@@ -1367,7 +1367,7 @@ fn settle_hint(ctx: &Ctx) -> String {
 fn both_bases(upstream: &str, (kept_there, kept_here): (bool, bool)) -> String {
     let removed = |by: &str, other: &str, takes: &str, keeps: &str| {
         format!(
-            "{by} removed {BASE_FILE}, and {other} has a new copy of it, so heimr left everything as it was, your commits included. `heimr sync --prefer {takes}` takes the base away, with every value that only the base sets; `heimr sync --prefer {keeps}` keeps the new copy"
+            "{by} removed {BASE_FILE}, and {other} has a new copy of it, so heimr left everything unchanged, including the local commits. `heimr sync --prefer {takes}` removes the base, with every value that only the base sets; `heimr sync --prefer {keeps}` keeps the new copy"
         )
     };
     if !kept_there {
@@ -1377,13 +1377,13 @@ fn both_bases(upstream: &str, (kept_there, kept_here): (bool, bool)) -> String {
         return removed("this Mac", upstream, "local", "remote");
     }
     format!(
-        "{BASE_FILE} was replaced here and on {upstream}, so heimr left everything as it was, your commits included. `heimr sync --prefer remote` keeps the copy from {upstream}, `heimr sync --prefer local` this Mac's; `{}` brings the latest base afterwards",
+        "{BASE_FILE} was replaced here and on {upstream}, so heimr left everything unchanged, including the local commits. `heimr sync --prefer remote` keeps the copy from {upstream}, `heimr sync --prefer local` this Mac's; `{}` brings the latest base afterwards",
         base::UPDATE
     )
 }
 
 fn missing_there(upstream: &str) -> String {
-    format!("{CONFIG_FILE} is missing on {upstream}, so heimr took nothing from there and this Mac stays as it was; it has to be put back on the Mac that removed it")
+    format!("{CONFIG_FILE} is missing on {upstream}, so heimr took nothing from there and this Mac remains unchanged; it has to be restored on the Mac that removed it")
 }
 
 fn resolve_config(rebase: &Rebase) -> Result<Vec<String>> {
@@ -1407,7 +1407,7 @@ fn resolve_config(rebase: &Rebase) -> Result<Vec<String>> {
     if theirs.is_none() && prefer != Prefer::Ours {
         return Err(abort_with(
             ctx,
-            format!("a commit of this Mac removes {CONFIG_FILE}, and {upstream} changed it, so heimr left everything as it was. `heimr sync --prefer remote` keeps the file from {upstream}"),
+            format!("a commit of this Mac removes {CONFIG_FILE}, and {upstream} changed it, so heimr left everything unchanged. `heimr sync --prefer remote` keeps the file from {upstream}"),
         ));
     }
     let merged = match &theirs {
@@ -1419,7 +1419,7 @@ fn resolve_config(rebase: &Rebase) -> Result<Vec<String>> {
     if garbled(text, &sides) {
         return Err(abort_with(
             ctx,
-            format!("{CONFIG_FILE} is not UTF-8 here or on {upstream}, so heimr left everything as it was; it has to be corrected on the Mac that wrote it"),
+            format!("{CONFIG_FILE} is not UTF-8 here or on {upstream}, so heimr left everything unchanged; it has to be corrected on the Mac that wrote it"),
         ));
     }
     let path = ctx.sys.resolve(&ctx.repo.join(CONFIG_FILE));
@@ -1468,7 +1468,7 @@ fn conflict_text(ctx: &Ctx, sides: &Sides, merged: &Merged) -> String {
         None => settle_hint(ctx),
     };
     format!(
-        "{CONFIG_FILE} was edited at the same place here and on {upstream}, so heimr left everything as it was, your commits included:\n{}\n{way}.",
+        "{CONFIG_FILE} was edited at the same place here and on {upstream}, so heimr left everything unchanged, including the local commits:\n{}\n{way}.",
         list.join("\n")
     )
 }
@@ -1758,7 +1758,7 @@ impl Rebase<'_> {
                 return Err(abort_with(
                     ctx,
                     format!(
-                        "{f} was edited here and on {upstream}, so heimr left everything as it was, your commits included. Combine the two by hand with {}, then run `heimr sync`",
+                        "{f} was edited here and on {upstream}, so heimr left everything unchanged, including the local commits. Combine the two by hand with {}, then run `heimr sync`",
                         rebase_by_hand(ctx)
                     ),
                 ));
@@ -2131,7 +2131,7 @@ fn keep_usable(ctx: &Ctx, upstream: &str, orig: &str) -> Result<()> {
     if bytes.is_none() && config_bytes(ctx, upstream).is_some() {
         let _ = git(ctx, &["reset", "--keep", orig]);
         bail!(
-            "the commits of this Mac remove {CONFIG_FILE}, so heimr left everything as it was; `git -C {} checkout {upstream} -- {CONFIG_FILE}` brings it back, and `heimr commit` records that",
+            "the commits of this Mac remove {CONFIG_FILE}, so heimr left everything unchanged; `git -C {} checkout {upstream} -- {CONFIG_FILE}` restores it, and `heimr commit` records that",
             crate::output::shell_quote(&ctx.repo.to_string_lossy())
         );
     }
@@ -2143,7 +2143,7 @@ fn keep_usable(ctx: &Ctx, upstream: &str, orig: &str) -> Result<()> {
         let good =
             |rev: &str| coming_config(ctx, rev).is_some_and(|c| loads(&c, &ctx.machine).is_ok());
         bail!(
-            "combining with {upstream} gave a {CONFIG_FILE} that does not load ({e:#}), so heimr left everything as it was, your commits included. {}",
+            "combining with {upstream} gave a {CONFIG_FILE} that does not load ({e:#}), so heimr left everything unchanged, including the local commits. {}",
             if !good(upstream) {
                 format!("The file on {upstream} does not load by itself; it has to be fixed on the Mac that pushed it")
             } else if !good(orig) {
@@ -2295,13 +2295,13 @@ fn refuse_what_was_left(ctx: &Ctx) -> Result<()> {
     };
     let switch = format!("`git -C {repo} switch {force}{}`", quoted(branch));
     let back = match open {
-        true => format!("`git -C {repo} rebase --abort` and then {switch} go back to {branch}"),
-        false => format!("{switch} goes back to {branch}"),
+        true => format!("`git -C {repo} rebase --abort` and then {switch} return to {branch}"),
+        false => format!("{switch} returns to {branch}"),
     };
     let way = match changed.is_empty() {
         true => format!("{back}, and then `heimr sync` starts again"),
         false => format!(
-            "{} {} changed since, and `git -C {repo} stash push` keeps that first; then {back}, `heimr sync` starts again, and `git -C {repo} stash pop` brings the change back",
+            "{} {} changed since, and `git -C {repo} stash push` keeps that first; then {back}, `heimr sync` starts again, and `git -C {repo} stash pop` restores the change",
             crate::agent::listing(&changed),
             if changed.len() == 1 { "was" } else { "were" }
         ),
@@ -2412,7 +2412,7 @@ fn refuse_going_back(ctx: &Ctx, upstream: &str, behind: usize, dropped: &Dropped
         return Ok(());
     }
     bail!(
-        "{upstream} went back: commit {} was removed from it, and the commit now on top is not newer. This Mac requires signed commits, so heimr does not follow it back to an older configuration; the next signed commit on {upstream} settles it",
+        "{upstream} moved back: commit {} is no longer on it, and the commit now on top is not newer. This Mac requires signed commits, so heimr does not follow it back to an older configuration; the next signed commit on {upstream} settles it",
         &dropped.tip[..dropped.tip.len().min(10)]
     );
 }
@@ -2557,7 +2557,7 @@ fn put_on_top(
 fn refuse_removed_config(ctx: &Ctx, upstream: &str) -> Result<()> {
     if let Err(e) = plain_config((ctx.sys, &ctx.repo), &|args| git(ctx, args), upstream) {
         bail!(
-            "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac stays as it was; it has to be fixed on the Mac that pushed it"
+            "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac remains unchanged; it has to be fixed on the Mac that pushed it"
         );
     }
     let there = |rev: &str| -> Result<bool> {
@@ -2580,7 +2580,7 @@ fn fast_forward(ctx: &Ctx, upstream: &str, behind: usize) -> Result<()> {
             .err()
     }) {
         bail!(
-            "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac stays as it was; it has to be fixed on the Mac that pushed it"
+            "{CONFIG_FILE} on {upstream} does not load ({e:#}), so heimr took nothing from there and this Mac remains unchanged; it has to be fixed on the Mac that pushed it"
         );
     }
     let m = git(
@@ -2610,7 +2610,7 @@ fn fast_forward(ctx: &Ctx, upstream: &str, behind: usize) -> Result<()> {
             "cannot take {new} from {upstream}: {}; {}, then try again",
             said(&m),
             if usable_here(ctx) {
-                "commit your changes with `heimr commit` or discard them"
+                "commit the changes with `heimr commit` or discard them"
             } else {
                 "commit or stash them with git"
             }
@@ -2723,10 +2723,10 @@ fn describe(i: &Integration) -> Option<String> {
     };
     let short: String = d.tip.chars().take(10).collect();
     let gone = if d.count == 1 {
-        format!("commit {short} was removed from {up} and is gone here too")
+        format!("commit {short} was removed from {up} and has been removed here too")
     } else {
         format!(
-            "{} commits up to {short} were removed from {up} and are gone here too",
+            "{} commits up to {short} were removed from {up} and have been removed here too",
             d.count
         )
     };
@@ -2792,7 +2792,9 @@ fn tell_taken(i: &Integration) {
     }
     if let (Some(side), false) = (i.side, i.taken_out.is_empty()) {
         let gone = i.taken_out.join(", ");
-        ui::note(&format!("--prefer {side} took {gone} out of {CONFIG_FILE}"));
+        ui::note(&format!(
+            "--prefer {side} removed {gone} from {CONFIG_FILE}"
+        ));
     }
 }
 
@@ -2924,11 +2926,11 @@ fn first_push(ctx: &Ctx) -> Result<()> {
         let there = crate::remote::remotes(ctx);
         if there.len() > 1 {
             bail!(
-                "the repository has the remotes {} and none of them is called origin; `git -C {repo} push --set-upstream <remote> HEAD` picks the one heimr follows from then on",
+                "the repository has the remotes {} and none of them is called origin; `git -C {repo} push --set-upstream <remote> HEAD` selects the one heimr follows from then on",
                 there.join(", ")
             );
         }
-        bail!("the repository has no remote to push to; `git -C {repo} remote add origin <url>` names your Git host");
+        bail!("the repository has no remote to push to; `git -C {repo} remote add origin <url>` names the Git host");
     }
     let spec = source.map_or_else(|| "HEAD".to_string(), |s| s.push_spec());
     let o = git(ctx, &["push", "--quiet", "--set-upstream", &remote, &spec])?;
@@ -3336,9 +3338,9 @@ fn refuse_unfinished(ctx: &Ctx) -> Result<()> {
     let top = toplevel(ctx);
     let finish = if rebasing(ctx) {
         let go_on = finish_rebase(&top_folder(ctx));
-        format!("`{go_on}`; `git -C {top} rebase --abort` goes back to the state before")
+        format!("`{go_on}`; `git -C {top} rebase --abort` returns to the state before")
     } else if merging(ctx) {
-        format!("`heimr commit`; `git -C {top} merge --abort` goes back to the state before")
+        format!("`heimr commit`; `git -C {top} merge --abort` returns to the state before")
     } else {
         "`heimr commit`".to_string()
     };
@@ -3540,7 +3542,7 @@ fn why_kept(ctx: &Ctx, link: &rules::Behind) -> String {
     let record = format!("`git -C {repo} add -- {module}` records the one checked out here");
     if link.cut_off {
         let there = quoted(&ctx.repo.join(&link.module));
-        return format!("this submodule is a shallow clone, so Git cannot tell whether the commit checked out here contains the one the repository records for it; `git -C {there} fetch --unshallow` gets the missing history, {record} as it is");
+        return format!("this submodule is a shallow clone, so Git cannot determine whether the commit checked out here contains the one the repository records for it; `git -C {there} fetch --unshallow` fetches the missing history, {record} as it is");
     }
     format!("the commit checked out in this submodule does not contain the one the repository records for it; `git -C {repo} submodule update --init --merge -- {module}` brings that one in, {record} instead")
 }
@@ -3577,7 +3579,7 @@ fn tell_left_in_submodules(ctx: &Ctx, paths: &[String], folders: &[String]) -> R
         let named = crate::output::shell_quote(module);
         tell_left_out(
             files,
-            &format!("{module} is a submodule without its Git repository here; move the folder elsewhere, run `git -C {repo} submodule update --init -- {named}` and put the files back, or take the submodule out of .gitmodules and run `{record}` to commit them here"),
+            &format!("{module} is a submodule without its Git repository here; move the folder elsewhere, run `git -C {repo} submodule update --init -- {named}` and move the files back, or remove the submodule from .gitmodules and run `{record}` to commit them here"),
         );
     }
     Ok(())
@@ -4065,7 +4067,7 @@ pub fn uncommitted(ctx: &Ctx) -> Vec<String> {
 
 fn usable_catalog(ctx: &Ctx) -> bool {
     docs::catalog_path(ctx)
-        .map_err(|why| ui::warn(&format!("{why}; the catalog is left as it is")))
+        .map_err(|why| ui::warn(&format!("{why}; the catalog is left unchanged")))
         .is_ok()
 }
 
@@ -4256,7 +4258,7 @@ fn refuse_staged_outside(ctx: &Ctx, repo: &str) -> Result<()> {
     let outside = staged_outside(ctx, repo)?;
     if !outside.is_empty() {
         bail!(
-            "files outside {} are staged in the enclosing Git repository and would go into the commit: {}; unstage them with `git -C {} restore --staged -- {}`, then commit again",
+            "files outside {} are staged in the enclosing Git repository and would be included in the commit: {}; unstage them with `git -C {} restore --staged -- {}`, then commit again",
             ctx.repo.display(),
             outside.join(", "),
             toplevel(ctx),

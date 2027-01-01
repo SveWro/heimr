@@ -160,7 +160,7 @@ fn an_app_that_is_missing_or_does_not_say_its_name_is_refused() {
         None,
     )
     .unwrap_err();
-    assert!(why.to_string().contains("--domain says"), "{why}");
+    assert!(why.to_string().contains("--domain specifies"), "{why}");
     let why = set(
         &sys,
         Setting::new("dev.t", "k", "1")

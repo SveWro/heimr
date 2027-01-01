@@ -24,7 +24,7 @@ fn an_appearance_key_unset_on_the_mac_is_stored_as_default() {
     let t = text(&sys);
     assert!(
         t.contains("[machine.Air.appearance]\nscrollbars = \"default\""),
-        "first contact stays on this Mac: {t}"
+        "first contact remains on this Mac: {t}"
     );
     let (ctx, state) = load(&sys);
     let rows = commands::collect(&ctx, &state, Some("appearance"), None).unwrap();
@@ -104,7 +104,7 @@ fn appearance_friendly_keys() {
             .unwrap()
             .as_str(),
         Some("0.1 0.2 0.3 Purple"),
-        "colors that differ from the table stay as they are"
+        "colors that differ from the table remain unchanged"
     );
     assert_eq!(
         to_friendly("highlight", Some(&s("1.000000 0.733333 0.721569 Red")))

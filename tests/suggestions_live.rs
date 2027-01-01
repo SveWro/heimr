@@ -200,9 +200,9 @@ fn a_poll_that_is_too_short_is_a_wrong_use() {
     let start = ["remote", "allow", "--mode", "read", "--key", key];
     let (code, text) = room.run(&[start.as_slice(), &["--poll", "10"]].concat());
     assert_eq!(code, 2, "{text}");
-    has(&text, "look at least 30 s apart");
+    has(&text, "the interval is at least 30 s");
     let (_, text) = room.run(&["remote", "allow", "--help"]);
-    has(&text, "30 at least");
+    has(&text, "at least 30");
 }
 
 #[test]
@@ -304,7 +304,7 @@ fn status_says_which_areas_are_switched_off() {
     for command in ["status", "apply"] {
         let (code, text) = all.run(&[command]);
         assert_eq!(code, 0, "{text}");
-        has(&text, "Nothing is managed for Boss: [manage] switches off every area, so heimr leaves this Mac alone.");
+        has(&text, "Nothing is managed for Boss: [manage] switches off every area, so heimr leaves this Mac unchanged.");
         assert!(!text.contains("add sections"), "{text}");
     }
 }

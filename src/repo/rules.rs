@@ -358,7 +358,7 @@ fn asked_with(ctx: &Ctx, copy: &Path, paths: &[&str], set: &[&str]) -> Result<Ve
     let out = ctx.sys.run_input("git", &args, input.as_bytes())?;
     if out.code > 1 {
         bail!(
-            "git could not tell which rules hide managed files: {}",
+            "git could not determine which rules hide managed files: {}",
             out.stderr.trim()
         );
     }

@@ -104,9 +104,10 @@ fn mode_for(ctx: &Ctx, given: Option<&str>, default: Mode) -> Result<Option<Mode
             .filter(|m| *m != default),
     );
     let rows: Vec<PickItem> = order.iter().map(|m| row(m.name(), mode_row(*m))).collect();
-    let picked = ctx
-        .sys
-        .pick_one("How far may requests from this key go?", &rows)?;
+    let picked = ctx.sys.pick_one(
+        "Which permissions should requests from this key have?",
+        &rows,
+    )?;
     Ok(picked.map(|at| order[at]))
 }
 

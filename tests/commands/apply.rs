@@ -129,7 +129,10 @@ fn a_named_entry_is_decided_whichever_side_moved() {
     let rows = commands::collect(&ctx, &state, Some("defaults"), None).unwrap();
     assert_eq!(rows[0].status, Status::Capture);
     let sel = commands::selection(&rows, Side::Repo, false, None);
-    assert!(sel.is_empty(), "plain apply leaves the Mac's change alone");
+    assert!(
+        sel.is_empty(),
+        "plain apply leaves the Mac's change unchanged"
+    );
     let code = commands::apply(
         &ctx,
         &mut state,

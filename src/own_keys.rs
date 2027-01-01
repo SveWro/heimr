@@ -141,13 +141,17 @@ pub fn apart(sys: &dyn System, repos: &[PathBuf], keys: Vec<OwnKey>) -> (Vec<Own
 impl OwnKey {
     pub fn kept_for_signing(&self, home: &Path) -> String {
         format!(
-            "{} stays, because Git signs the commits of a repository here with it",
+            "{} remains, because Git signs the commits of a repository here with it",
             ui::tilde(home, &self.path)
         )
     }
 
     pub fn shown(&self, home: &Path) -> String {
-        format!("{} goes, it {}", ui::tilde(home, &self.path), self.about())
+        format!(
+            "{} is deleted, it {}",
+            ui::tilde(home, &self.path),
+            self.about()
+        )
     }
 
     pub fn described(&self, home: &Path) -> String {
@@ -188,7 +192,7 @@ pub fn tell_deploy_key(ctx: &Ctx, key: &OwnKey) {
 pub fn tell_kept_deploy_key(ctx: &Ctx, key: &OwnKey) {
     let place = crate::setup::noted_key_place(ctx);
     ui::note(&format!(
-        "the public half of {} is the deploy key {:?} {}; delete it there too once the key is gone",
+        "the public half of {} is the deploy key {:?} {}; delete it there too once the key has been removed",
         ui::tilde(&ctx.home, &key.path),
         key.key.comment,
         place.words
@@ -203,7 +207,7 @@ pub fn tell_stray_deploy_key(key: &OwnKey) {
 
 fn tell_public_half(key: &OwnKey, place: &str) {
     ui::note(&format!(
-        "its public half may still be a deploy key on your Git host; if it is and no other Mac uses the key as well, delete {:?} with the fingerprint {} {place}",
+        "its public half may still be a deploy key on the Git host; if it is and no other Mac uses the key as well, delete {:?} with the fingerprint {} {place}",
         key.key.comment,
         remote::fingerprint(&key.key)
     ));

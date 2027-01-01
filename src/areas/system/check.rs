@@ -194,7 +194,7 @@ pub fn before_set(
     let layer = to.unwrap_or_else(|| Layer::Machine(ctx.machine.clone()));
     let Layer::Machine(machine) = &layer else {
         return Err(ui::wrong_use(format!(
-            "{}: every Mac needs a name of its own, so it goes only into the section of one Mac; without --to heimr writes it into that of this Mac",
+            "{}: every Mac needs a name of its own, so it is written only to the section of one Mac; without --to heimr writes it into that of this Mac",
             label(key)
         )));
     };

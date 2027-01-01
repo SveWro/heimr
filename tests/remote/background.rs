@@ -162,7 +162,7 @@ fn a_direct_request_wakes_the_tick_only_while_remote_control_is_on() {
         let ran = sys.calls()[before..].iter().any(|c| c.starts_with("git"));
         assert_eq!(ran, allowed);
         let left = sys.exists(Path::new("/direct-request.json"));
-        assert_eq!(left, !allowed, "a request that was taken is gone");
+        assert_eq!(left, !allowed, "a request that was taken has been removed");
     }
 }
 
@@ -575,13 +575,13 @@ fn a_connection_that_broke_is_not_called_a_restart() {
     let out = printed!("a_broken_connection_without_waiting_scenario");
     let parts: Vec<&str> = out.split("====").collect();
     assert!(
-        parts[1].contains("node-01  the connection ended before the restart was confirmed; `heimr fleet unlock --machines node-01` says whether the Mac is up"),
+        parts[1].contains("node-01  the connection ended before the restart was confirmed; `heimr fleet unlock --machines node-01` shows whether the Mac is up"),
         "{out}"
     );
     assert!(!out.contains("without --wait 0"), "{out}");
     assert!(!parts[1].contains("node-01  restarting"), "{out}");
     assert!(
-        parts[1].contains("heimr cannot tell whether 1 of 1 machine restarts.\nexit 1"),
+        parts[1].contains("heimr cannot determine whether 1 of 1 machine restarts.\nexit 1"),
         "{out}"
     );
     assert!(
@@ -590,7 +590,7 @@ fn a_connection_that_broke_is_not_called_a_restart() {
     );
     assert!(
         parts[3].contains(
-            "heimr cannot tell whether 1 of 2 machines restarts; 1 not restarted.\nexit 1"
+            "heimr cannot determine whether 1 of 2 machines restarts; 1 not restarted.\nexit 1"
         ),
         "{out}"
     );
@@ -1158,11 +1158,11 @@ fn a_login_ssh_gave_up_is_not_waited_out_and_names_its_reason() {
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert_eq!(flat.matches("exit 1 waits 12 asks 1").count(), 5, "{out}");
     assert_eq!(flat.matches("exit 1 waits 59 asks 1").count(), 2, "{out}");
-    let wrong = "node-02 let nobody in with a password; after several wrong ones a Mac takes none for a while, so wait a few minutes before `heimr fleet unlock --machines node-02` asks once more";
+    let wrong = "node-02 accepted no password; after several wrong ones a Mac accepts none for a while, so wait a few minutes before `heimr fleet unlock --machines node-02` asks again";
     assert_eq!(flat.matches(wrong).count(), 3, "{out}");
-    let other = "node-02 shows another host key than the one in ~/.ssh/known_hosts.heimr-unlock, so ssh asked for no password; only if you know why it changed, `ssh-keygen -R heimr-unlock-node-02-";
+    let other = "node-02 shows another host key than the one in ~/.ssh/known_hosts.heimr-unlock, so ssh asked for no password; only if the reason for the change is known, `ssh-keygen -R heimr-unlock-node-02-";
     assert_eq!(flat.matches(other).count(), 1, "{out}");
-    let new = "node-02 has a host key nobody confirmed, so ssh asked for no password";
+    let new = "node-02 has a host key that was not confirmed, so ssh asked for no password";
     assert_eq!(flat.matches(new).count(), 1, "{out}");
     let locked = "still waits for its FileVault password after 300 s";
     assert_eq!(flat.matches(locked).count(), 1, "{out}");

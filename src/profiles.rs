@@ -73,7 +73,7 @@ pub fn list(ctx: &Ctx, json: bool) -> Result<i32> {
 fn tell_waiting(name: &str, waiting: &[String]) {
     for place in waiting {
         ui::note(&format!(
-            "{place}, and every Mac with the profile {name} gets them"
+            "{place}, and every Mac with the profile {name} receives them"
         ));
     }
 }

@@ -383,7 +383,7 @@ pub fn mas_events(line: &str, items: &[Item]) -> Vec<Event> {
         return out;
     }
     if t.contains(SIGN_IN_CANCELED) {
-        out.push(Event::Error("nobody signed in to the App Store".into()));
+        out.push(Event::Error("no user signed in to the App Store".into()));
         return out;
     }
     let lower = t.to_lowercase();
@@ -695,9 +695,9 @@ pub fn answer_with(sys: &dyn crate::system::System) -> &'static str {
     let remote = sys.env_var("SSH_CONNECTION").is_some() || sys.env_var("SSH_TTY").is_some();
     let detached = sys.env_var("TMUX").is_some() && !crate::areas::sudo::reaches_tmux(&pam);
     if crate::areas::sudo::has_touch_id(&pam) && !remote && !detached {
-        "macOS asks for Touch ID or your password"
+        "macOS asks for Touch ID or the password"
     } else {
-        "macOS asks for your password"
+        "macOS asks for the password"
     }
 }
 
@@ -853,7 +853,7 @@ fn write_log(ctx: &Ctx, log: Option<&std::path::Path>, line: &str) {
 
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 const ASKING_SECS: u64 = 15;
-const PERMISSION: &str = "macOS may be asking on the screen of this Mac whether another app may be controlled; without an answer Homebrew goes on after 2 minutes";
+const PERMISSION: &str = "macOS may be asking on the screen of this Mac whether another app may be controlled; without an answer Homebrew continues after 2 minutes";
 
 fn permission_wanted(ctx: &Ctx, looked: &mut Option<Instant>) -> bool {
     if looked.is_some_and(|at| at.elapsed() < LOOK_EVERY) {

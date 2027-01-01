@@ -1626,7 +1626,7 @@ fn a_new_permission_names_what_the_earlier_one_had_and_it_has_not() {
     };
     let until = agent::local_time(limited(&|_| {}).until.unwrap());
     let areas = "this Mac allowed only defaults, dock so far, and without --areas the grant covers every area of mode settings";
-    let read = "this Mac allowed only defaults, dock so far, and mode read keeps no list of areas; when you raise the mode later, --areas sets the limit again";
+    let read = "this Mac allowed only defaults, dock so far, and mode read keeps no list of areas; when the mode is raised later, --areas sets the limit again";
     let time = "this Mac allowed requests only until";
     let end = "so far, and without --for the grant has no end";
     let over =
@@ -1821,7 +1821,7 @@ fn remote_off_finds_the_report_although_the_record_of_it_is_lost() {
             assert!(remote::stopped(&last_signed_report(&sys)));
             assert!(
                 remote::load_memo(&ctx).seq >= started,
-                "older requests stay taken"
+                "older requests remain taken"
             );
             let calls = sys.calls().len();
             remote::off(&ctx).unwrap();
@@ -2126,7 +2126,7 @@ fn a_request_never_reaches_root_even_when_sudo_would_answer() {
         answer.left.iter().any(|l| l.contains("Keynote")),
         "{answer:?}"
     );
-    let kept = "left as it is: npm typescript; 5.9.3 is out";
+    let kept = "left unchanged: npm typescript; 5.9.3 is out";
     assert!(
         answer.left.iter().any(|l| l.starts_with(kept)),
         "{answer:?}"
@@ -2877,7 +2877,7 @@ fn a_mac_without_a_branch_is_sent_to_git_switch() {
     let out = crate::support::printed!("no_branch_there_scenario");
     assert!(out.contains("exit 1"), "{out}");
     assert!(
-        out.contains("`git switch <branch>` in the repository on that Mac goes back to one"),
+        out.contains("`git switch <branch>` in the repository on that Mac returns to one"),
         "{out}"
     );
     assert!(!out.contains("heimr sync"), "{out}");
@@ -2944,7 +2944,7 @@ fn a_mode_of_off_for_all_macs_is_named_as_the_reason() {
         "{out}"
     );
     for m in ["Air", "Mini"] {
-        let line = format!("{off}, so {m} gets no request");
+        let line = format!("{off}, so {m} receives no request");
         assert!(out.contains(&line), "{out}");
     }
     assert!(!out.contains("remote setup"), "{out}");
@@ -3708,7 +3708,7 @@ fn a_request_without_a_trusted_answer_is_not_called_a_failure() {
         "{out}"
     );
     assert!(out.contains("0 answered, 1 not yet."), "{out}");
-    assert!(!out.contains("did not go through"), "{out}");
+    assert!(!out.contains("did not succeed"), "{out}");
 }
 
 #[test]
@@ -3849,7 +3849,7 @@ fn agent_key_creates_a_key_of_its_own_and_brings_back_its_public_half() {
     assert!(sys.called("/usr/bin/ssh-keygen -q -t ed25519"));
     assert!(
         sys.called("/usr/bin/tmutil addexclusion /agent-git-key"),
-        "the new key stays out of Time Machine: {:?}",
+        "the new key remains out of Time Machine: {:?}",
         sys.calls()
     );
     assert_eq!(
@@ -3904,7 +3904,7 @@ fn the_agent_and_the_poll_use_their_own_key_and_git_in_the_terminal_keeps_yours(
     );
     assert!(
         !sys.calls().iter().any(|c| c.contains("sshCommand")),
-        "the repository's own git configuration is left alone: {:?}",
+        "the repository's own git configuration is left unchanged: {:?}",
         sys.calls()
     );
 }
@@ -3974,9 +3974,9 @@ fn doctor_remote_names_every_missing_step() {
     let found = heimr::doctor::remote_checks(&ctx);
     let problems = texts(&found, heimr::doctor::Level::Problem);
     for expected in [
-        "agent that picks up requests is not installed",
+        "agent that processes requests is not installed",
         "poll that looks for requests",
-        "answers only through your SSH agent",
+        "answers only through the SSH agent",
     ] {
         assert!(
             problems.iter().any(|p| p.contains(expected)),
@@ -4202,7 +4202,7 @@ fn the_suggested_install_keeps_what_this_mac_already_allows() {
     let found = heimr::doctor::remote_checks(&ctx);
     let missing = found
         .iter()
-        .find(|f| f.text.contains("picks up requests is not installed"))
+        .find(|f| f.text.contains("processes requests is not installed"))
         .expect("the missing agent is named");
     assert!(
         missing
@@ -5555,7 +5555,7 @@ fn unknown_answer_scenario() {
 fn a_request_held_without_a_trusted_report_says_so() {
     let out = crate::support::printed!("unknown_answer_scenario");
     assert!(
-        out.contains("no trusted report from Air says whether it took the apply request"),
+        out.contains("no trusted report from Air shows whether it took the apply request"),
         "{out}"
     );
 }
@@ -5579,7 +5579,7 @@ fn unknown_answer_before_an_apply_scenario() {
 fn a_replaced_request_without_a_trusted_report_is_not_called_untaken() {
     let out = crate::support::printed!("unknown_answer_before_an_apply_scenario");
     assert!(
-        out.contains("no trusted report from Air says whether it took the apply request"),
+        out.contains("no trusted report from Air shows whether it took the apply request"),
         "{out}"
     );
     assert!(!out.contains("Air has not taken"), "{out}");
@@ -6004,7 +6004,7 @@ fn a_repository_that_loses_or_lacks_the_agent_is_told_so() {
     let out = crate::support::printed!("two_repositories_scenario");
     let part = |name: &str| part_of(&out, name);
     assert!(!part("other installs").contains("until now"), "{out}");
-    let nobody = "works for /other, so nothing picks requests up";
+    let nobody = "works for /other, so no requests are processed";
     assert!(part("allow").contains(nobody), "{out}");
     assert!(part("status").contains(nobody), "{out}");
     assert!(!part("status").contains("Remote control is on"), "{out}");
@@ -6333,7 +6333,7 @@ fn another_mac_changes_links_and_leaves_what_macos_asks_about() {
     let (sets, a, sys) = with(Mode::Manage);
     assert_eq!(sets, ["ssh com.kagi.kagimacOS"], "{a:?}");
     assert_eq!(a.applied, ["ssh links"], "{a:?}");
-    let left = "macOS asks a person at the screen of that Mac first: browser";
+    let left = "macOS asks a user at the screen of that Mac first: browser";
     assert_eq!(a.left, [left]);
     let (ctx, state) = load(&sys);
     let rows = heimr::commands::collect(&ctx, &state, Some("default_apps"), None).unwrap();
@@ -6369,7 +6369,7 @@ fn remote_status_says_when_macos_keeps_the_agent_from_running() {
     assert_eq!(part_of(&out, "loaded").matches(on).count(), 2, "{out}");
     let off = part_of(&out, "switched off");
     assert!(!off.contains(on), "{out}");
-    assert!(off.contains("no agent picks requests up"), "{out}");
+    assert!(off.contains("no agent processes requests"), "{out}");
     assert!(off.contains("Login Items"), "{out}");
     assert!(off.contains("macOS does not run the agent"), "{out}");
 }

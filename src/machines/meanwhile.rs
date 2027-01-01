@@ -114,28 +114,28 @@ impl Renamed {
 
 fn renamed_there(upstream: &str, old: &str, new: &str) -> String {
     format!(
-        "the profile {old} looks renamed to {new} on {upstream}; `heimr profile rename {}` does the same here, and then `heimr commit --push` goes through",
+        "the profile {old} looks renamed to {new} on {upstream}; `heimr profile rename {}` does the same here, and then `heimr commit --push` succeeds",
         quoted_names(&[old, new])
     )
 }
 
 fn gone_there(upstream: &str, profile: &str, machine: &str) -> String {
     format!(
-        "{upstream} no longer has the profile {profile}; `heimr profile unassign {}` takes it from {machine}, and then `heimr commit --push` goes through",
+        "{upstream} no longer has the profile {profile}; `heimr profile unassign {}` takes it from {machine}, and then `heimr commit --push` succeeds",
         quoted_names(&[profile, machine])
     )
 }
 
 fn renamed_here(upstream: &str, old: &str, new: &str) -> String {
     format!(
-        "{upstream} assigned the profile {old}, which looks renamed to {new} here; `heimr profile rename {}` takes the rename back, and after `heimr commit --push` it works again",
+        "{upstream} assigned the profile {old}, which appears to be renamed to {new} here; `heimr profile rename {}` reverts the rename, and after `heimr commit --push` it works again",
         quoted_names(&[new, old])
     )
 }
 
 fn gone_here(upstream: &str, profile: &str) -> String {
     format!(
-        "{upstream} assigned the profile {profile}, which this Mac's commits removed; `heimr profile add {}` brings the section back empty, and then `heimr commit --push` goes through",
+        "{upstream} assigned the profile {profile}, which this Mac's commits removed; `heimr profile add {}` restores the section without content, and then `heimr commit --push` succeeds",
         quoted_names(&[profile])
     )
 }

@@ -182,7 +182,7 @@ fn entry_for(ctx: &Ctx, here: Option<&Here>, given: &Typed) -> Result<(String, V
             .map(|f| crate::output::shell_quote(&f.id()))
             .collect();
         return Err(ui::wrong_use(format!(
-            "{:?} names more than one package here: {}; name the one you mean like that",
+            "{:?} names more than one package here: {}; give the intended one in this form",
             given.name,
             all.join(", ")
         )));
@@ -239,7 +239,7 @@ fn tell_ignored(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, one: &Ignored) {
     for (label, kind, layers) in crate::remove::listed(ctx, doc, entry) {
         let command = format!("heimr remove {} --type {kind}", shell(entry));
         ui::note(&format!(
-            "{label} is listed in {layers}, and a Mac that gets it from there goes on managing it; `{command}` takes it off the list"
+            "{label} is listed in {layers}, and a Mac that has it from there continues to manage it; `{command}` removes it from the list"
         ));
     }
     if one.here.len() > 1 {
@@ -261,7 +261,7 @@ fn tell_ignored(ctx: &Ctx, doc: &DocumentMut, layer: &Layer, one: &Ignored) {
     }
     match &one.before {
         Some(_) if one.allowed_again => ui::note(&format!(
-            "\"-{entry}\" is gone from {}, so {entry} is ignored there again",
+            "\"-{entry}\" has been removed from {}, so {entry} is ignored there again",
             layer.label()
         )),
         Some(by) => ui::note(&format!("{entry} is already ignored in {}", by.label())),
@@ -429,7 +429,7 @@ fn still_hidden(ctx: &Ctx, doc: &DocumentMut, here: &Here, one: &Shown) -> Resul
             continue;
         };
         said.push(format!(
-            "{} still ignores {} on this Mac with {name:?}; `heimr unignore {}` takes that entry out",
+            "{} still ignores {} on this Mac with {name:?}; `heimr unignore {}` removes that entry",
             by.label(),
             labels(&left),
             shell(&name)
@@ -446,7 +446,7 @@ fn tell_shown(one: &Shown) -> (Mark, String) {
     let taken: Vec<String> = one.from.iter().map(Layer::label).collect();
     let out = one.excluded.as_ref().map(|l| {
         format!(
-            "{} takes {entry} off the ignore list with \"-{entry}\"",
+            "{} removes {entry} from the ignore list with \"-{entry}\"",
             l.label()
         )
     });
@@ -458,12 +458,15 @@ fn tell_shown(one: &Shown) -> (Mark, String) {
         (true, Some(out)) => (Mark::Ok, format!("{out}.")),
         (false, None) => (
             Mark::Ok,
-            format!("Took {entry} off the ignore list in {}.", taken.join(", ")),
+            format!(
+                "Removed {entry} from the ignore list in {}.",
+                taken.join(", ")
+            ),
         ),
         (false, Some(out)) => (
             Mark::Ok,
             format!(
-                "Took {entry} off the ignore list in {}; {out}.",
+                "Removed {entry} from the ignore list in {}; {out}.",
                 taken.join(", ")
             ),
         ),

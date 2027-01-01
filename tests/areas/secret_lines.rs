@@ -319,7 +319,7 @@ fn lines_are_compared_with_the_copy_that_gets_them() {
         let options = FileOptions::default().allow_text(true);
         let done = edit::files_add(&ctx, &mut state, "~/.toolrc", options, Some("shared"));
         let why = format!("{:#}", done.unwrap_err());
-        assert!(why.contains("only for a person at a terminal"), "{why}");
+        assert!(why.contains("only for a user at a terminal"), "{why}");
     }
     assert_eq!(text(&sys, REPO), Some(stored(copy)));
 }

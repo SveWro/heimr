@@ -86,7 +86,7 @@ fn a_heimr_from_homebrew_says_how_to_update_it_while_packages_are_off() {
     std::fs::set_permissions(&brew, mode).unwrap();
     let (_, out) = run(&dir, &exe, &["doctor", "--interfaces"]);
     assert!(
-        out.contains("heimr upgrade leaves this heimr alone"),
+        out.contains("heimr upgrade leaves this heimr unchanged"),
         "{out}"
     );
     assert!(!out.contains("heimr updates through Homebrew"), "{out}");

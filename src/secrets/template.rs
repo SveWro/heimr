@@ -174,7 +174,7 @@ impl Line {
             literal.push_str(&rest[..at]);
             if literal.is_empty() && !references.is_empty() {
                 return Err(
-                    "two references touch each other; put some text between them, or heimr cannot tell where one value ends"
+                    "two references touch each other; put some text between them, or heimr cannot determine where one value ends"
                         .into(),
                 );
             }
@@ -459,7 +459,7 @@ impl Group<'_> {
             (0, []) => Ok(first),
             (1.., [added]) if !copy.contains(added) => Ok(added),
             _ => Err(format!(
-                "{} have the same value, and heimr cannot tell which place belongs to which; {}",
+                "{} have the same value, and heimr cannot determine which place belongs to which; {}",
                 self.names(),
                 match copy {
                     [] => "add the file with one of them, then write the others into the copy in the repository by hand",
@@ -616,7 +616,7 @@ pub fn with_references(text: &str, held: &[Held], copy: &Template) -> Result<Str
         .find(|g| g.value.chars().count() < SHORTEST_VALUE)
     {
         return Err(format!(
-            "the value of {} has fewer than {SHORTEST_VALUE} characters, so heimr cannot tell it from other text in the file",
+            "the value of {} has fewer than {SHORTEST_VALUE} characters, so heimr cannot distinguish it from other text in the file",
             g.names()
         ));
     }

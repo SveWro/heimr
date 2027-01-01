@@ -291,7 +291,7 @@ impl Folder<'_> {
             return;
         }
         ui::left_out_note(&format!(
-            "managed already with other contents, and heimr leaves the copies as they are: {}",
+            "managed already with other contents, and heimr leaves the copies unchanged: {}",
             some_of(&found.differ)
         ));
         let command = format!("heimr diff files {}", self.home());

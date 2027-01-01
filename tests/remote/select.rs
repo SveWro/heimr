@@ -82,7 +82,10 @@ fn a_profile_picks_its_machines_and_adds_to_the_named_ones() {
         ["node-10", "node-01"]
     );
     for (profile, why) in [
-        ("Gpu", "has no profile Gpu; it knows @build, @empty, @gpu"),
+        (
+            "Gpu",
+            "has no profile Gpu; it contains @build, @empty, @gpu",
+        ),
         ("empty", "no [machine] section lists the profile empty"),
         ("", "a profile is given without its name"),
         (" ", "a profile is given without its name"),
@@ -113,7 +116,7 @@ fn a_selection_that_finds_nothing_is_refused() {
         (
             Some("@nope"),
             None,
-            "has no profile nope; it knows @build, @empty, @gpu",
+            "has no profile nope; it contains @build, @empty, @gpu",
         ),
         (
             Some("@empty"),
@@ -124,7 +127,7 @@ fn a_selection_that_finds_nothing_is_refused() {
         (
             None,
             Some("node-11"),
-            "--except names node-11, which heimr.toml does not know",
+            "--except names node-11, which heimr.toml does not contain",
         ),
         (Some("@gpu"), Some("node-*"), "--except leaves no machine"),
         (Some(" , "), None, "--machines names no machine"),

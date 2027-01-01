@@ -445,7 +445,7 @@ fn only_layers_that_hold_a_copy_are_cleared() {
     assert!(
         done.notes
             .iter()
-            .any(|n| n.contains("the copy in profile:p is gone")),
+            .any(|n| n.contains("the copy in profile:p has been removed")),
         "{:?}",
         done.notes
     );
@@ -1075,7 +1075,7 @@ fn config_layers_merge() {
     assert_eq!(
         cfg.desired_for("B").unwrap().formulae,
         vec!["gh"],
-        "an unlisted machine gets the shared layer"
+        "an unlisted machine receives the shared layer"
     );
     assert_eq!(
         cfg.layers_with_package(PackageKind::Cask, "zed"),

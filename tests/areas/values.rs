@@ -466,7 +466,7 @@ fn a_raised_version_is_said_with_its_reason() {
     let out = printed!("raised_scenario");
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("heimr.toml now says requires = \"0.4.0\", because an older heimr cannot read dates and binary data"),
+        flat.contains("heimr.toml now contains requires = \"0.4.0\", because an older heimr cannot read dates and binary data"),
         "{out}"
     );
 }

@@ -44,7 +44,7 @@ fn ask_replace<'r>(
     ui::blank();
     ui::table(&t);
     ui::blank();
-    ui::note("replacing moves the copy here aside and installs Homebrew's; if that works, the old copy goes to the Trash, otherwise heimr puts it back; settings in ~/Library are left alone");
+    ui::note("replacing moves the copy here aside and installs Homebrew's; if that works, the old copy is moved to the Trash, otherwise heimr restores it; settings in ~/Library are left unchanged");
     ui::blank();
     let apps = refused.iter().map(|r| r.apps.len()).sum();
     let question = format!("Replace {} with Homebrew's?", n(apps, "app", "apps"));
@@ -101,7 +101,7 @@ fn move_aside(ctx: &Ctx, r: &areas::packages::Refusal) -> Option<Aside> {
         }
         if let Err(e) = ctx.sys.rename(app, &aside) {
             ui::warn(&format!(
-                "{} stays where it is: {e:#}",
+                "{} remains where it is: {e:#}",
                 ui::tilde(&ctx.home, app)
             ));
             for (app, aside) in done.iter().rev() {
@@ -161,17 +161,17 @@ fn described_aside(ctx: &Ctx, aside: &Path, app: &Path, newest: bool) -> LeftAsi
     let here = ui::tilde(&ctx.home, app);
     if ctx.sys.exists(app) {
         LeftAside {
-            what: format!("{shown} is an old copy heimr moved aside; {here} is there as well, so the old copy can go to the Trash once that one works"),
+            what: format!("{shown} is an old copy heimr moved aside; {here} is there as well, so the old copy can be moved to the Trash once that one works"),
             back: None,
         }
     } else if newest {
         LeftAside {
-            what: format!("{shown} is an app heimr moved aside for Homebrew's copy, and that run ended before it could put it back"),
+            what: format!("{shown} is an app heimr moved aside for Homebrew's copy, and that run ended before it could restore it"),
             back: Some(format!("mv {} {}", quoted(aside), quoted(app))),
         }
     } else {
         LeftAside {
-            what: format!("{shown} is an older copy heimr moved aside; it can go to the Trash once {here} is back and works"),
+            what: format!("{shown} is an older copy heimr moved aside; it can be moved to the Trash once {here} is back and works"),
             back: None,
         }
     }
@@ -192,7 +192,7 @@ fn warn_about_asides(ctx: &Ctx) {
     for left in left_aside(ctx) {
         ui::warn(&left.what);
         if let Some(back) = left.back {
-            ui::hint(&back, "puts it back");
+            ui::hint(&back, "restores it");
         }
     }
 }
@@ -224,7 +224,7 @@ fn settle_asides(ctx: &Ctx, moved: Vec<Aside>, applied: &HashSet<String>) {
                         ),
                     ),
                     _ => ui::warn(&format!(
-                        "{}: Homebrew's copy is installed; the old copy stays at {}",
+                        "{}: Homebrew's copy is installed; the old copy remains at {}",
                         m.tok,
                         ui::tilde(&ctx.home, aside)
                     )),
@@ -366,7 +366,7 @@ fn links_asked_for<'a>(
 fn links_that_stay(links: &[&Row]) {
     for r in links {
         ui::note(&format!(
-            "{} is in sync and stays a link; `heimr apply` puts a file in its place only while a person is at this Mac",
+            "{} is in sync and remains a link; `heimr apply` puts a file in its place only while a user is at this Mac",
             r.entry.label
         ));
     }
@@ -435,9 +435,13 @@ fn dock_note(rows: &[Row], sel: &[&Row]) {
         return;
     }
     ui::note(&format!(
-        "{} {} into the Dock as soon as {} installed",
+        "{} {} to the Dock as soon as {} installed",
         waiting.join(", "),
-        if waiting.len() == 1 { "goes" } else { "go" },
+        if waiting.len() == 1 {
+            "is added"
+        } else {
+            "are added"
+        },
         if waiting.len() == 1 {
             "it is"
         } else {
@@ -580,14 +584,14 @@ fn left_out_kind(r: &Row) -> &'static str {
 }
 
 fn left_out_line(count: usize, planned: usize, offered: bool) -> String {
-    let (entries, differ, them) = if count == 1 {
+    let (entries, differ, they) = if count == 1 {
         ("entry", "differs and is", "it")
     } else {
-        ("entries", "differ and are", "them")
+        ("entries", "differ and are", "they")
     };
     let more = if planned > 0 { "more " } else { "" };
     let offer = if offered {
-        format!("; p offers {them} too")
+        format!("; {they} can be selected with p")
     } else {
         String::new()
     };
@@ -910,7 +914,7 @@ impl ApplyRun<'_> {
         ui::blank();
         let answer = ui::ask(
             &format!(
-                "Nothing else to apply; pick from {}? p pick, n no",
+                "Nothing else to apply; select from {}? p pick, n no",
                 if extra.len() == 1 { "it" } else { "them" }
             ),
             "no",
@@ -1118,7 +1122,7 @@ impl ApplyRun<'_> {
                 (&now.entry.id, now.status)
             {
                 ui::note(&format!(
-                    "{} was left alone until the packages were installed; `heimr apply services {}` starts it now",
+                    "{} could not be compared before the packages were installed; `heimr apply services {}` starts it now",
                     now.entry.label,
                     crate::output::shell_quote(name)
                 ));
@@ -1784,7 +1788,7 @@ fn restart_app(ctx: &Ctx, p: &str, listed: &mut Option<Option<Processes>>, value
     let uid = agent::uid(ctx).ok();
     let Some(found) = running(ctx, p, uid.as_deref()) else {
         ui::note(&format!(
-            "heimr could not tell whether {p} is running; if it is, quit and reopen it to see the change"
+            "heimr could not determine whether {p} is running; if it is, quit and reopen it to see the change"
         ));
         return;
     };
@@ -1811,7 +1815,7 @@ fn restart_app(ctx: &Ctx, p: &str, listed: &mut Option<Option<Processes>>, value
             reopen(ctx, p, &bundles);
         } else {
             ui::warn(&format!(
-                "{p} has not quit after {} seconds, so heimr does not open it again; open it yourself once it has quit, and see with `heimr status` whether it saved its old values",
+                "{p} has not quit after {} seconds, so heimr does not open it again; open it by hand once it has quit, and check with `heimr status` whether it saved its old values",
                 QUIT_WAIT.as_secs()
             ));
         }
@@ -1872,9 +1876,9 @@ fn launch_app(ctx: &Ctx, process: &str, domain: &str) {
     ui::progress(&format!("launching {process}"));
     if !ctx.sys.run("open", &args).is_ok_and(|o| o.ok()) {
         ui::warn(&if by_name || path.is_some() {
-            format!("{process} could not be started; open it yourself")
+            format!("{process} could not be started; open it by hand")
         } else {
-            format!("heimr found no app named {process} or with the identifier {domain}, so it started nothing; open it yourself")
+            format!("heimr found no app named {process} or with the identifier {domain}, so it started nothing; open it by hand")
         });
     }
 }
@@ -1917,7 +1921,7 @@ fn reopen(ctx: &Ctx, process: &str, bundles: &[String]) {
     let opened = |args: &Vec<&str>| ctx.sys.run("open", args).is_ok_and(|o| o.ok());
     if !calls.iter().all(opened) {
         ui::warn(&format!(
-            "{process} was quit for the change and could not be opened again; open it yourself"
+            "{process} was quit for the change and could not be opened again; open it by hand"
         ));
     }
 }

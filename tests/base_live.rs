@@ -256,7 +256,7 @@ fn the_base_is_copied_from_its_commit_into_one_commit_of_the_project() {
     assert_eq!(
         room.git("office", &["status", "--porcelain"]),
         "A  notes.txt",
-        "what else was staged stays staged"
+        "what else was staged remains staged"
     );
     let (code, said) = room.on("office", "Air", &["check"]);
     assert_eq!(code, 0, "{said}");
@@ -640,7 +640,7 @@ fn an_edit_of_the_copy_that_is_not_committed_comes_with_the_way_back() {
     let copy = room.file("office/base.toml");
     let edited = copy.replace("k = 1", "k = 7");
     let way = format!(
-        "`git -C {} checkout HEAD -- base.toml` brings back the committed file",
+        "`git -C {} checkout HEAD -- base.toml` restores the committed file",
         room.at("office")
     );
     let commands = [
@@ -821,7 +821,7 @@ fn a_rewritten_base_and_another_base_ask_and_a_merge_does_not() {
         list.contains(", not in the history of the base here"),
         "{list}"
     );
-    let asks = [("Commit this into", "n\n"), ("all the same?", "y\n")];
+    let asks = [("Commit this into", "n\n"), ("anyway?", "y\n")];
     room.project("film");
     room.ok(&["projects", "base", "film", &room.at("common")]);
     let (code, said) = room.in_terminal(&["projects", "update-base"], &asks);
@@ -1008,7 +1008,7 @@ fn the_list_suggests_no_base_for_a_project_whose_folder_is_gone() {
     std::fs::remove_dir_all(room.dir.join("office")).unwrap();
     let list = room.ok(&["projects", "list"]);
     let row = |name: &str| list.lines().find(|l| l.starts_with(name)).unwrap();
-    assert!(row("office").contains("folder is gone"), "{list}");
+    assert!(row("office").contains("folder no longer exists"), "{list}");
     assert!(row("office").ends_with("  -"), "{list}");
     assert!(row("film").ends_with("  no copy yet"), "{list}");
     assert!(list.contains("heimr projects update-base film"), "{list}");
@@ -1024,7 +1024,7 @@ fn a_project_whose_folder_is_gone_is_named_with_the_way_to_take_it_off() {
     let (code, said) = room.run(&["projects", "update-base", "--yes"]);
     assert_eq!(code, 1, "{said}");
     let shown = said.split_whitespace().collect::<Vec<_>>().join(" ");
-    let why = "is gone; `heimr projects remove office` takes the project off the list";
+    let why = "no longer exists; `heimr projects remove office` removes the project from the list";
     assert!(shown.contains("office is left out: its folder"), "{said}");
     assert!(shown.contains(why), "{said}");
     assert!(room.dir.join("film/base.toml").exists(), "{said}");
@@ -1144,7 +1144,7 @@ fn a_base_that_is_gone_on_the_disk_but_not_in_the_commit_stays_assigned() {
     room.git("office", &["add", "base.toml"]);
     refused("still in its last commit");
     std::fs::rename(room.dir.join("office"), room.dir.join("away")).unwrap();
-    refused("`heimr projects remove office` takes the project off the list");
+    refused("`heimr projects remove office` removes the project from the list");
     std::fs::rename(room.dir.join("away"), room.dir.join("office")).unwrap();
     room.ok(&["--project", "office", "commit"]);
     let said = room.ok(&none);
@@ -1272,7 +1272,7 @@ fn sync_says_which_side_removed_the_base() {
             };
             assert!(said.contains(by), "{said}");
             assert!(
-                said.contains(&format!("--prefer {takes}` takes the base away")),
+                said.contains(&format!("--prefer {takes}` removes the base")),
                 "{said}"
             );
             assert!(!said.contains("was replaced here and on"), "{said}");
@@ -1518,7 +1518,7 @@ fn the_page_about_upgrades_names_every_command_that_needs_the_newer_heimr() {
     let (code, said) = room.on("office", "Air", &["undo"]);
     assert_eq!(code, 1, "{said}");
     let named = said
-        .split("know yet, so ")
+        .split("support yet, so ")
         .nth(1)
         .unwrap()
         .split(" stop;")
@@ -1528,7 +1528,7 @@ fn the_page_about_upgrades_names_every_command_that_needs_the_newer_heimr() {
     assert_eq!(commands.split(", ").count(), 12, "{commands}");
     let page = page("upgrading.md");
     let from = page.find("An older heimr then stops at").unwrap();
-    let sentence = page[from..].split(" and says how").next().unwrap();
+    let sentence = page[from..].split(" and shows how").next().unwrap();
     assert_eq!(sentence.matches('`').count() / 2, 12, "{sentence}");
     for command in commands.split(", ") {
         assert!(

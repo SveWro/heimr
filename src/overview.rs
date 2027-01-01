@@ -169,9 +169,9 @@ impl Tally {
                     "report"
                 }
             ),
-            (_, 0) => format!("Nothing waits on {machines}"),
+            (_, 0) => format!("Nothing is pending on {machines}"),
             (_, look) => format!(
-                "{look} of {machines} {} a look, in {}",
+                "{look} of {machines} {} attention, in {}",
                 if look == 1 { "needs" } else { "need" },
                 spoken(&self.waiting)
             ),

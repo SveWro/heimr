@@ -105,7 +105,7 @@ fn tell_about_this_mac(ctx: &Ctx, state: &State) {
         ui::warn(&open.what);
         open.why.iter().for_each(|why| ui::note(why));
         for command in &open.commands {
-            ui::hint(command, "settles it, and the agent goes on");
+            ui::hint(command, "settles it, and the agent continues");
         }
     }
     if let Some(left) = crate::machines::leftover_agent(ctx) {
@@ -319,7 +319,7 @@ impl Counts {
     fn summary(&self, total: usize) -> String {
         let parts: Vec<String> = [
             (self.unread - self.alone, "not readable"),
-            (self.alone, "left alone"),
+            (self.alone, "left unchanged"),
             (self.apply, "to apply"),
             (self.capture, "to capture"),
             (self.conflict, "in conflict"),

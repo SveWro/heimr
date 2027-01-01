@@ -63,7 +63,7 @@ pub fn doubt(lines: &[usize]) -> String {
         ),
     };
     format!(
-        "{} {is} new{more}, and heimr cannot tell whether a secret is in there",
+        "{} {is} new{more}, and heimr cannot determine whether a secret is in there",
         numbered(named)
     )
 }

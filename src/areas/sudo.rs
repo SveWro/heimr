@@ -69,7 +69,7 @@ pub fn with_touch_id(source: &str) -> String {
     text
 }
 
-const MACOS_ASKS: &str = "if macOS asks whether this terminal may administer your computer, allow it; heimr waits for the answer; if you stop heimr before that and allow it later, macOS makes the change all the same";
+const MACOS_ASKS: &str = "if macOS asks whether this terminal may administer the computer, allow it; heimr waits for the answer; if heimr is stopped before the answer and the permission is given later, macOS still makes the change";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Left {
@@ -114,7 +114,7 @@ fn exact_text(ctx: &Ctx) -> Result<Option<String>> {
     };
     match String::from_utf8(bytes) {
         Ok(text) => Ok(Some(text)),
-        Err(_) => anyhow::bail!("{SUDO_LOCAL} is not UTF-8, so heimr leaves it alone"),
+        Err(_) => anyhow::bail!("{SUDO_LOCAL} is not UTF-8, so heimr leaves it unchanged"),
     }
 }
 
@@ -150,7 +150,7 @@ pub fn take_out(ctx: &Ctx, left: &Left) -> Result<()> {
         anyhow::bail!("it needs administrator rights, and none were given");
     }
     if without_heimr(ctx)? != *left {
-        anyhow::bail!("{SUDO_LOCAL} changed in the meantime, so heimr left it alone");
+        anyhow::bail!("{SUDO_LOCAL} changed in the meantime, so heimr did not write to it");
     }
     crate::ui::note(MACOS_ASKS);
     match left {
@@ -229,7 +229,7 @@ impl Area for Sudo {
                 .push("Touch ID for sudo needs administrator rights, and none were given".into());
             return Ok(done);
         }
-        crate::ui::note(&format!("{MACOS_ASKS}, and `heimr sudo off` takes it back"));
+        crate::ui::note(&format!("{MACOS_ASKS}, and `heimr sudo off` reverts it"));
         match write_as_root(ctx, &new) {
             Ok(()) => {
                 check_written(ctx, &new)?;
@@ -286,7 +286,7 @@ fn write_as_root(ctx: &Ctx, new: &str) -> Result<()> {
     if !answer.ok() {
         let mut why = failure_note(ctx, "writing", &answer);
         if now(ctx).ok().flatten() != before {
-            why.push_str("; the file changed all the same, so look at it before you rely on sudo");
+            why.push_str("; the file was changed anyway, so check it before using sudo");
         }
         anyhow::bail!("{why}");
     }
@@ -326,9 +326,7 @@ fn check_written(ctx: &Ctx, new: &str) -> Result<()> {
         .read(Path::new(SUDO_LOCAL))?
         .map(|b| String::from_utf8_lossy(&b).into_owned());
     if written.as_deref() != Some(new) {
-        anyhow::bail!(
-            "{SUDO_LOCAL} does not hold what heimr wrote; look at it before you rely on sudo"
-        );
+        anyhow::bail!("{SUDO_LOCAL} does not hold what heimr wrote; check it before using sudo");
     }
     Ok(())
 }
@@ -379,7 +377,7 @@ fn failure_note(ctx: &Ctx, step: &str, answer: &Output) -> String {
     );
     if refusal.is_some() {
         note.push_str(&format!(
-            "; macOS may have been told not to let this terminal administer the computer, and then it does not ask again, but {}",
+            "; macOS may be configured not to let this terminal administer the computer, and then it does not ask again, but {}",
             ask_again(ctx)
         ));
     }

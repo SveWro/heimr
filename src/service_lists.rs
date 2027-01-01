@@ -143,7 +143,7 @@ impl<'a> Place<'a> {
         let label = self.kind.label(self.name);
         match self.decided(ctx, doc, &ctx.above(layer)) {
             Some((above, lists)) => format!(
-                "{label}: {} still {} it and wins on this Mac; removing that would change what other Macs get. `--to here` changes what this Mac uses",
+                "{label}: {} still {} it and wins on this Mac; removing that would change what other Macs receive. `--to here` changes what this Mac uses",
                 above.label(),
                 if lists { "lists" } else { "excludes" }
             ),

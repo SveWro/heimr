@@ -832,7 +832,7 @@ fn undo_says_that_a_newer_run_is_back_already() {
         out.matches("back to").count() + out.matches("BACK TO").count(),
         1
     );
-    said("is already taken back");
+    said("is already reverted");
     said("Nothing done.");
 }
 
@@ -2163,7 +2163,7 @@ fn undo_in_an_area_switched_off_since() {
 #[test]
 fn undo_names_the_switch_that_keeps_an_entry() {
     let out = printed!("undo_in_an_area_switched_off_since");
-    let why = "left out: dev.t k: defaults is switched off for Air with [manage] defaults = false, so heimr leaves it alone";
+    let why = "left out: dev.t k: defaults is switched off for Air with [manage] defaults = false, so heimr leaves it unchanged";
     assert!(out.contains(why), "{out}");
     assert!(out.contains("undone 1"), "{out}");
     assert!(!out.contains("shows these entries"), "{out}");
@@ -2215,7 +2215,7 @@ fn words_scenario() {
 fn undo_says_what_it_takes_back_and_asks_first() {
     let out = printed!("words_scenario");
     for said in [
-        "terminal          2           0",
+        "terminal          2         0",
         "1 run recorded; heimr keeps the newest 10.",
         "dev.t k",
         "asked 2 Some(Integer(1))",
@@ -2224,7 +2224,7 @@ fn undo_says_what_it_takes_back_and_asks_first() {
         "missing true no recorded run of heimr apply changed nope",
         "Took back 2 of 2 changes.",
         "undone 0",
-        "No run of heimr apply with changes to take back is recorded on this Mac.",
+        "No run of heimr apply with changes to revert is recorded on this Mac.",
         "again 0",
     ] {
         assert!(out.contains(said), "{said}: {out}");

@@ -88,7 +88,7 @@ fn answers(sys: &dyn System, base: &Path) -> Vec<String> {
     ));
     out.push(format!("removed link {}", sys.remove(&at("link")).unwrap()));
     out.push(format!(
-        "target stays {}",
+        "target remains {}",
         sys.exists(&at("real/sub/more.txt"))
     ));
     out.push(format!("link gone {}", sys.is_dir(&at("link"))));

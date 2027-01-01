@@ -1,10 +1,10 @@
 # Commands
 
-This page lists every command and flag from heimr's own help pages.
-[Everyday use](everyday.md) shows the common ones at work.
+This page lists every command and flag, as shown by the help pages of heimr.
+Examples of the common ones are given in [Everyday use](everyday.md).
 
-These options work with every command, except `--project` and `--json`, whose
-lines say where they work:
+Every command accepts these options. The exceptions for `--project` and `--json`
+are stated in their descriptions:
 
 ```text
   --repo <DIR>      Repository with heimr.toml (default: HEIMR_REPO, then the
@@ -67,7 +67,7 @@ SEE ALSO
 ## heimr diff
 
 ```text
-The differing values in full, with the layer each entry lives in
+The differing values in full, with the layer of each entry
 
 USAGE
   heimr diff [OPTIONS] [AREA] [FILTER]...
@@ -145,7 +145,7 @@ OPTIONS
   --no-quit         Leave apps running whose values changed; they read the new
                     values when reopened
   --add-shell       Add a login shell from Homebrew to /etc/shells without
-                    asking; with --yes alone it stays out
+                    asking; with --yes alone it is not added
   -h, --help        Show this help
 
 EXAMPLES
@@ -164,7 +164,7 @@ SEE ALSO
 ## heimr undo
 
 ```text
-Take back what the last apply changed on this Mac
+Revert what the last apply changed on this Mac
 
 USAGE
   heimr undo [OPTIONS] [AREA] [FILTER]...
@@ -216,8 +216,8 @@ OPTIONS
   --to <LAYER>      Write into this layer: here (this Mac), shared (all Macs) or
                     profile:<name>
   --move            Also move entries that are already in sync into --to
-  -y, --yes         Write without asking which entries to take or which layer
-                    they go to
+  -y, --yes         Write without asking which entries to take or which layer to
+                    write them to
   --allow-text      Store the new lines of a file with references without
                     asking, even if a secret could be in there
   -h, --help        Show this help
@@ -237,8 +237,8 @@ SEE ALSO
 ## heimr upgrade
 
 ```text
-Upgrade outdated packages, extensions, Rust toolchains and heimr itself; asks
-first, and answering p lets you choose which
+Upgrade outdated packages, extensions, Rust toolchains and heimr itself after a
+confirmation; the answer p selects individual ones
 
 USAGE
   heimr upgrade [OPTIONS] [NAMES]...
@@ -248,7 +248,7 @@ ARGUMENTS
            has, and none means everything that is behind
 
 OPTIONS
-  --except <NAMES>  Leave these packages as they are, comma-separated
+  --except <NAMES>  Leave these packages unchanged, comma-separated
   -y, --yes         Do not ask before upgrading
   --no-quit         Leave apps running while Homebrew updates them
   -h, --help        Show this help
@@ -268,7 +268,7 @@ SEE ALSO
 ## heimr record
 
 ```text
-Snapshot every preference domain, wait while you change a setting, then list the
+Snapshot every preference domain, wait while a setting is changed, then list the
 keys that changed
 
 USAGE
@@ -294,8 +294,8 @@ SEE ALSO
 ## heimr search
 
 ```text
-Search Homebrew, the taps on this Mac, your own casks and the App Store, with
-source, publisher, repo and installed state
+Search Homebrew, the taps on this Mac, user-defined casks and the App Store,
+with source, publisher, repo and installed state
 
 USAGE
   heimr search [OPTIONS] <TEXT>
@@ -329,12 +329,12 @@ USAGE
   heimr add [OPTIONS] <NAME>
 
 ARGUMENTS
-  <NAME>  Formula, cask, tap or tool name; a cask of your own in Casks/ is
+  <NAME>  Formula, cask, tap or tool name; a user-defined cask in Casks/ is
           recognized
 
 OPTIONS
-  --type <KIND>     formula, cask, tap, vscode, cargo, go, npm or uv when the
-                    index cannot tell
+  --type <KIND>     formula, cask, tap, vscode, cargo, go, npm or uv, if the
+                    index does not determine the type
   --mas <ID>        App Store id; the name becomes the display name
   --to <LAYER>      Layer to write to: here, shared, profile:<name> or
                     machine:<name> (default: shared)
@@ -357,7 +357,7 @@ SEE ALSO
 ## heimr import
 
 ```text
-Take over the packages and services of a Brewfile into heimr.toml
+Import the packages and services of a Brewfile into heimr.toml
 
 USAGE
   heimr import [OPTIONS] [BREWFILE]
@@ -386,7 +386,7 @@ SEE ALSO
 ## heimr remove
 
 ```text
-Take a package out of heimr.toml without uninstalling it
+Remove a package from heimr.toml without uninstalling it
 
 USAGE
   heimr remove [OPTIONS] <NAME>
@@ -415,7 +415,7 @@ SEE ALSO
 ## heimr ignore
 
 ```text
-Put a package you installed on purpose on the ignore list
+Add a package that was installed intentionally to the ignore list
 
 USAGE
   heimr ignore [OPTIONS] <PACKAGE>...
@@ -443,7 +443,7 @@ SEE ALSO
 ## heimr unignore
 
 ```text
-Take a package off the ignore list
+Remove a package from the ignore list
 
 USAGE
   heimr unignore [OPTIONS] <PACKAGE>...
@@ -480,8 +480,8 @@ ARGUMENTS
             with --app the app's name, its domain or -
   <KEY>     The key, as defaults read shows it, or the name of the setting in
             the area
-  <VALUE>   The value; heimr types it like the Mac's value unless --type says
-            otherwise
+  <VALUE>   The value; heimr types it like the Mac's value unless --type
+            specifies otherwise
 
 OPTIONS
   --type <TYPE>      bool, int, float, string, date, data (Base64), list or dict
@@ -528,7 +528,7 @@ ARGUMENTS
 
 OPTIONS
   --host            Per-host key, as defaults -currentHost writes it
-  --app <NAME>      The key lives under [apps.<name>.values]
+  --app <NAME>      The key is stored under [apps.<name>.values]
   --to <LAYER>      Remove it from this layer only: here, shared, profile:<name>
                     or machine:<name> (default: every layer this Mac uses)
   -h, --help        Show this help
@@ -574,7 +574,7 @@ SEE ALSO
 ## heimr services
 
 ```text
-Services that start at login: those of Homebrew formulae and your own launch
+Services that start at login: those of Homebrew formulae and user-defined launch
 agents
 
 USAGE
@@ -585,9 +585,9 @@ OPTIONS
 
 COMMANDS
   list     The services of the repo and this Mac, with layer, state and program
-  add      List a service in the repo; heimr apply starts it now and at every
+  add      Add a service to the repo; heimr apply starts it now and at every
            login
-  remove   Take a service out of the repo; it keeps running without --stop
+  remove   Remove a service from the repo; it keeps running without --stop
   start    Start a service on this Mac, now and at every login
   stop     Stop a service on this Mac, now and at every login
   restart  Stop a service on this Mac and start it again
@@ -625,7 +625,7 @@ SEE ALSO
 ### heimr services add
 
 ```text
-List a service in the repo; heimr apply starts it now and at every login
+Add a service to the repo; heimr apply starts it now and at every login
 
 USAGE
   heimr services add [OPTIONS] <NAME>...
@@ -654,7 +654,7 @@ SEE ALSO
 ### heimr services remove
 
 ```text
-Take a service out of the repo; it keeps running without --stop
+Remove a service from the repo; it keeps running without --stop
 
 USAGE
   heimr services remove [OPTIONS] <NAME>...
@@ -760,7 +760,7 @@ SEE ALSO
 ## heimr default-app
 
 ```text
-The apps macOS opens web pages, mail, links and kinds of files with, in the repo
+Define in the repo which apps open web pages, mail, links and kinds of files
 
 USAGE
   heimr default-app [OPTIONS] <COMMAND>
@@ -770,8 +770,9 @@ OPTIONS
 
 COMMANDS
   list   The default apps of the repo and this Mac side by side, with layer
-  set    Say in the repo which app opens a kind; heimr apply changes this Mac
-  unset  Take a kind out of the repo; this Mac keeps the app it has
+  set    Specify in the repo which app opens a kind; heimr apply changes this
+         Mac
+  unset  Remove a kind from the repo; this Mac keeps the app it has
 
 EXAMPLES
   heimr default-app list
@@ -806,7 +807,7 @@ SEE ALSO
 ### heimr default-app set
 
 ```text
-Say in the repo which app opens a kind; heimr apply changes this Mac
+Specify in the repo which app opens a kind; heimr apply changes this Mac
 
 USAGE
   heimr default-app set [OPTIONS] <KIND> <APP>
@@ -835,7 +836,7 @@ SEE ALSO
 ### heimr default-app unset
 
 ```text
-Take a kind out of the repo; this Mac keeps the app it has
+Remove a kind from the repo; this Mac keeps the app it has
 
 USAGE
   heimr default-app unset [OPTIONS] <KIND>
@@ -1086,8 +1087,8 @@ OPTIONS
                         config the others need)
   --secret <REFERENCE>  Put this reference where its value is in the file, e.g.
                         op://Private/npm/token; repeatable
-  --plain               Store the file as it is, once you took out the secrets
-                        heimr had filled in for references
+  --plain               Store the file as it is; secrets that heimr filled in
+                        for references have to be removed from it first
   --allow-text          Store the new lines of a file with references without
                         asking, even if a secret could be in there
   --exclude <PATTERN>   Leave this out of a folder, e.g. lazy-lock.json or
@@ -1186,7 +1187,7 @@ ARGUMENTS
 OPTIONS
   --zap             Also remove casks' leftover files (brew uninstall --zap);
                     for an app installed by hand, the leftovers its cask names
-                    go to the Trash
+                    are moved to the Trash
   -y, --yes         Remove the packages; without it heimr only prints a preview
   -h, --help        Show this help
 
@@ -1280,7 +1281,7 @@ OPTIONS
 
 COMMANDS
   install    Install the pre-commit hook in this clone
-  uninstall  Remove heimr's hook; a hook of your own stays
+  uninstall  Remove heimr's hook; a user-defined hook remains
   status     Whether the hook is installed
 
 EXAMPLES
@@ -1313,7 +1314,7 @@ SEE ALSO
 ### heimr hook uninstall
 
 ```text
-Remove heimr's hook; a hook of your own stays
+Remove heimr's hook; a user-defined hook remains
 
 USAGE
   heimr hook uninstall [OPTIONS]
@@ -1352,7 +1353,7 @@ SEE ALSO
 ## heimr cask
 
 ```text
-Manage your own casks, with this repository as a Homebrew tap
+Manage user-defined casks, with this repository as a Homebrew tap
 
 USAGE
   heimr cask [OPTIONS] <COMMAND>
@@ -1361,8 +1362,8 @@ OPTIONS
   -h, --help        Show this help
 
 COMMANDS
-  list  Your own casks under Casks/, with version, checksum and where they are
-        listed
+  list  User-defined casks under Casks/, with version, checksum and where they
+        are listed
   pin   Fetch the official cask, pin it to a version, verify the download and
         add it to the layer given by --to
 
@@ -1378,7 +1379,8 @@ SEE ALSO
 ### heimr cask list
 
 ```text
-Your own casks under Casks/, with version, checksum and where they are listed
+User-defined casks under Casks/, with version, checksum and where they are
+listed
 
 USAGE
   heimr cask list [OPTIONS]
@@ -1474,20 +1476,20 @@ SEE ALSO
 ## heimr uninstall
 
 ```text
-Take heimr off this Mac: the agent, remote control, the Git hook, its notes,
-logs and keys; settings, packages, dotfiles and the repository stay
+Remove heimr from this Mac: the agent, remote control, the Git hook, its notes,
+logs and keys; settings, packages, dotfiles and the repository remain
 
 USAGE
   heimr uninstall [OPTIONS]
 
 OPTIONS
-  --dry-run         Show what would go and change nothing
+  --dry-run         Show what would be removed and change nothing
   --program         Remove the program too, the way it was installed: Homebrew,
                     Cargo or the installer
   --keys            Also delete the SSH keys heimr made on this Mac; without it
                     heimr asks
-  --all-projects    Every repository heimr looks after on this Mac
-  -y, --yes         Do not ask; the keys stay unless --keys is there
+  --all-projects    Every repository that heimr manages on this Mac
+  -y, --yes         Do not ask; the keys remain unless --keys is given
   -h, --help        Show this help
 
 EXAMPLES
@@ -1556,7 +1558,8 @@ SEE ALSO
 ## heimr projects
 
 ```text
-Name the repositories you control other Macs from, and pick one with --project
+Name the repositories from which other Macs are controlled, and select one with
+--project
 
 USAGE
   heimr projects [OPTIONS] <COMMAND>
@@ -1565,10 +1568,10 @@ OPTIONS
   -h, --help        Show this help
 
 COMMANDS
-  add          List the folder of a repository under a name
+  add          Register the folder of a repository under a name
   list         The projects of this Mac and its part in each
-  rename       List a project under another name; its folder stays where it is
-  remove       Take a project off the list; its folder stays
+  rename       List a project under another name; its folder remains where it is
+  remove       Remove a project from the list; its folder remains
   base         Give a project a base, the settings several projects share
   update-base  Copy the base into the projects and commit it there
 
@@ -1585,7 +1588,7 @@ SEE ALSO
 ### heimr projects add
 
 ```text
-List the folder of a repository under a name
+Register the folder of a repository under a name
 
 USAGE
   heimr projects add [OPTIONS] <PATH>
@@ -1633,7 +1636,7 @@ SEE ALSO
 ### heimr projects rename
 
 ```text
-List a project under another name; its folder stays where it is
+List a project under another name; its folder remains where it is
 
 USAGE
   heimr projects rename [OPTIONS] <OLD> <NEW>
@@ -1657,7 +1660,7 @@ SEE ALSO
 ### heimr projects remove
 
 ```text
-Take a project off the list; its folder stays
+Remove a project from the list; its folder remains
 
 USAGE
   heimr projects remove [OPTIONS] <NAME>
@@ -1686,11 +1689,11 @@ USAGE
 
 ARGUMENTS
   <PROJECT>  Name as heimr projects list shows it
-  [FOLDER]   Folder with a committed base.toml, in a Git repository of yours
+  [FOLDER]   Folder with a committed base.toml, in a Git repository on this Mac
 
 OPTIONS
-  --none            Take the base away, and remove base.toml from the project
-                    with a commit
+  --none            Remove the base, and remove base.toml from the project with
+                    a commit
   -y, --yes         With --none: commit without asking
   -h, --help        Show this help
 
@@ -1744,7 +1747,7 @@ COMMANDS
   add     Add a [machine] section for a Mac
   rename  Give a Mac another name, in heimr.toml, in the files folders and in
           what heimr keeps on this Mac
-  remove  Take the section of a Mac and its files folder out of the repository
+  remove  Remove the section of a Mac and its files folder from the repository
 
 EXAMPLES
   heimr machine list
@@ -1815,9 +1818,9 @@ ARGUMENTS
   <NEW>  New name
 
 OPTIONS
-  --follow          On the Mac that got the new name on another Mac: leave
-                    heimr.toml alone and take the name here
-  --keep            On the Mac that goes on under the old name: note that the
+  --follow          On a Mac whose new name was set on another Mac: leave
+                    heimr.toml unchanged and adopt the name here
+  --keep            On the Mac that continues under the old name: note that the
                     rename was for another one, and change nothing else
   -y, --yes         Rename without asking
   -h, --help        Show this help
@@ -1836,7 +1839,7 @@ SEE ALSO
 ### heimr machine remove
 
 ```text
-Take the section of a Mac and its files folder out of the repository
+Remove the section of a Mac and its files folder from the repository
 
 USAGE
   heimr machine remove [OPTIONS] <NAME>
@@ -1874,7 +1877,7 @@ COMMANDS
   add       Add an empty profile
   rename    Give a profile another name, also in the list of every Mac that uses
             it
-  remove    Take a profile and its files folder out of the repository
+  remove    Remove a profile and its files folder from the repository
   assign    Give a profile to one or more Macs
   unassign  Take a profile from one or more Macs
 
@@ -1958,7 +1961,7 @@ SEE ALSO
 ### heimr profile remove
 
 ```text
-Take a profile and its files folder out of the repository
+Remove a profile and its files folder from the repository
 
 USAGE
   heimr profile remove [OPTIONS] <NAME>
@@ -2095,7 +2098,7 @@ COMMANDS
   uninstall  Remove the LaunchAgent, and the background agent when there is one
   status     This Mac's policy and the last report
   key        Create a separate Git key for the agent, without a passphrase, and
-             show where it goes
+             show where it has to be added
   signers    Show the keys whose commits the agent applies, or stop trusting one
 
 EXAMPLES
@@ -2162,7 +2165,7 @@ OPTIONS
                            this call leaves out keeps its value from the last
                            install
   --background             Also install a LaunchDaemon that runs the agent as
-                           this account while nobody is logged in, e.g. after
+                           this account while no user is logged in, e.g. after
                            FileVault was unlocked over SSH; needs administrator
                            rights
   -h, --help               Show this help
@@ -2221,7 +2224,7 @@ SEE ALSO
 
 ```text
 Create a separate Git key for the agent, without a passphrase, and show where it
-goes
+has to be added
 
 USAGE
   heimr agent key [OPTIONS]
@@ -2247,8 +2250,8 @@ USAGE
   heimr agent signers [OPTIONS]
 
 OPTIONS
-  --remove <KEY>    Take this key off the list, given as its fingerprint, name,
-                    .pub file or key line
+  --remove <KEY>    Remove this key from the list, given as its fingerprint,
+                    name, .pub file or key line
   -y, --yes         Do not ask
   -h, --help        Show this help
 
@@ -2264,8 +2267,8 @@ SEE ALSO
 ## heimr fleet
 
 ```text
-Drive other Macs through signed requests in the repository or over SSH, and read
-their reports
+Control other Macs through signed requests in the repository or over SSH, and
+read their reports
 
 USAGE
   heimr fleet [OPTIONS] <COMMAND>
@@ -2274,23 +2277,23 @@ OPTIONS
   -h, --help        Show this help
 
 COMMANDS
-  add      Set up other Macs so this one can drive them: key, grant, agent,
+  add      Set up other Macs for control from this one: key, grant, agent,
            deploy key and trust
   remove   End the control of other Macs: trust, report branch, requests, deploy
            key and their sections
   key      Choose the key that signs requests from this Mac
   status   Status counts of every machine, from the reports in the repository
-  plan     What waits on each machine: changes to apply, conflicts and new
+  plan     What is pending on each machine: changes to apply, conflicts and new
            entries
-  doctor   Ask each machine for heimr doctor
+  doctor   Ask each machine to run heimr doctor
   apply    Ask each machine to apply what changed in the repo
   trust    Accept reports from a machine only when this key signed them; heimr
            remote status on that machine shows the key's fingerprint
   report   A table of every machine for a document or a spreadsheet, from the
            reports in the repository
-  rollout  Apply one commit in waves, and start the next only when the last went
-           well
-  undo     Take back the last run of heimr apply on each machine, as heimr undo
+  rollout  Apply one commit in waves, and start the next only if the last one
+           succeeded
+  undo     Revert the last run of heimr apply on each machine, as heimr undo
            does there
   upgrade  Ask each machine to upgrade its packages
   unlock   Unlock FileVault over SSH after a restart (Apple silicon, macOS 26,
@@ -2316,7 +2319,7 @@ SEE ALSO
 ### heimr fleet add
 
 ```text
-Set up other Macs so this one can drive them: key, grant, agent, deploy key and
+Set up other Macs for control from this one: key, grant, agent, deploy key and
 trust
 
 USAGE
@@ -2332,8 +2335,8 @@ OPTIONS
   --profile <NAMES>  Profiles to put in the [machine] section heimr writes for a
                      Mac not yet in heimr.toml
   --background       Also install the background agent there, which runs while
-                     nobody is logged in, e.g. after FileVault was unlocked over
-                     SSH; needs administrator rights there
+                     no user is logged in, e.g. after FileVault was unlocked
+                     over SSH; needs administrator rights there
   --ssh <ADDRESS>    How this Mac reaches it: user@host or an alias, written to
                      its [machine] section
   --key <KEY>        Key that signs requests: a public key line, a .pub file or
@@ -2341,9 +2344,9 @@ OPTIONS
   --mode <MODE>      read: plan and doctor; settings: also apply settings;
                      manage: also packages, services, default apps for mail and
                      links, files, Terminal and upgrade, at signed commits
-  --web <URL>        Web address of your Git host, for the page that takes
-                     deploy keys; heimr may also send your token for the Git
-                     host there
+  --web <URL>        Web address of the Git host, for the page on which deploy
+                     keys are added; the token for the Git host may also be sent
+                     there
   --direct           Also allow direct requests there: a key of this Mac that
                      can start nothing but heimr over SSH
   -h, --help         Show this help
@@ -2375,10 +2378,11 @@ OPTIONS
   --keep-section    Leave the [machine] section and its files in the repo
   --delete-key      Delete its deploy key even if it reports under another name
                     or another Mac uses the key
-  --key-deleted     Its deploy key is already deleted on the Git host; for a key
-                    heimr cannot look for there
-  --web <URL>       Web address of your Git host, for the page that takes deploy
-                    keys; heimr may also send your token for the Git host there
+  --key-deleted     Its deploy key is already deleted on the Git host; only for
+                    a key that heimr cannot check there
+  --web <URL>       Web address of the Git host, for the page on which deploy
+                    keys are added; the token for the Git host may also be sent
+                    there
   -y, --yes         Do not ask
   -h, --help        Show this help
 
@@ -2468,7 +2472,7 @@ SEE ALSO
 ### heimr fleet plan
 
 ```text
-What waits on each machine: changes to apply, conflicts and new entries
+What is pending on each machine: changes to apply, conflicts and new entries
 
 USAGE
   heimr fleet plan [OPTIONS] [MACHINE]...
@@ -2493,7 +2497,7 @@ OPTIONS
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -2512,7 +2516,7 @@ SEE ALSO
 ### heimr fleet doctor
 
 ```text
-Ask each machine for heimr doctor
+Ask each machine to run heimr doctor
 
 USAGE
   heimr fleet doctor [OPTIONS] [MACHINE]...
@@ -2535,7 +2539,7 @@ OPTIONS
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -2581,7 +2585,7 @@ OPTIONS
                         start the rest only when none of them failed; with
                         --direct, the rest needs a second signature (default: 0)
   --max-failures <N>    With --ssh or --direct: start no more machines once this
-                        many failed; with --direct, heimr goes in groups of
+                        many failed; with --direct, heimr proceeds in groups of
                         --parallel machines and signs once for each
   --sudo <HOW>          With --ssh, for settings that need root: each asks every
                         Mac for its password in turn, once takes one password
@@ -2590,7 +2594,7 @@ OPTIONS
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -2616,8 +2620,9 @@ USAGE
 
 ARGUMENTS
   <MACHINE>      The machine whose reports to trust
-  [FINGERPRINT]  The key to trust; without it heimr reads the key from the
-                 machine's report and asks you to compare
+  [FINGERPRINT]  The key to trust; without it heimr shows the fingerprint of the
+                 key from the machine's report and asks whether that machine
+                 shows the same one
 
 OPTIONS
   -h, --help        Show this help
@@ -2664,7 +2669,7 @@ SEE ALSO
 ### heimr fleet rollout
 
 ```text
-Apply one commit in waves, and start the next only when the last went well
+Apply one commit in waves, and start the next only if the last one succeeded
 
 USAGE
   heimr fleet rollout [OPTIONS] <COMMAND>
@@ -2725,7 +2730,7 @@ OPTIONS
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -2769,7 +2774,7 @@ USAGE
   heimr fleet rollout continue [OPTIONS]
 
 OPTIONS
-  --skip <MACHINES>     Go on without these machines of the last wave
+  --skip <MACHINES>     Continue without these machines of the last wave
   --retry               Ask the machines of the last wave that did not report
                         success again
   -y, --yes             Do not ask before the wave
@@ -2777,7 +2782,7 @@ OPTIONS
                         rollout
   --key <FILE>          SSH key that signs the requests, from now on in this
                         rollout
-  --expires <DURATION>  How long the requests stay valid, at most 7d, from now
+  --expires <DURATION>  How long the requests remain valid, at most 7d, from now
                         on in this rollout
   -h, --help            Show this help
 
@@ -2814,7 +2819,7 @@ SEE ALSO
 ### heimr fleet undo
 
 ```text
-Take back the last run of heimr apply on each machine, as heimr undo does there
+Revert the last run of heimr apply on each machine, as heimr undo does there
 
 USAGE
   heimr fleet undo [OPTIONS] [MACHINE]...
@@ -2828,15 +2833,14 @@ OPTIONS
   --except <NAMES>      Leave these machines out, written like --machines
   --profile <NAMES>     Every machine of these profiles, in addition to the ones
                         --machines names
-  -y, --yes             Do not ask; without a terminal nothing runs unless you
-                        give it
+  -y, --yes             Do not ask; required when there is no terminal
   --packages            Also remove packages that run installed; needs mode
                         manage there
   --areas <AREAS>       Only these areas, e.g. defaults,dock
-  --further             Go on with the run before it where the last one is taken
-                        back already
-  --ssh                 Run heimr undo --yes over SSH instead, which goes one
-                        run back each time; needs a full shell there
+  --further             Where the last run has already been reverted, revert the
+                        one before it
+  --ssh                 Run heimr undo --yes over SSH instead, which reverts one
+                        more run each time; needs a full shell there
   --direct              Send the signed request straight to the Mac over SSH,
                         with a key that opens nothing but heimr there; needs ssh
                         = "user@host" and heimr fleet add --direct
@@ -2846,13 +2850,13 @@ OPTIONS
                         start the rest only when none of them failed; with
                         --direct, the rest needs a second signature (default: 0)
   --max-failures <N>    With --ssh or --direct: start no more machines once this
-                        many failed; with --direct, heimr goes in groups of
+                        many failed; with --direct, heimr proceeds in groups of
                         --parallel machines and signs once for each
   --wait <SECONDS>      Wait this long for the answers; 0 sends and returns
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -2897,13 +2901,13 @@ OPTIONS
                         start the rest only when none of them failed; with
                         --direct, the rest needs a second signature (default: 0)
   --max-failures <N>    With --ssh or --direct: start no more machines once this
-                        many failed; with --direct, heimr goes in groups of
+                        many failed; with --direct, heimr proceeds in groups of
                         --parallel machines and signs once for each
   --wait <SECONDS>      Wait this long for the answers; 0 sends and returns
                         (default: 120)
   --key <FILE>          SSH key that signs the request (default: the key heimr
                         fleet key chose, then Git's user.signingkey)
-  --expires <DURATION>  How long the request stays valid, at most 7d (default:
+  --expires <DURATION>  How long the request remains valid, at most 7d (default:
                         24h)
   -h, --help            Show this help
 
@@ -3021,7 +3025,7 @@ USAGE
 
 OPTIONS
   --key <KEY>           Public key of the Mac that sends requests: a .pub file
-                        or the key line; without it heimr looks in the
+                        or the key line; without it heimr searches the
                         repository
   --mode <MODE>         read: plan and doctor; settings: also apply settings;
                         manage: also packages, services, default apps for mail
@@ -3029,16 +3033,16 @@ OPTIONS
                         commits
   --areas <AREAS>       Only these areas for apply, e.g. defaults,dock
   --for <DURATION>      Switch off automatically after this long, e.g. 2h or 7d
-  --poll <SECONDS>      Look for requests this often, 30 at least; 0 looks with
-                        each agent run (default: 60)
-  --web <URL>           Web address of your Git host, for the page that takes
-                        deploy keys; heimr may also send your token for the Git
-                        host there
+  --poll <SECONDS>      Interval between checks for requests, at least 30; with
+                        0, every run of the agent checks (default: 60)
+  --web <URL>           Web address of the Git host, for the page on which
+                        deploy keys are added; the token for the Git host may
+                        also be sent there
   --domains <PATTERNS>  Preference domains requests may write, e.g.
                         'com.apple.*,NSGlobalDomain,eu.exelban.Stats'; without
                         it heimr asks about the ones heimr.toml sets
-  --background          Also install the background agent, which runs while
-                        nobody is logged in; needs administrator rights
+  --background          Also install the background agent, which runs while no
+                        user is logged in; needs administrator rights
   -h, --help            Show this help
 
 EXAMPLES
@@ -3067,8 +3071,8 @@ OPTIONS
                     file or the key line; repeat for more
   --areas <AREAS>   Only these areas for apply, e.g. defaults,dock
   --for <DURATION>  Switch off automatically after this long, e.g. 2h or 7d
-  --poll <SECONDS>  Look for requests this often, 30 at least; 0 looks with each
-                    agent run (default: 60)
+  --poll <SECONDS>  Interval between checks for requests, at least 30; with 0,
+                    every run of the agent checks (default: 60)
   -h, --help        Show this help
 
 EXAMPLES
@@ -3093,8 +3097,8 @@ OPTIONS
   --forget-keys     Also delete the keys and the signer lines heimr made for
                     remote control
   -y, --yes         Delete them without asking
-  --without-report  Delete them even if the last report of this Mac can't get
-                    into the repository
+  --without-report  Delete them even if the last report of this Mac cannot be
+                    written to the repository
   -h, --help        Show this help
 
 EXAMPLES
@@ -3141,7 +3145,7 @@ OPTIONS
   -h, --help        Show this help
 
 COMMANDS
-  on   Allow a key in ~/.ssh/authorized_keys to hand signed requests to heimr
+  on   Allow a key in ~/.ssh/authorized_keys to pass signed requests to heimr
   off  Remove the lines heimr wrote to ~/.ssh/authorized_keys
 
 EXAMPLES
@@ -3157,7 +3161,7 @@ SEE ALSO
 #### heimr remote direct on
 
 ```text
-Allow a key in ~/.ssh/authorized_keys to hand signed requests to heimr
+Allow a key in ~/.ssh/authorized_keys to pass signed requests to heimr
 
 USAGE
   heimr remote direct on [OPTIONS] --key <KEY>
@@ -3165,8 +3169,8 @@ USAGE
 OPTIONS
   --key <KEY>         Public key that heimr fleet key --direct shows on the
                       other Mac: a .pub file or the key line
-  --from <ADDRESSES>  Take connections only from these addresses, e.g.
-                      192.0.2.7,198.51.100.0/24; names don't work
+  --from <ADDRESSES>  Accept connections only from these addresses, e.g.
+                      192.0.2.7,198.51.100.0/24; names are not accepted
   -h, --help          Show this help
 
 EXAMPLES
@@ -3236,7 +3240,7 @@ USAGE
   heimr headless on [OPTIONS]
 
 OPTIONS
-  --to <LAYER>            Where [headless] goes: here (default), shared or
+  --to <LAYER>            Layer for [headless]: here (default), shared or
                           profile:<name> for one of this Mac's profiles
   --auto-login <ACCOUNT>  Also log this account in automatically at startup;
                           only while FileVault is off
@@ -3264,8 +3268,8 @@ USAGE
 OPTIONS
   --to <LAYER>      The layer heimr headless on wrote to: here (default), shared
                     or profile:<name>
-  --forget          Only take [headless] out of the repo and drop the saved
-                    values; this Mac stays as it is
+  --forget          Only remove [headless] from the repo and drop the saved
+                    values; this Mac remains unchanged
   -y, --yes         With --forget, do not ask
   -h, --help        Show this help
 
@@ -3292,7 +3296,7 @@ OPTIONS
 
 COMMANDS
   on   Write the line for Touch ID to /etc/pam.d/sudo_local
-  off  Take the line for Touch ID out again; other lines stay
+  off  Remove the line for Touch ID again; other lines remain
 
 EXAMPLES
   heimr sudo on
@@ -3327,7 +3331,7 @@ SEE ALSO
 ### heimr sudo off
 
 ```text
-Take the line for Touch ID out again; other lines stay
+Remove the line for Touch ID again; other lines remain
 
 USAGE
   heimr sudo off [OPTIONS]

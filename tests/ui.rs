@@ -141,7 +141,7 @@ fn a_fitted_column_keeps_a_terminal_line_within_the_hard_limit() {
     let piped = Stream { tty: false, ..s };
     assert!(
         t.render(&piped)[1].ends_with(&long),
-        "a pipe gets the whole value"
+        "a pipe receives the whole value"
     );
 }
 
@@ -328,27 +328,27 @@ fn an_option_in_front_of_its_command_is_sent_behind_it() {
     for (args, what, wanted) in [
         (
             &["--yes", "apply"][..],
-            "× --yes goes after apply",
+            "× --yes has to follow apply",
             "heimr apply --yes",
         ),
         (
             &["-y", "prune", "jq"],
-            "× -y goes after prune",
+            "× -y has to follow prune",
             "heimr prune -y jq",
         ),
         (
             &["--all", "-q", "status", "dock"],
-            "× --all goes after status",
+            "× --all has to follow status",
             "heimr -q status --all dock",
         ),
         (
             &["--to", "here", "capture", "--yes"],
-            "× --to goes after capture",
+            "× --to has to follow capture",
             "heimr capture --to here --yes",
         ),
         (
             &["--machine", "Here", "fleet", "--ssh", "apply", "--yes"],
-            "× --ssh goes after fleet apply",
+            "× --ssh has to follow fleet apply",
             "heimr --machine Here fleet apply --ssh --yes",
         ),
     ] {
@@ -738,7 +738,7 @@ fn a_list_for_one_choice_takes_the_active_line() {
     p.press(Key::Down);
     assert_eq!(p.press(Key::Space), Step::Continue);
     assert_eq!(p.press(Key::All), Step::Continue);
-    assert_eq!(p.count(), 0, "nothing gets chosen on the side");
+    assert_eq!(p.count(), 0, "nothing receives chosen on the side");
     assert_eq!(p.pointed(), Some(1));
     assert_eq!(p.press(Key::Enter), Step::Done);
     assert_eq!(p.press(Key::Esc), Step::Cancel);
@@ -1027,7 +1027,7 @@ fn small_usage_cases_end_the_way_the_rest_does() {
     let (code, _, err) = heimr(&["unset", "a", "-x"], &[]);
     assert_eq!(code, 2, "{err}");
     assert!(
-        err.contains("a value that starts with - goes after --"),
+        err.contains("a value that starts with - has to follow --"),
         "{err}"
     );
     let (code, _, err) = heimr(

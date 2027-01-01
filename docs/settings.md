@@ -1,12 +1,13 @@
 # Settings
 
-macOS and its apps keep most settings as keys in preference files. heimr manages
-the keys you put into `heimr.toml` and writes them on every Mac.
+macOS and its apps store most settings as keys in preference files. heimr
+manages the keys that are listed in `heimr.toml` and writes them on every Mac.
 
 ## Find the key behind a switch
 
-`heimr record` watches while you change something. Here the path bar of the
-Finder was switched on during the recording:
+`heimr record` determines which keys change when a setting is changed. In the
+following example, the path bar of the Finder was switched on during the
+recording:
 
 ```console
 $ heimr record --domain com.apple.finder
@@ -17,13 +18,13 @@ $ heimr record --domain com.apple.finder
 ✓ Tracked 1 key in shared (all Macs).
 ```
 
-Without `--domain`, heimr
-[watches all preferences](getting-started.md#record-a-setting), which helps when
-you don't know where a setting belongs. `--wait 30` takes the second look after
-30 seconds instead of waiting for Return. `--no-prompt` only lists the changes,
-and `--to here` writes them for this Mac only.
+Without `--domain`, heimr [observes all
+preferences](getting-started.md#record-a-setting), which is useful if the
+domain of a setting is not known. With `--wait 30` the preferences are read for
+the second time after 30 seconds instead of after Return. `--no-prompt` only
+lists the changes, and `--to here` writes them for this Mac only.
 
-In `heimr.toml` the key then looks like this:
+In `heimr.toml` the key is stored as follows:
 
 ```toml
 [defaults."com.apple.finder"]
@@ -34,12 +35,13 @@ The path bar is the line at the bottom of a Finder window:
 
 ![A Finder window whose bottom line shows the path from Macintosh HD to the folder Website](images/finder-path-bar.png)
 
-The part in quotes is the domain, usually the name macOS uses for the app. Keys
-that apply everywhere are in `NSGlobalDomain`.
+The part in quotation marks is the domain, which is usually the identifier
+that macOS uses for the app. Keys that apply to all apps are stored in
+`NSGlobalDomain`.
 
-## Set a key you know
+## Set a known key
 
-This makes the Finder show the extensions of all file names:
+The following command makes the Finder show the extensions of all file names:
 
 ```console
 $ heimr set NSGlobalDomain AppleShowAllExtensions true --type bool
@@ -58,17 +60,18 @@ heimr apply restarts Finder, SystemUIServer and Control Center, so that these
 ~ Apply 1 change? y yes, n no (no) y
 ```
 
-`set` changes only the repository. heimr uses the type the Mac already has for
-the key. When the Mac has none, it uses the type of the value in `heimr.toml`.
-`--type` names another one: `bool`, `int`, `float`, `string`, [`date` or
-`data`](#dates-and-binary-data), [`list` or `dict`](#lists-and-tables). Some
-programs only read a value with the right type.
+`set` changes only the repository. heimr uses the type that the key already
+has on the Mac or, if the key does not exist there, the type of the value in
+`heimr.toml`. Another type is selected with `--type`, which accepts `bool`,
+`int`, `float`, `string`, [`date` or `data`](#dates-and-binary-data), and
+[`list` or `dict`](#lists-and-tables). The type is relevant because some
+programs only read a value of the expected type.
 
 With `--to here`, the value applies to this Mac alone.
 
 ## After a change on the Mac
 
-When someone changes a managed setting, `status` shows it:
+If a managed setting is changed on the Mac, `status` reports it:
 
 ```console
 $ heimr status defaults
@@ -79,7 +82,7 @@ defaults  com.apple.finder ShowPathbar  capture  mac false, repo true
   ("heimr capture defaults" takes this Mac's side where the Mac changed)
 ```
 
-Keep the change or put the old value back:
+The change is either written to the repository or reverted:
 
 ```bash
 heimr capture defaults com.apple.finder/ShowPathbar
@@ -88,42 +91,45 @@ heimr apply defaults com.apple.finder/ShowPathbar
 
 ## Go back to the factory setting
 
-Two commands end the management of a key, and they differ in what happens to the
+Two commands end the management of a key. They differ in their effect on the
 value:
 
 | Command | In the repository | On the Mac |
 |---|---|---|
-| `heimr unset com.apple.finder ShowStatusBar` | the key is gone | the value stays |
-| `heimr reset com.apple.finder ShowStatusBar` | the key must be absent | `heimr apply` deletes it, and the factory setting applies |
+| `heimr unset com.apple.finder ShowStatusBar` | the key is removed | the value is kept |
+| `heimr reset com.apple.finder ShowStatusBar` | the key is required to be absent | `heimr apply` deletes the key, and the factory setting applies |
 
-A reset is a line of its own:
+A reset is stored as a separate line:
 
 ```toml
 [defaults_reset]
 "com.apple.finder" = ["ShowStatusBar"]
 ```
 
-A key can't have both a reset and a value under `[apps.<name>.values]`. `reset`
-takes the value out of the layer it writes to, and when another layer holds one
-it changes nothing and names the `heimr unset` command for it.
+A key cannot have both a reset and a value under `[apps.<name>.values]`.
+`reset` removes the value from the layer to which it writes. If another layer
+contains a value, nothing is changed, and the `heimr unset` command for that
+layer is shown.
 
-The same goes for the keys behind [`[appearance]`](appearance.md#dark-mode-and-colors).
-If another layer sets the color or the scroll bars, `reset` names the
-`heimr set appearance` command that stores the factory setting instead.
+The same restriction applies to the keys behind
+[`[appearance]`](appearance.md#dark-mode-and-colors). If another layer sets
+the color or the scroll bars, `reset` shows the `heimr set appearance` command
+that stores the factory setting instead.
 
 ## Apps that keep settings in memory
 
-Some apps read their settings only when they start and write them back when they
-quit. A value written in between is lost. The keys of such an app belong in an
-`[apps]` section, and `--app` puts them there:
+Some apps read their settings only when they start and write them back when
+they quit, so that a value written in the meantime is lost. The keys of such
+an app are therefore stored in an `[apps]` section, which is selected with
+`--app`:
 
 ```bash
 heimr set Stats CPU_state true --app Stats --type bool
 ```
 
-The first time, this also creates the section. heimr looks for the app in
-`/Applications`, `~/Applications` and `/System/Applications`, reads its identifier
-and takes it as the domain:
+On first use, this command also creates the section. heimr searches for the
+app in `/Applications`, `~/Applications` and `/System/Applications`, reads its
+identifier and uses it as the domain:
 
 ```toml
 [apps.Stats]
@@ -133,11 +139,12 @@ domain = "eu.exelban.Stats"
 CPU_state = true
 ```
 
-If the app runs under another name, heimr adds a line `process` with it. When two
-apps have the same name, heimr asks which one you mean, and without a terminal it
-stops and names both. `--domain` gives the domain yourself, for an app that isn't
-installed here or one that keeps its settings somewhere else. Add `launch = true`
-by hand if heimr should also start the app when it isn't running.
+If the process of the app has a different name, heimr adds a line `process`
+with this name. If two apps have the same name, heimr asks which one is meant,
+and without a terminal it stops and lists both. The domain can be given
+explicitly with `--domain`, for example if the app is not installed on this
+Mac or stores its settings elsewhere. If heimr should also start the app when
+it is not running, `launch = true` has to be added by hand.
 
 ```console
 $ heimr apply apps
@@ -145,28 +152,30 @@ AREA  ENTRY            CHANGE
 apps  Stats CPU_state  defaults write eu.exelban.Stats CPU_state -bool true, then restart Stats
 ```
 
-heimr writes the values and restarts the app right away, so that it reads them.
-Some apps save their old values when they quit. Between the end and the new
-start heimr therefore writes the values once more, also those of earlier runs
-that were still in place. With `launch = true`, heimr finds the app to start by
-the name of the process or by the domain, which for most apps is also the
-identifier of the app. Terminals are never restarted.
+heimr writes the values and restarts the app immediately so that it reads them.
+Since some apps save their old values when they quit, heimr writes the values
+once more after the app has quit and before it is started again, including
+those of earlier runs that were still in place. With `launch = true`, the app
+to start is found by the name of the process or by the domain, which for most
+apps is also the identifier. Terminals are never restarted.
 
 A reset in the domain of such an app restarts it as well. An app that is still
-running after ten seconds isn't opened again, and heimr tells you so.
+running after ten seconds is not opened again, and heimr reports this.
 
 With `--no-quit`, and when the [agent](agent.md) applies the change, the app
-keeps running. If it saves its old values when you quit it yourself,
-`heimr status` shows them as changed on this Mac, and `heimr apply --all` writes
-yours again.
+continues to run. If it saves its old values when it is quit later, `heimr
+status` shows them as changed on this Mac, and `heimr apply --all` writes the
+values of the repository again.
 
-`defaults domains` in a terminal lists the domains of all apps.
+The domains of all apps are listed by running `defaults domains` in a
+terminal.
 
 ## Take over a whole domain
 
-The keyboard shortcuts of macOS are one large nested value, so picking single
-keys is hard. heimr can keep such a domain as a file. Add a line for it and
-capture it:
+The keyboard shortcuts of macOS are stored as one large nested value, so it is
+not practical to manage its keys individually. heimr can manage such a domain
+as a file. This requires a line for the domain, which has to be added by hand,
+and a first `heimr capture`:
 
 ```toml
 [defaults_whole]
@@ -177,40 +186,44 @@ capture it:
 heimr capture defaults com.apple.symbolichotkeys
 ```
 
-From then on every change to the domain shows up in `status`, also one a program
-made for itself. Use this only for domains that hold nothing but settings.
-`heimr check` and `heimr commit` stop when the file holds a private key or a
-token heimr recognizes. Then take the domain out of `[defaults_whole]` and keep
-the settings you need under `[defaults]`.
+Afterwards every change to the domain is shown by `status`, including changes
+that a program makes for its own purposes. This method is therefore suitable
+only for domains that contain nothing but settings. `heimr check` and `heimr
+commit` stop if the file contains a private key or a token that heimr
+recognizes. In this case the domain has to be removed from `[defaults_whole]`,
+and the required settings have to be listed individually under `[defaults]`.
 
-`heimr apply` imports the file and then deletes the keys that are on this Mac
-and not in the file. `heimr plan` names them, and so does `apply` before it asks.
-When the file is empty, `apply` changes nothing in the domain.
+`heimr apply` imports the file and then deletes the keys that exist on this
+Mac but not in the file. These keys are listed by `heimr plan`, and by `apply`
+before it asks for confirmation. If the file is empty, `apply` changes nothing
+in the domain.
 
-A Mac that has no settings in the domain leaves the file alone when you capture.
-`--to here` or `--to shared` records that the domain is empty. If the file isn't
-in the repository yet either, heimr doesn't write one. An app has to run once
-before its domain has any settings.
+If a Mac has no settings in the domain, `capture` does not change the file,
+unless the domain is recorded as empty with `--to here` or `--to shared`. If
+the file does not exist in the repository either, none is written. The domain
+of an app contains settings only after the app has been run once.
 
-Single keys of such a domain can't be tracked beside the file. `heimr set`,
-`heimr reset` and `heimr record` refuse them.
+Single keys of such a domain cannot be managed in addition to the file, and
+are refused by `heimr set`, `heimr reset` and `heimr record`.
 
 ## Settings per computer
 
-macOS keeps a few settings separately for each computer, such as some of the
-trackpad. `defaults` reads them with `-currentHost`, and heimr with `--host`:
+macOS stores a few settings separately for each computer, for example some of
+the trackpad settings. `defaults` reads and writes them with the option
+`-currentHost`, and heimr with `--host`:
 
 ```bash
 heimr set NSGlobalDomain com.apple.trackpad.scrollBehavior 2 --host --type int
 ```
 
-They are in `[defaults_host."NSGlobalDomain"]`. `heimr unset` and `heimr reset`
-take `--host` as well. Such a reset goes to `[defaults_host_reset]`, which heimr
-knows since 0.4.0, so the command also raises
+These keys are stored in `[defaults_host."NSGlobalDomain"]`. `heimr unset` and
+`heimr reset` accept `--host` as well. Such a reset is stored in
+`[defaults_host_reset]`, which has been supported since heimr 0.4.0, and
+therefore the command also raises
 [`requires`](config.md#sections-for-the-whole-repository) in `heimr.toml`.
 
-When `heimr status`, `capture` or `apply` should take only such a key, put `host:`
-before its name:
+To restrict `heimr status`, `capture` or `apply` to such a key, its name is
+prefixed with `host:`:
 
 ```bash
 heimr capture defaults host:NSGlobalDomain/com.apple.trackpad.scrollBehavior
@@ -218,24 +231,24 @@ heimr capture defaults host:NSGlobalDomain/com.apple.trackpad.scrollBehavior
 
 ## Lists and tables
 
-A list or a table is given as JSON, in single quotes so that the shell leaves it
-alone:
+A list or a table is given as JSON. It has to be enclosed in single quotation
+marks, so that the shell does not interpret it:
 
 ```bash
 heimr set com.example.editor recentColors '["red", "blue"]' --type list
 heimr set com.example.editor window '{"width": 800, "zoom": 1.5}' --type dict
 ```
 
-heimr writes them as TOML. The new value replaces the whole list or table, and
-comments stay beside the entries that stay. `1` is a whole number and `1.0` a
-decimal one. JSON has no dates and no binary data, so inside the value they are
-written as `{"date": "2026-12-24T08:30:00Z"}` and `{"base64": "AP8Q"}`. heimr
-refuses `null` and numbers above 9223372036854775807, because `heimr.toml` can't
-hold them. When the Mac already has a list or a table for the key, you can leave
-out `--type`.
+heimr stores them as TOML. The new value replaces the whole list or table,
+while the comments next to retained entries are kept. `1` is an integer and
+`1.0` a floating-point number. Since JSON has neither dates nor binary data,
+these are written as `{"date": "2026-12-24T08:30:00Z"}` and `{"base64":
+"AP8Q"}`. `null` and numbers above 9223372036854775807 are refused, because
+`heimr.toml` cannot represent them. If the Mac already has a list or a table
+for the key, `--type` can be omitted.
 
-To take over what the Mac has, add an empty one by hand and let heimr fill it
-in:
+To take over the existing value of the Mac, an empty one is added by hand,
+which heimr then fills in:
 
 ```toml
 [defaults."com.example.editor"]
@@ -246,13 +259,13 @@ recentColors = []
 heimr capture defaults com.example.editor/recentColors
 ```
 
-For the value of an app, the empty line goes under `[apps.<name>.values]`, and
-`heimr capture apps <name>/<key>` fills it in.
+For the value of an app, the empty line belongs under `[apps.<name>.values]`,
+and `heimr capture apps <name>/<key>` fills it in.
 
 ## Dates and binary data
 
-A date has a time and ends in `Z`, which stands for UTC. Binary data is a small
-table with the bytes in Base64:
+A date contains a time and ends in `Z`, which denotes UTC. Binary data is
+represented by a table with the bytes in Base64:
 
 ```toml
 [defaults."com.example.editor"]
@@ -260,65 +273,71 @@ trialStart = 2026-12-24T08:30:00Z
 accentColor = { base64 = "AP8Q" }
 ```
 
-Both work in `[defaults]`, `[defaults_host]` and the values of an app, also
-inside lists and tables. `heimr capture` writes them in this form, and
-`heimr set` takes them with a type:
+Both are supported in `[defaults]`, in `[defaults_host]` and in the values of
+an app, including inside lists and tables. `heimr capture` writes them in this
+form, and `heimr set` accepts them together with a type:
 
 ```bash
 heimr set com.example.editor trialStart 2026-12-24T08:30:00Z --type date
 heimr set com.example.editor accentColor AP8Q --type data
 ```
 
-A date with an offset, such as `2026-12-24T09:30:00+01:00`, is the same moment
-and works too. `heimr check` refuses a date without a time, a time without a time
-zone, fractions of a second and a leap second such as `23:59:60`, because a Mac
-would have to guess or round them.
+A date with an offset, such as `2026-12-24T09:30:00+01:00`, denotes the same
+moment and is accepted as well. `heimr check` refuses a date without a time, a
+time without a time zone, fractions of a second, and a leap second such as
+`23:59:60`, because these values would have to be guessed or rounded.
 
-Tables show binary data by its size. Up to eight bytes appear as digits, as in
-`<3 bytes 00ff10>`. Anything longer gets the start of its checksum, so that two
-values of the same length can be told apart.
+In the output of heimr, binary data is represented by its size. Values of up to
+eight bytes are also shown in hexadecimal digits, as in `<3 bytes 00ff10>`. For
+longer values the beginning of the checksum is shown, so that two values of the
+same length can be distinguished.
 
-One value can hold up to 64 KiB of binary data. A larger one belongs in a
-[whole domain](#take-over-a-whole-domain). The same goes for whole numbers above
-9223372036854775807 and for a table whose only key is `base64` and holds a text,
-since heimr would read that as binary data.
+A single value can contain up to 64 KiB of binary data. A larger one has to be
+stored in a [whole domain](#take-over-a-whole-domain). The same applies to
+integers above 9223372036854775807, and to a table that has `base64` as its
+only key and a text as its value, since heimr would interpret such a table as
+binary data.
 
-A lot of the binary data in preferences isn't a setting. Apps keep bookmarks of
-opened folders there, places of windows and caches. `heimr record` leaves out
-what looks like one of these, binary data over 4 KiB and a date within an hour of
-now, which is usually the time of the last run.
+Much of the binary data in preferences is not a setting. Apps use it for
+bookmarks of opened folders, positions of windows and caches. `heimr record`
+therefore omits values that appear to be of this kind, binary data above 4
+KiB, and dates within one hour of the present, which usually denote the time
+of the last run.
 
-heimr can read dates and binary data since version 0.4.0. An older one stops at a
-date and writes binary data to the Mac as a table. That is why `heimr set`,
-`heimr capture` and `heimr record` also name the version in the repository when
-they store one of these values:
+Dates and binary data have been supported since heimr 0.4.0. An older version
+stops at a date and writes binary data to the Mac as a table. For this reason
+`heimr set`, `heimr capture` and `heimr record` also store the required
+version in the repository when they write such a value:
 
 ```toml
 [heimr]
 requires = "0.4.0"
 ```
 
-An older heimr then applies nothing until it is updated. Add these lines
-yourself if you write such a value into `heimr.toml` by hand.
+An older version then applies nothing until it has been updated. If such a
+value is entered in `heimr.toml` by hand, these lines have to be added by hand
+as well.
 
 ## When a change takes effect
 
-`heimr apply` restarts the Dock, the Finder or the menu bar when one of their
-settings changes. The background agent restarts only the Dock, also for a
-request from another Mac. Other apps often notice a new value the next time they
-open. A few settings need a new login.
+`heimr apply` restarts the Dock, the Finder or the menu bar if one of their
+settings has changed. The background agent restarts only the Dock, even when it
+carries out a request from another Mac. Other apps often read a new value only
+when they are next opened. A few settings require a new login.
 
-System Settings also has switches that aren't preferences, such as those for the
-network, users or Privacy & Security. heimr doesn't change these.
+System Settings also contains switches that are not preferences, such as those
+for the network, for users, or under Privacy & Security. heimr does not change
+them.
 
-The size and behavior of the Dock are described under [The
-Dock](dock.md#size-position-and-hiding), and dark mode and colors under
+The size and the behavior of the Dock are described in [The
+Dock](dock.md#size-position-and-hiding), and dark mode and colors in
 [Appearance and desktop](appearance.md).
 
 ## Login items
 
-`heimr login-items` shows which apps open at login and which programs macOS lets
-run in the background, with the developer and whether each is switched on:
+`heimr login-items` lists the apps that open at login and the programs that
+macOS allows to run in the background, together with the developer and the
+state of each entry:
 
 ```console
 $ heimr login-items
@@ -327,17 +346,19 @@ Harbor      Harbor Labs  at login    on     com.example.harbor
 HarborMenu  Harbor Labs  background  off    com.example.harbor.menu
 ```
 
-macOS gives this list only to an administrator, so heimr asks for your password
-or Touch ID first. In a script or in the background agent nobody can answer, and
-heimr stops with exit code 2. `--json` prints the list for a script that you
-start in a terminal.
+macOS provides this list only to an administrator, and heimr therefore asks
+for the password or Touch ID first. In a script or in the background agent
+this question cannot be answered, and heimr stops with exit code 2. `--json`
+prints the list for a script that is started in a terminal.
 
-heimr only shows login items, and nothing about them goes into `heimr.toml`.
-Switch them on or off in System Settings under General, Login Items & Extensions.
-The list comes from `sfltool`, a tool of macOS whose output Apple doesn't
-document. When heimr doesn't recognize it, it says so and shows nothing.
+Login items are only displayed, and nothing about them is stored in
+`heimr.toml`. They are switched on or off in System Settings under General,
+Login Items & Extensions. The list originates from `sfltool`, a tool of macOS
+whose output format is not documented by Apple. If heimr does not recognize
+the format, it reports this and shows no list.
 
-Every program chooses its own name, and `sfltool` prints it as it is. heimr
-refuses a list in which a name breaks the usual order of the lines, but a name
-made with care can still hide an entry or show a wrong developer. If an entry
-looks odd, compare it with System Settings.
+Every program chooses its own name, which `sfltool` prints without
+modification. heimr refuses a list in which a name breaks the usual order of
+the lines. However, a carefully constructed name could still hide an entry or
+show a wrong developer. An unusual entry should therefore be compared with
+System Settings.

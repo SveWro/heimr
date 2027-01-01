@@ -1,20 +1,22 @@
 # Contributing to heimr
 
-I maintain heimr on my own and read every pull request myself. A fix can go
-straight to a pull request. For anything bigger, like a new command or a new
-key in `heimr.toml`, please open an issue first, so we can agree on the idea
-before you spend time on the code.
+I maintain heimr alone and read every pull request myself. A correction can be
+submitted as a pull request directly. Larger changes, such as a new command or
+a new key in `heimr.toml`, should be discussed in an issue first, so that the
+design is agreed upon before the code is written.
 
-heimr only runs on macOS, and it has to work on Macs and repositories I have
-never seen. A change that only helps one particular setup won't be
-merged.
+heimr runs only on macOS and has to work on Macs and repositories that I do
+not know. A change that is useful for only one particular setup is therefore
+not merged.
 
 Contributions are accepted under the license of heimr itself, GPL-3.0-only.
 
-## Before you push
+## Before the push
 
-CI checks the same on every pull request and also runs `cargo package --locked`,
-so run these three first:
+The following commands should be run before a pull request is opened. CI runs
+the same checks on every pull request, and additionally `cargo package
+--locked`. The following commands should be run before a pull request is
+opened:
 
 ```bash
 cargo fmt
@@ -22,8 +24,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-If you added or updated a dependency, regenerate `THIRD-PARTY-NOTICES` and
-commit it with your change:
+If a dependency was added or updated, `THIRD-PARTY-NOTICES` has to be
+regenerated and committed together with the change:
 
 ```bash
 HEIMR_WRITE_NOTICES=1 cargo test --test third_party
@@ -31,29 +33,30 @@ HEIMR_WRITE_NOTICES=1 cargo test --test third_party
 
 ## Code
 
-Read the code next to your change and write it the same way. Some rules here
+New code should follow the style of the surrounding code. Some of the rules
 are stricter than in most Rust projects:
 
-- There are no comments in the source, doc comments included. If a block
-  needs explaining, move it into a function whose name explains it.
-- `clippy.toml` limits a function to 60 lines, five parameters and one
-  `bool`. When you need a second flag, use an enum or a small options struct.
-- `unwrap` and `expect` belong in tests. Elsewhere they are only allowed
-  where the line before rules out the failure.
-- External programs run through the `System` trait, with the arguments as a
-  list. Never put data into a shell command string.
-- All output goes through `src/ui.rs` and follows
-  [docs/output-design.md](docs/output-design.md). Output from Homebrew, `mas`,
-  cargo or Git goes to the log, and heimr prints its own lines about it.
-- An error the user will see is a `ui::Failure`. It says what went wrong and
-  why, and names the command that helps if there is one.
-- `unsafe` is only for `libc` calls that have no safe wrapper, in a block as
-  small as possible.
+- The source contains no comments, including doc comments. A block that
+  requires an explanation is moved into a function with a descriptive name.
+- `clippy.toml` limits a function to 60 lines, five parameters and one `bool`.
+  If a second flag is required, an enum or a small options struct is used.
+- `unwrap` and `expect` are restricted to tests. Elsewhere they are allowed
+  only if the preceding line excludes the failure.
+- External programs are run through the `System` trait, with the arguments as
+  a list. Data must never be inserted into a shell command string.
+- All output is written by `src/ui.rs` and follows
+  [docs/output-design.md](docs/output-design.md). The output of Homebrew,
+  `mas`, cargo or Git is written to the log, and heimr prints separate lines
+  about it.
+- An error that is shown to the user is a `ui::Failure`. It states what failed
+  and why, and the command that resolves the problem, if there is one.
+- `unsafe` is used only for `libc` calls without a safe wrapper, in a block
+  that is as small as possible.
 
-A new key in `heimr.toml` needs a check in `heimr check`, a row in
-[docs/config.md](docs/config.md) and an example in `examples/heimr.toml`.
-New commands and flags need help text with examples that actually run. Write
-[docs/commands.md](docs/commands.md) again afterwards:
+A new key in `heimr.toml` requires a check in `heimr check`, a row in
+[docs/config.md](docs/config.md) and an example in `examples/heimr.toml`. New
+commands and options require a help text with examples that can be run.
+Afterwards [docs/commands.md](docs/commands.md) has to be regenerated:
 
 ```bash
 HEIMR_WRITE_COMMANDS=1 cargo test --test command_reference
@@ -61,63 +64,66 @@ HEIMR_WRITE_COMMANDS=1 cargo test --test command_reference
 
 ## Safety
 
-heimr changes real Macs, so a pull request has to keep a few things true.
+Since heimr changes the configuration of Macs that are in use, every pull
+request has to preserve the following properties.
 
-In a terminal, heimr shows what it is about to change before it changes
-anything, and it only removes things on an explicit command. It asks questions only in a
-terminal. Without one it asks nothing, exits with code 2 and names the flag
-that answers the question. The background agent and requests from other
-Macs never do more than a run in a terminal would, and neither of them uses
-`sudo`. In a terminal, heimr asks for administrator rights right before the
-step that needs them and says what for.
+In a terminal, heimr shows the intended changes before they are made, and
+removes something only on an explicit command. Questions are asked only in a
+terminal. Without one, heimr exits with code 2 and shows the option that
+answers the question. The background agent and requests from other Macs never
+have more rights than a run in a terminal, and neither of them uses `sudo`. In
+a terminal, administrator rights are requested immediately before the step
+that requires them, together with the purpose.
 
-Paths from the repository stay inside the repository, paths on the Mac stay
-inside the home folder, and symbolic links don't lead out of either. Text
-that comes from another tool or from the repository goes through
-`ui::sanitize` before it is shown. heimr doesn't open ports or send
+Paths from the repository remain inside the repository, paths on the Mac
+remain inside the home folder, and symbolic links that lead out of either are
+not followed. Text from another tool or from the repository is passed through
+`ui::sanitize` before it is shown. heimr opens no ports and sends no
 telemetry.
 
 ## Tests
 
-Every change in behavior needs a test. For a bug fix, write the test first
-and make sure it fails without the fix. When you add a new check, break the
-code on purpose once, watch the test fail and put the code back. Mention in
-the pull request which line you broke.
+Every change in behavior requires a test. For a correction, the test is written
+first and has to fail without the correction. For a new check, the code is
+broken intentionally once to verify that the test fails, and is then restored.
+The pull request should state which line was broken for this purpose.
 
-Tests run against `FakeSystem` and never touch the real Mac. The few that need
-real tools live in `*_live.rs` files. They work in a temporary folder with
-`HEIMR_HOME`, `--repo` and `--state`, and put stand-ins for `ssh`,
-`launchctl`, `open` and `pbcopy` first in the `PATH`. `tests/setup_live.rs`
-shows how.
+Tests use `FakeSystem` and never access the real Mac. The few tests that
+require real tools are located in `*_live.rs` files. They work in a temporary
+folder with `HEIMR_HOME`, `--repo` and `--state`, and place substitutes for
+`ssh`, `launchctl`, `open` and `pbcopy` first in the `PATH`. An example is
+`tests/setup_live.rs`.
 
-A test's name describes the behavior it checks, for example
-`a_linked_name_is_a_terminal_link_only_in_a_colored_terminal`. Use made-up
-names for machines and hosts, such as `Air`, `Mini` or `git.example`. Tests
-go into the folder for their topic under `tests/`, and shared helpers live in
-`tests/support/mod.rs`.
+The name of a test describes the behavior that is checked, for example
+`a_linked_name_is_a_terminal_link_only_in_a_colored_terminal`. Machines and
+hosts have fictitious names, such as `Air`, `Mini` or `git.example`. Tests are
+placed in the folder for their topic under `tests/`, and shared helpers are
+located in `tests/support/mod.rs`.
 
 ## Writing
 
-Messages, help text and documentation are in plain American English. Say
-what happened and what the user can do next, in the tone of the messages
-that are already there. Please leave out emoji, exclamation marks and
-marketing words. The README stays short, and longer explanations go into
-`docs/`.
+Messages, help texts and documentation are written in plain American English. A
+message states what happened and which action is possible next, in the style of
+the existing messages. The documentation does not address the reader directly
+and gives the reason for a restriction where it is not evident. The README is
+kept short, and longer explanations are placed in `docs/`.
 
 ## Commits and pull requests
 
-Keep each pull request to one topic, and send a refactor separately from a
-change in behavior. A commit message is one line in the imperative, like
-"Link search results to their pages", without a prefix such as `feat:`.
+Each pull request should be limited to one topic, and a refactoring should be
+separated from a change in behavior. A commit message is one line in the
+imperative, such as "Link search results to their pages", without a prefix
+such as `feat:`.
 
-If users will notice the change, add a line under `[Unreleased]` in
-`CHANGELOG.md`, and update the docs and help text in the same pull request.
-Please don't change the version number; I do that when I make a release.
+If a change is visible to users, a line is added under `[Unreleased]` in
+`CHANGELOG.md`, and the documentation and the help text are updated in the
+same pull request. The version number should not be changed, since I set it
+for each release.
 
 ## Dependencies
 
-Explain in the pull request why a new crate is needed, and prefer the
-standard library or a crate heimr already uses when either can do the job.
-Every crate that ends up in the binary has to be available under the MIT
-license, which `tests/third_party.rs` checks. `Cargo.lock` is committed, so
-use `--locked` with cargo.
+The pull request should state why a new crate is required. The standard
+library or a crate that heimr already uses is preferred if it is sufficient.
+Every crate in the binary has to be available under the MIT license, which is
+checked by `tests/third_party.rs`. Since `Cargo.lock` is committed, cargo
+should be used with `--locked`.

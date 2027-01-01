@@ -17,8 +17,8 @@ pub struct DefaultApps;
 
 pub const SECTION: &str = "default_apps";
 pub const NO_SESSION: &str =
-    "nobody of this account is logged in at the screen, and macOS keeps default apps for the login session";
-pub const AT_THE_SCREEN: &str = "macOS asks a person at the screen of that Mac first";
+    "this account is not logged in at the screen, and macOS keeps default apps for the login session";
+pub const AT_THE_SCREEN: &str = "macOS asks a user at the screen of that Mac first";
 pub const OVER_SSH: &str = "macOS asks about it at the screen of this Mac, and this is a connection over SSH; run heimr apply default_apps in a terminal there";
 const APPLY: &str = "heimr apply default_apps";
 const UNDO: &str = "heimr undo default_apps";
@@ -55,7 +55,7 @@ fn may_be_asked(ctx: &Ctx) -> Result<(), &'static str> {
         return Err(OVER_SSH);
     }
     if !ctx.terminal {
-        return Err("macOS asks about it at the screen, so it needs a person who runs heimr apply default_apps in a terminal");
+        return Err("macOS asks about it at the screen, so it needs a user who runs heimr apply default_apps in a terminal");
     }
     Ok(())
 }
@@ -129,7 +129,7 @@ fn may_be_one(a: &str, b: &str) -> bool {
 }
 
 fn unknown_type(kind: &Kind) -> String {
-    format!("no app on this Mac says that it knows the type {kind}")
+    format!("no app on this Mac declares support for the type {kind}")
 }
 
 fn value(app: &App) -> Val {
@@ -393,7 +393,7 @@ fn wait(ctx: &Ctx, kind: &Kind, app: &App, before: u64) -> Result<Outcome, Strin
         return Ok(Outcome::Set);
     }
     let waiting = ui::Spinner::start(&if kind.asks() {
-        format!("waiting for your answer about {}", kind.label())
+        format!("waiting for an answer about {}", kind.label())
     } else {
         format!("waiting for macOS to change {}", kind.label())
     });
@@ -502,7 +502,7 @@ impl<'a> Run<'a> {
             }
             Ok(stays) => {
                 self.stayed.extend(seen.type_id);
-                self.stays(kind, app, (old.as_deref().unwrap_or("no app"), stays));
+                self.stays(kind, app, (old.as_deref(), stays));
             }
         }
     }
@@ -514,30 +514,34 @@ impl<'a> Run<'a> {
         })?;
         if type_id.is_some_and(|t| self.stayed.iter().any(|s| s == t)) {
             return Err(
-                "macOS asked about this type a moment ago, and it stayed as it was".to_string(),
+                "macOS asked about this type a moment ago, and it remained unchanged".to_string(),
             );
         }
         if self.silent >= GIVES_UP {
             return Err(format!(
-                "not asked for, because the questions before it went unanswered; {} goes on with it",
+                "not asked for, because the questions before it were not answered; {} continues with it",
                 self.again
             ));
         }
         Ok(())
     }
 
-    fn stays(&mut self, kind: &Kind, app: &App, (old, outcome): (&str, Outcome)) {
+    fn stays(&mut self, kind: &Kind, app: &App, (old, outcome): (Option<&str>, Outcome)) {
+        let kept = match old {
+            Some(old) => format!("{old} remains the default app"),
+            None => "there is still no default app".to_string(),
+        };
         let again = format!("{} {}", self.again, shell_quote(&kind.to_string()));
         let new = app.name();
         let why = match outcome {
-            _ if !kind.asks() => format!("macOS did not take {new}, {old} stays"),
+            _ if !kind.asks() => format!("macOS did not take {new}, {kept}"),
             Outcome::Unanswered => {
                 self.silent += 1;
-                format!("stays with {old}, because {new} was not chosen within two minutes; if the question of macOS is still open, answering it changes the app at once, and {again} asks again")
+                format!("{kept}, because {new} was not chosen within two minutes; if the question of macOS is still open, answering it changes the app at once, and {again} asks again")
             }
             _ => {
                 self.silent = 0;
-                format!("stays with {old}, because the question of macOS was closed without a change; {again} asks again")
+                format!("{kept}, because the question of macOS was closed without a change; {again} asks again")
             }
         };
         self.miss(&kind.label(), &why);
@@ -580,8 +584,8 @@ impl<'a> Run<'a> {
 
 fn along_note(again: &str, kind: &Kind, (now, before): (&str, &str), page: bool) -> String {
     let what = match kind {
-        Kind::Browser => format!("the browser went along and is now {now}"),
-        _ => format!("{} went along and now open with {now}", kind.label()),
+        Kind::Browser => format!("the browser changed as well and is now {now}"),
+        _ => format!("{} changed as well and now open with {now}", kind.label()),
     };
     let command = format!("{again} {}", shell_quote(&kind.to_string()));
     let too = match page {
@@ -611,7 +615,7 @@ fn browser_note(
         None => String::new(),
     };
     Some(format!(
-        "the browser went along and is now {} instead of {}, because macOS keeps one app for it and {label} here{next}",
+        "the browser changed as well and is now {} instead of {}, because macOS keeps one app for it and {label} here{next}",
         now.name(),
         before.name()
     ))
@@ -764,7 +768,7 @@ fn browser_and_pages(mine: &[&Item], here: bool) -> Vec<String> {
 fn two_apps(a: &Item, b: &Item) -> String {
     let app = |i: &Item| i.raw.clone().unwrap_or_default();
     format!(
-        "{SECTION}: {} and {} are one type for macOS, so it opens both with the same app, and the repo names {} and {}; heimr leaves both alone until they agree",
+        "{SECTION}: {} and {} are one type for macOS, so it opens both with the same app, and the repo names {} and {}; heimr leaves both unchanged until they agree",
         a.kind,
         b.kind,
         app(a),
@@ -796,7 +800,7 @@ fn to_store(ctx: &Ctx, key: &str, e: &Entry) -> Result<String, String> {
             "{id} has no bundle id heimr could store; left as is"
         )),
         _ if listed.is_some() => Err(format!(
-            "no app opens it on this Mac; the entry in {CONFIG_FILE} stays"
+            "no app opens it on this Mac; the entry in {CONFIG_FILE} is kept"
         )),
         _ => Err(format!(
             "no app opens it on this Mac, and {CONFIG_FILE} has no word for that; left as is"

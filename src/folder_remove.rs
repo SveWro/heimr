@@ -213,9 +213,9 @@ impl Removal<'_> {
         }
         ui::note(match self.delete {
             Some(_) => {
-                "their copies leave the repository, and the files on this Mac go to the Trash"
+                "their copies are removed from the repository, and the files on this Mac are moved to the Trash"
             }
-            None => "their copies leave the repository, and the files on this Mac stay",
+            None => "their copies are removed from the repository, and the files on this Mac remain",
         });
         only_copy::tell_other_links(self.ctx, self.files.iter().map(|f| &f.copy));
         self.only.tell();
@@ -227,7 +227,7 @@ impl Removal<'_> {
         let here = |f: &&Held| ctx.sys.exists(&ctx.home.join(&f.rel));
         let here: Vec<&Held> = self.files.iter().filter(here).collect();
         if here.iter().any(|f| secrets::holds(ctx, &f.rel)) {
-            ui::note("some of the files hold the values of their references, and they keep them in the Trash until you empty it");
+            ui::note("some of the files hold the values of their references, and these files remain in the Trash until it is emptied");
         }
         let paths: Vec<_> = here.iter().map(|f| ctx.home.join(&f.rel)).collect();
         trash::put(ctx, &paths)?;
@@ -264,7 +264,7 @@ impl Removal<'_> {
             let left = self.files.len() - gone.len();
             return Err(e).with_context(|| {
                 format!(
-                    "{} of ~/{} stay in the repository",
+                    "{} of ~/{} remain in the repository",
                     n(left, "file", "files"),
                     self.rel
                 )

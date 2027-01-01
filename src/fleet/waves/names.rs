@@ -76,7 +76,7 @@ pub struct Undone<'a> {
 fn held_up(book: &Book, macs: &[&str]) -> Option<String> {
     (!macs.is_empty()).then(|| {
         format!(
-            "{} applied commit {} in the open rollout, which goes no further once that is taken back; {} ends it",
+            "{} applied commit {} in the open rollout, which does not continue once that is reverted; {} ends it",
             macs.join(", "),
             book.short(),
             ui::with_prefix(STOP)

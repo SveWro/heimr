@@ -297,7 +297,7 @@ fn several(setups: &[Setup]) -> anyhow::Error {
             format!("--project {}", crate::output::shell_quote(name))
         });
     ui::wrong_use(format!(
-        "heimr looks after several repositories on this Mac: {}\n`heimr {one} uninstall` takes one of them out, `heimr uninstall --all-projects` all",
+        "heimr manages several repositories on this Mac: {}\n`heimr {one} uninstall` takes one of them out, `heimr uninstall --all-projects` all",
         names.join(", ")
     ))
 }
@@ -705,7 +705,7 @@ pub fn open_work(ctx: &Ctx) -> Option<String> {
     let mut parts = Vec::new();
     let files = |list: Vec<String>| crate::output::n(list.len(), "file", "files");
     match lines(&["status", "--porcelain", "--untracked-files=all"]) {
-        None => return Some("Git could not say whether all of it is pushed".into()),
+        None => return Some("Git could not determine whether all of it is pushed".into()),
         Some(changed) if !changed.is_empty() => {
             parts.push(format!("{} not committed", files(changed)))
         }

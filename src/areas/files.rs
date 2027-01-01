@@ -279,7 +279,7 @@ fn link_in_the_way(ctx: &Ctx, id: &str) -> Option<String> {
             link.display()
         )),
         Way::Over(to) if !secrets::person(ctx) => Some(format!(
-            "it is a link to {}, and heimr puts a file in place of a link only while a person is at this Mac; `heimr apply files {}` in a terminal does that",
+            "it is a link to {}, and heimr puts a file in place of a link only while a user is at this Mac; `heimr apply files {}` in a terminal does that",
             to.leads,
             quoted_home(&format!("~/{id}"))
         )),
@@ -366,7 +366,7 @@ pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
             continue;
         };
         if !crate::ctx::safe_in_home(rel) {
-            anyhow::bail!("{rel:?} is not a path inside your home; nothing written");
+            anyhow::bail!("{rel:?} is not a path inside the home folder; nothing written");
         }
         if let Some(link) = copies::mac_link(ctx, rel) {
             done.notes.push(format!(
@@ -380,7 +380,7 @@ pub fn put_back(ctx: &Ctx, sel: &[&PutBack]) -> Result<Done> {
             Ok(kept) => {
                 if kept {
                     done.notes.push(format!(
-                        "{}: the version heimr took back is in the Trash, because heimr found no copy like it in the repository or its last commit",
+                        "{}: the version that was on this Mac before the undo is in the Trash, because heimr found no copy like it in the repository or its last commit",
                         p.entry.label
                     ));
                 }
@@ -536,7 +536,7 @@ fn unmerged_entry(ctx: &Ctx, rel: &str, unmerged: &[PathBuf]) -> Result<Option<E
     };
     let repo = ctx.sys.read(&copy.path)?.unwrap_or_default();
     let note = format!(
-        "Git could not merge {}/{rel}, so heimr leaves it alone until that is settled",
+        "Git could not merge {}/{rel}, so heimr leaves it unchanged until that is settled",
         copies::layer_rel(ctx, &copy.layer)
     );
     let why = (Unreadable::Unmerged, note);

@@ -109,7 +109,7 @@ fn called_now(ctx: &Ctx, name: &str) -> Vec<String> {
 pub(crate) fn warn_about_earlier(ctx: &Ctx, name: &str, except: Option<&str>) {
     let since = crate::projects::SINCE;
     let until_then = match renames::ends_of(ctx, name) {
-        Some(_) => format!("heimr on that Mac holds back until then, but one that is older than {since} takes the new section of {name} for its own and has to be updated first"),
+        Some(_) => format!("heimr on that Mac changes nothing until then, but one that is older than {since} takes the new section of {name} for its own and has to be updated first"),
         None => format!("without a note of that rename in the repository, heimr on that Mac takes the new section of {name} for its own until then"),
     };
     for now in called_now(ctx, name) {
@@ -127,7 +127,7 @@ fn warn_about_the_one_before(ctx: &Ctx, name: &str) {
     let renamed = renames::ends_of(ctx, name).is_some() || !called_now(ctx, name).is_empty();
     if !renamed && past::had_section(ctx, name) {
         ui::warn(&format!(
-            "an earlier commit had {} too; if another Mac still goes by that name, it takes the new section for its own, so run `heimr uninstall` there first or give the new one another name",
+            "an earlier commit had {} too; if another Mac still uses that name, it takes the new section for its own, so run `heimr uninstall` there first or give the new one another name",
             Group::Machine.header(name)
         ));
     }
@@ -200,7 +200,9 @@ pub fn list(ctx: &Ctx, json: bool) -> Result<i32> {
         );
         ui::done(
             Mark::Skip,
-            &format!("{CONFIG_FILE} has no [machine] sections, so every Mac gets the shared part."),
+            &format!(
+                "{CONFIG_FILE} has no [machine] sections, so every Mac receives the shared part."
+            ),
         );
         return Ok(0);
     }
@@ -287,7 +289,7 @@ pub fn add(ctx: &Ctx, add: &Add) -> Result<i32> {
         let back = folders::places_in(&ctx.config, &Layer::Machine(old.clone()));
         format!(": {header} was renamed to {now}, and {CONFIG_FILE} does not have that rename any more, so move them back to {} if they are still for {old}", back.join(" or "))
     });
-    let whose = whose.unwrap_or_else(|| format!(", and {name} gets them"));
+    let whose = whose.unwrap_or_else(|| format!(", and {name} receives them"));
     for place in waiting {
         ui::note(&format!("{place}{whose}"));
     }
@@ -298,7 +300,7 @@ pub fn add(ctx: &Ctx, add: &Add) -> Result<i32> {
         ));
     }
     if name == ctx.machine {
-        ui::hint("heimr plan", "shows what this Mac would get");
+        ui::hint("heimr plan", "shows what this Mac would receive");
     } else {
         saved(
             ctx,

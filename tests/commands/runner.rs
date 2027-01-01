@@ -313,8 +313,8 @@ fn the_password_prompt_names_the_reason_once() {
 fn touch_id_is_promised_only_where_it_can_answer() {
     let sys = FakeSystem::new("TestMac");
     let pam = Path::new("/etc/pam.d/sudo_local");
-    let touch = "macOS asks for Touch ID or your password";
-    let password = "macOS asks for your password";
+    let touch = "macOS asks for Touch ID or the password";
+    let password = "macOS asks for the password";
     assert_eq!(heimr::runner::answer_with(&sys), password);
     sys.add_file(pam, b"auth       sufficient     pam_tid.so\n");
     assert_eq!(heimr::runner::answer_with(&sys), touch);
@@ -957,7 +957,7 @@ fn admin_prompt_scenario() {
 fn the_admin_prompt_names_heimr_the_step_and_touch_id() {
     let out = printed!("admin_prompt_scenario");
     assert!(
-        out.contains("INFO  updating 100% Orange Juice from the App Store needs administrator rights; macOS asks for Touch ID or your password"),
+        out.contains("INFO  updating 100% Orange Juice from the App Store needs administrator rights; macOS asks for Touch ID or the password"),
         "{out}"
     );
     assert!(

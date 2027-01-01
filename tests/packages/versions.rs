@@ -205,7 +205,7 @@ fn homebrew_reports_what_is_installed_and_what_is_offered() {
     assert_eq!(
         versions(&inst, "cask/blank").newer().as_deref(),
         Some("2.0 installed, 2.1 available"),
-        "a placeholder bundle version says nothing"
+        "a placeholder bundle version shows nothing"
     );
     assert_eq!(versions(&inst, "formula/jq").newer(), None);
     assert_eq!(versions(&inst, "cask/me/mac/nova@12").newer(), None);
@@ -418,7 +418,7 @@ fn hints_offer_only_commands_that_do_what_they_say() {
             false
         ),
         ["heimr capture packages cask/pinta | records the folder the app is in, so apply can offer Homebrew's version"],
-        "apply leaves an app alone when it sits in a different folder from its entry"
+        "apply leaves an app unchanged when it is located in a different folder from its entry"
     );
 }
 
@@ -531,7 +531,7 @@ fn upgrade_takes_what_is_behind_with_its_dependencies_and_checks_the_result() {
     assert_eq!(
         upgrades,
         [FORMULAE, CASKS],
-        "the app installed by hand, the pinned cask and the held formula stay"
+        "the app installed by hand, the pinned cask and the held formula remain"
     );
 }
 
@@ -591,7 +591,11 @@ fn a_filter_upgrades_only_what_it_names_and_no_quit_reaches_homebrew() {
         .into_iter()
         .filter(|c| c.starts_with("brew upgrade"))
         .collect();
-    assert_eq!(upgrades, [one], "a filter leaves the dependencies alone");
+    assert_eq!(
+        upgrades,
+        [one],
+        "a filter leaves the dependencies unchanged"
+    );
 }
 
 #[test]

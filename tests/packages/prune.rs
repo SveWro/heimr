@@ -183,7 +183,7 @@ fn zap_moves_the_leftovers_in_the_home_folder_and_nothing_else() {
         assert!(!exists(&sys, f), "{f} is a leftover the cask names");
     }
     for f in [OTHER_CACHE, FOREIGN_CACHE, OUTSIDE, MODELS, ABOVE] {
-        assert!(exists(&sys, f), "{f} must stay");
+        assert!(exists(&sys, f), "{f} must remain");
     }
     let calls = trashed(&sys);
     assert!(
@@ -528,11 +528,8 @@ fn zap_names_a_listed_cask_whose_leftovers_it_does_not_know() {
     let unknown = "heimr does not know which leftovers me/mac/tool may have, so";
     for (part, then) in [
         (preview, "check that nothing above belongs to it"),
-        (removal, "look in the Trash if something of it is missing"),
-        (
-            brewed,
-            "it cannot tell whether Homebrew deletes any of them",
-        ),
+        (removal, "check the Trash if something of it is missing"),
+        (brewed, "Homebrew may delete some of them"),
     ] {
         assert!(part.contains(&format!("{unknown} {then}")), "{out}");
     }
@@ -798,7 +795,7 @@ fn prune_names_the_base_and_the_way_that_works_there() {
     ] {
         assert!(out.contains(said), "{said}: {out}");
     }
-    assert!(!out.contains("take it out of heimr.toml"), "{out}");
+    assert!(!out.contains("remove it from heimr.toml"), "{out}");
     assert_eq!(out.matches("exit 2, 0 removals").count(), 2, "{out}");
 }
 
@@ -1446,7 +1443,7 @@ fn unread_taps_scenario() {
 #[test]
 fn a_tap_homebrew_does_not_list_is_not_called_unknown() {
     let out = printed!("unread_taps_scenario");
-    let said = "could not read what is installed from your taps";
+    let said = "could not read what is installed from the taps";
     assert_eq!(out.matches(said).count(), 2, "{out}");
     assert_eq!(out.matches("exit 1").count(), 2, "{out}");
 }
@@ -2053,7 +2050,7 @@ fn leftovers_stay_when_the_app_could_not_go() {
         1
     );
     for f in [SUPPORT, CACHE, SHIPIT] {
-        assert!(exists(&sys, f), "{f} went although the app stayed");
+        assert!(exists(&sys, f), "{f} went although the app remained");
     }
     assert_eq!(trashed(&sys).len(), 1, "{:?}", sys.calls());
 }
@@ -2072,7 +2069,7 @@ fn leftovers_stay_when_trash_reports_success_but_the_app_is_still_there() {
     );
     assert!(exists(&sys, &format!("{APP}/Contents/Info.plist")));
     for f in [SUPPORT, CACHE, SHIPIT] {
-        assert!(exists(&sys, f), "{f} went although the app stayed");
+        assert!(exists(&sys, f), "{f} went although the app remained");
     }
 }
 
@@ -2380,7 +2377,7 @@ fn copies_scenario() {
 fn every_app_gets_one_line() {
     let out = printed!("copies_scenario");
     assert!(
-        out.contains("/Applications/p4merge.app, /Applications/p4v.app, ~/Applications/p4merge.app go to the Trash"),
+        out.contains("/Applications/p4merge.app, /Applications/p4v.app, ~/Applications/p4merge.app are moved to the Trash"),
         "{out}"
     );
     assert_eq!(out.matches("p4merge is in the Trash").count(), 1, "{out}");
@@ -2511,10 +2508,10 @@ fn no_home_scenario() {
 fn without_a_home_folder_the_preview_says_so() {
     let out = printed!("no_home_scenario");
     assert!(
-        out.contains("left in place, because heimr cannot tell which folder is your home: /Library/Application Support/LM Studio"),
+        out.contains("left in place, because heimr cannot determine where the home folder is: /Library/Application Support/LM Studio"),
         "{out}"
     );
-    assert!(!out.contains("outside your home folder"), "{out}");
+    assert!(!out.contains("outside the home folder"), "{out}");
 }
 
 fn cask_index(sys: &FakeSystem, token: &str, names: &[&str], apps: &[&str]) {
@@ -2585,7 +2582,7 @@ fn stays_scenario() {
 fn the_preview_says_why_the_leftovers_stay() {
     let out = printed!("stays_scenario");
     assert!(
-        out.contains("left in place, because /Applications/Utilities/p4merge.app of the same cask stays on this Mac: ~/.p4qt"),
+        out.contains("left in place, because /Applications/Utilities/p4merge.app of the same cask remains on this Mac: ~/.p4qt"),
         "{out}"
     );
     assert!(!out.contains("--zap moves these leftovers"), "{out}");
@@ -2808,7 +2805,7 @@ fn the_preview_names_the_app_its_leftovers_and_the_command() {
     );
     assert!(
         out.contains(
-            "LM Studio has 3 leftovers in your home folder; --zap moves them to the Trash as well"
+            "LM Studio has 3 leftovers in the home folder; --zap moves them to the Trash as well"
         ),
         "{out}"
     );
@@ -2834,7 +2831,7 @@ fn the_zap_preview_lists_what_goes_and_what_stays() {
     );
     assert!(
         out.contains(
-            "left in place, outside your home folder: /Library/Application Support/LM Studio"
+            "left in place, outside the home folder: /Library/Application Support/LM Studio"
         ),
         "{out}"
     );
@@ -2965,7 +2962,7 @@ fn prune_respects_manage_and_protects_ignored_packages() {
     assert!(bf.contains("brew \"3dxware\""), "{bf}");
     assert!(
         !bf.contains("ghost-cask"),
-        "ignored names that are not installed stay out of the Brewfile: {bf}"
+        "ignored names that are not installed remain out of the Brewfile: {bf}"
     );
     assert!(!bf.contains("999"), "{bf}");
 }

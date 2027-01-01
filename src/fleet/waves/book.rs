@@ -113,11 +113,11 @@ impl Mac {
             Turn::Done => or("applied"),
             Turn::Failed => or("failed"),
             Turn::TakenBack if self.unsure => format!(
-                "{}, and may have been taken back since; heimr cannot tell whether an undo there took this commit back",
+                "{}, and may have been reverted since; heimr cannot determine whether an undo there reverted this commit",
                 or("applied")
             ),
-            Turn::TakenBack => format!("{}, taken back since", or("applied")),
-            Turn::NoRequest => format!("got no request: {}", self.said),
+            Turn::TakenBack => format!("{}, reverted since", or("applied")),
+            Turn::NoRequest => format!("received no request: {}", self.said),
             Turn::Skipped => format!("skipped: {}", self.said),
             Turn::Asked if self.seq == 0 => {
                 "no answer; heimr was cut off while it asked, so that Mac may or may not have applied"
@@ -128,7 +128,7 @@ impl Mac {
                 let mut text = format!("{said}; the connection broke while heimr sent the request, so that Mac may or may not have applied");
                 if self.expires > now {
                     let until = agent::local_time(self.expires);
-                    text.push_str(&format!(", and a request that arrived stays valid until {until}"));
+                    text.push_str(&format!(", and a request that arrived remains valid until {until}"));
                 }
                 text
             }
@@ -136,7 +136,7 @@ impl Mac {
                 format!("{}; the request has expired", or("no answer"))
             }
             Turn::Asked => format!(
-                "{}; the request stays valid until {}",
+                "{}; the request remains valid until {}",
                 or("no answer yet"),
                 agent::local_time(self.expires)
             ),
@@ -193,7 +193,7 @@ fn named_left(left: &[String]) -> String {
     let unnamed = remote::left_unnamed(left);
     let listed = &left[..left.len() - usize::from(unnamed > 0)];
     if listed.is_empty() {
-        return format!("{unnamed} left there; heimr status on that Mac says why");
+        return format!("{unnamed} left there; heimr status on that Mac shows the reason");
     }
     let (mut lines, others): (Vec<&String>, Vec<&String>) =
         listed.iter().partition(|l| remote::left_undecided(l));
@@ -256,14 +256,14 @@ impl Book {
         };
         let damaged = || {
             anyhow::anyhow!(
-                "{} is damaged, so heimr cannot tell which Macs a rollout has reached; heimr fleet status shows what each Mac has, and moving the file away lets a new rollout start",
+                "{} is damaged, so heimr cannot determine which Macs a rollout has reached; heimr fleet status shows what each Mac has, and moving the file away lets a new rollout start",
                 ui::tilde(&ctx.home, &path)
             )
         };
         let loose: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| damaged())?;
         if loose["heimr"].as_u64().is_some_and(|v| v > FORMAT.into()) {
             anyhow::bail!(
-                "a newer heimr started the rollout in {}; go on with that one",
+                "a newer heimr started the rollout in {}; continue with that one",
                 ui::tilde(&ctx.home, &path)
             );
         }
@@ -383,7 +383,7 @@ impl Book {
         if a.waits || waits_there(&self.terms.areas, seen) {
             return Mac::with(
                 Turn::Failed,
-                "nobody was logged in at its screen, so its settings still wait",
+                "no user was logged in at its screen, so its settings still wait",
             );
         }
         if let Some(why) = nothing_applied(a, &self.terms.areas) {
@@ -508,7 +508,7 @@ impl Book {
             Ok(look) => look,
             Err(e) => {
                 ui::warn(&format!(
-                    "heimr could not look for new answers, so what follows is what it knew before: {e:#}"
+                    "heimr could not look for new answers, so the following shows the last known answers: {e:#}"
                 ));
                 return;
             }

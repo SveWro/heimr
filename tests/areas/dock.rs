@@ -1918,7 +1918,7 @@ fn plan_names_the_app_that_joins_the_dock_scenario() {
 fn plan_names_the_app_that_joins_the_dock() {
     let out = printed!("plan_names_the_app_that_joins_the_dock_scenario");
     assert!(
-        out.contains("/Applications/Rectangle.app goes into the Dock as soon as it is installed"),
+        out.contains("/Applications/Rectangle.app is added to the Dock as soon as it is installed"),
         "{out}"
     );
 }

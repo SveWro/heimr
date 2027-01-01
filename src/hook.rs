@@ -386,7 +386,7 @@ pub fn install(
                 .unwrap_or_default();
             if calls_heimr(&text) && names_no_state(&text, state_file) {
                 bail!(
-                    "{} is a pre-commit hook of your own and stays untouched; it calls heimr {}",
+                    "{} is a pre-commit hook that heimr did not install, so heimr leaves it unchanged; it calls heimr {}",
                     file.display(),
                     new_line(sys, repo, state_file)
                 )
@@ -395,7 +395,7 @@ pub fn install(
                 return Ok(file);
             }
             bail!(
-                "{} is a pre-commit hook of your own and stays untouched; add this line to it: {}",
+                "{} is a pre-commit hook that heimr did not install, so heimr leaves it unchanged; add this line to it: {}",
                 file.display(),
                 own_line(&repo_prefix(sys, repo), state_file)
             )
@@ -436,7 +436,7 @@ pub fn uninstall(sys: &dyn System, repo: &Path) -> Result<i32> {
             crate::ui::done(
                 crate::ui::Mark::Warn,
                 &format!(
-                    "{} is not heimr's hook and stays untouched.",
+                    "{} is not heimr's hook and remains untouched.",
                     file.display()
                 ),
             );
@@ -466,7 +466,7 @@ pub fn describe(sys: &dyn System, repo: &Path, state_file: Option<PathBuf>) -> S
     let other = other.as_deref();
     match path(sys, repo).and_then(|f| Ok((state(sys, &f)?, f))) {
         Ok((HookState::Ours, f)) if !has_the_state(&text_of(sys, &f), other) => format!(
-            "installed, but not for the state file heimr uses here, so it does not know every value heimr filled in; `{}` writes it again",
+            "installed, but not for the state file heimr uses here, so it has no record of some values heimr filled in; `{}` writes it again",
             crate::ui::with_prefix("heimr hook install")
         ),
         Ok((HookState::Ours, _)) => "installed, every commit in this clone is checked".into(),
@@ -478,9 +478,9 @@ pub fn describe(sys: &dyn System, repo: &Path, state_file: Option<PathBuf>) -> S
             let text = text_of(sys, &f);
             if calls_heimr(&text) {
                 let call = call(sys, repo, (&text, other));
-                format!("your own pre-commit hook, which {call}")
+                format!("a pre-commit hook that heimr did not install, which {call}")
             } else {
-                format!("your own pre-commit hook without `{LINE}`")
+                format!("a pre-commit hook that heimr did not install, without the line `{LINE}`")
             }
         }
         Err(e) => match shared_hook_that_calls_heimr(sys, repo) {

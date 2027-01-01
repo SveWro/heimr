@@ -159,7 +159,7 @@ fn source(ctx: &Ctx, file: Option<&str>) -> Result<Source> {
         return Err(too_large(&shown));
     }
     let bytes = ctx.sys.read(&path)?;
-    let bytes = bytes.with_context(|| format!("{shown} is gone"))?;
+    let bytes = bytes.with_context(|| format!("{shown} no longer exists"))?;
     Ok(Source {
         text: text_of(&shown, bytes)?,
         typed: shell_quote(&shown),
@@ -262,7 +262,7 @@ fn tell(ctx: &Ctx, plan: &Plan) {
     let foreign: Vec<&str> = plan.new_taps().map(|f| f.name.as_str()).collect();
     if !foreign.is_empty() {
         ui::warn(&format!(
-            "Homebrew runs code from {} {} when it installs from there; heimr trusts no tap for you, so look at what they offer first",
+            "Homebrew runs code from {} {} when it installs from there; heimr trusts no tap automatically, so check the contents first",
             if foreign.len() == 1 { "the tap" } else { "the taps" },
             foreign.join(", ")
         ));
@@ -338,7 +338,7 @@ fn write<'a>(ctx: &Ctx<'a>, plan: &Plan) -> Result<Ctx<'a>> {
     }
     if !plan.starts.is_empty() && service_commands::first_in_repo(ctx) {
         ui::note(&format!(
-            "a heimr older than {SINCE} does not know [services] and applies nothing until it is updated"
+            "a heimr older than {SINCE} does not support [services] and applies nothing until it is updated"
         ));
     }
     ctx.save_doc(&doc)?;

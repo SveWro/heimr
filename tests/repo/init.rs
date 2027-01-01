@@ -367,7 +367,7 @@ fn remote_and_agent_status_work_with_a_config_that_does_not_parse() {
         let text = said(&o);
         assert!(o.status.success(), "{args:?}: {text}");
         assert!(
-            text.contains("this command does not need the repository and goes on without it"),
+            text.contains("this command does not need the repository and continues without it"),
             "{text}"
         );
     }
@@ -655,7 +655,7 @@ fn init_new_starts_on_the_empty_default_branch_despite_other_branches() {
     assert_eq!(
         branch.trim(),
         "master",
-        "--new stays on the empty default branch"
+        "--new remains on the empty default branch"
     );
 }
 

@@ -85,7 +85,7 @@ impl Git {
         }
         if !chosen.is_empty() {
             ui::note(&format!(
-                "{} changed in the settings of this repository while heimr was running, so heimr leaves that as it is",
+                "{} changed in the settings of this repository while heimr was running, so heimr leaves that unchanged",
                 agent::listing(&chosen)
             ));
         }
@@ -123,7 +123,7 @@ impl Before {
     pub(super) fn put_back(&self, ctx: &Ctx, signer: &Signer) -> bool {
         if let Err(e) = self.settings_back(ctx, signer) {
             ui::warn(&format!(
-                "the earlier key could not be put back: {e:#}; `heimr fleet key` chooses the key for requests"
+                "the earlier key could not be restored: {e:#}; `heimr fleet key` chooses the key for requests"
             ));
             return false;
         }
@@ -179,6 +179,6 @@ fn tell_commits(ctx: &Ctx, commits: &[String], signer: &Signer) {
         agent::listing(commits),
         if one { "is" } else { "are" },
         describe_line(&signer.line),
-        if one { "stays" } else { "stay" },
+        if one { "remains" } else { "remain" },
     ));
 }

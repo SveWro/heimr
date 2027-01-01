@@ -164,7 +164,7 @@ fn show_list(ctx: &Ctx, rows: &[JsonService], silent: bool) {
             r.name.to_string(),
             r.kind.to_string(),
             r.layer.clone().unwrap_or_else(|| "not in the repo".into()),
-            r.state.clone().unwrap_or_else(|| "left alone".into()),
+            r.state.clone().unwrap_or_else(|| "left unchanged".into()),
             r.note.clone().unwrap_or_default(),
         ]);
     }
@@ -263,7 +263,7 @@ impl<'a> Finder<'a> {
         let formula = self.is_formula(short(&plain_name(typed)));
         match (formula, self.has_plist(typed)) {
             (true, true) => Err(ui::wrong_use(format!(
-                "{typed:?} is both a formula and a launch agent; --brew or --agent says which one you mean"
+                "{typed:?} is both a formula and a launch agent; --brew or --agent selects one of the two"
             ))),
             (true, false) => Ok(ServiceKind::Brew),
             (false, true) => Ok(ServiceKind::Agent),
@@ -382,13 +382,13 @@ impl<'a> Finder<'a> {
         let mut notes = Vec::new();
         if copy.is_none() && here {
             notes.push(format!(
-                "heimr does not manage ~/{rel} yet, so other Macs do not get it; heimr files add {} changes that",
+                "heimr does not manage ~/{rel} yet, so other Macs do not receive it; heimr files add {} changes that",
                 shell_quote(&format!("~/{rel}"))
             ));
         }
         if copy.is_none() && !here {
             notes.push(format!(
-                "there is no ~/{rel} yet, and until there is, heimr leaves the agent alone"
+                "there is no ~/{rel} yet, and until there is, heimr leaves the agent unchanged"
             ));
         }
         Ok(Found {
@@ -469,7 +469,7 @@ pub fn add(ctx: &Ctx, state: &mut State, named: Named, to: Option<&str>) -> Resu
     let changed = doc.to_string() != before;
     if changed && first_in_repo(ctx) {
         ui::note(&format!(
-            "a heimr older than {SINCE} does not know [services] and applies nothing until it is updated"
+            "a heimr older than {SINCE} does not support [services] and applies nothing until it is updated"
         ));
     }
     if changed {
@@ -574,7 +574,7 @@ fn hit(ctx: &Ctx, doc: &DocumentMut, typed: &str, kind: Option<ServiceKind>) -> 
         .collect();
     if hits.len() > 1 {
         return Err(ui::wrong_use(format!(
-            "{typed:?} is listed as a service of Homebrew and as a launch agent; --brew or --agent says which one you mean"
+            "{typed:?} is listed as a service of Homebrew and as a launch agent; --brew or --agent selects one of the two"
         )));
     }
     if hits.is_empty() && kind != Some(ServiceKind::Agent) {
@@ -704,7 +704,7 @@ pub fn remove(
         removed_line(hit, &removed, out.as_ref());
         taken += usize::from(!removed.is_empty() || out.is_some());
         if place.applies(ctx, &doc, &ctx.chain()) {
-            ui::note(&format!("this Mac still gets {}", hit.label()));
+            ui::note(&format!("{} is still set for this Mac", hit.label()));
         } else {
             gone.push(hit);
         }
@@ -717,7 +717,7 @@ pub fn remove(
     let code = after_removal(ctx, &gone, stop)?;
     let kept = stop && gone.len() < plans.len();
     if kept {
-        ui::warn("what this Mac still gets was not stopped");
+        ui::warn("what is still set for this Mac was not stopped");
     }
     let count = n(taken, "service", "services");
     match taken {
@@ -805,7 +805,7 @@ fn flag_for(kind: ServiceKind) -> &'static str {
 fn unable(ctx: &Ctx) -> Option<Failure> {
     if let Some(off) = switched_off(ctx, AreaKind::Services) {
         return Some(Failure {
-            what: "heimr leaves services alone on this Mac".into(),
+            what: "heimr leaves services unchanged on this Mac".into(),
             why: vec![off],
             commands: Vec::new(),
         });
@@ -839,13 +839,13 @@ fn target(
         || services::own_agents(ctx).iter().any(|l| l == typed);
     match (formula, ours && wanted(ServiceKind::Agent)) {
         (Some(_), true) => Err(ui::wrong_use(format!(
-            "{typed:?} is both a service of Homebrew and a launch agent; --brew or --agent says which one you mean"
+            "{typed:?} is both a service of Homebrew and a launch agent; --brew or --agent selects one of the two"
         ))),
         (Some(name), false) => Ok((ServiceKind::Brew, name)),
         (None, true) => Ok((ServiceKind::Agent, typed.to_string())),
         (None, false) if wanted(ServiceKind::Agent) && finder.has_plist(typed) => {
             Err(ui::not_found(format!(
-                "heimr does not look after the launch agent {typed}; heimr services add {} lists it first",
+                "heimr does not manage the launch agent {typed}; heimr services add {} lists it first",
                 shell_quote(typed)
             )))
         }
@@ -1000,7 +1000,7 @@ fn still_listed(ctx: &Ctx, state: &mut State, id: &EntryId) -> Result<()> {
                 flag_for(*kind),
                 shell_quote(name)
             ),
-            "takes it out of the repo",
+            "removes it from the repo",
         );
     }
     Ok(())

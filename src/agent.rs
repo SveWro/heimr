@@ -302,7 +302,7 @@ pub fn key(ctx: &Ctx) -> Result<i32> {
     ui::line(&line);
     ui::blank();
     ui::note(&format!(
-        "add the line above as a deploy key with write access to {}; write access lets the agent publish its report, and the branch protection of your Git host can keep deploy keys off the main branch",
+        "add the line above as a deploy key with write access to {}; write access lets the agent publish its report, and the branch protection of the Git host can keep deploy keys off the main branch",
         url.as_deref().unwrap_or("the repository")
     ));
     ui::blank();
@@ -378,7 +378,7 @@ fn key_hints(ctx: &Ctx, shown: &str) {
     ui::hints(&[
         (
             install_command(&kept),
-            "lets the agent and the poll use this key; git in your terminal keeps your own keys"
+            "lets the agent and the poll use this key; git in the terminal continues to use the keys of the SSH setup"
                 .to_string(),
         ),
         (
@@ -482,7 +482,7 @@ pub fn validate_allow(list: &[String]) -> Result<()> {
             }
             Some(k) if !k.unattended() => {
                 return Err(ui::wrong_use(format!(
-                    "the agent never applies {a} unattended ({} stay with a person)",
+                    "the agent never applies {a} unattended ({} are left to a user)",
                     areas::names(&never_unattended())
                 )))
             }
@@ -666,7 +666,7 @@ fn fetch(ctx: &Ctx, policy: &Policy, source: Option<&remote::Source>) -> Output 
 }
 
 pub const NO_BRANCH: &str = "no branch is checked out there";
-pub const BRANCH_WAY: &str = "`git switch <branch>` in the repository on that Mac goes back to one";
+pub const BRANCH_WAY: &str = "`git switch <branch>` in the repository on that Mac returns to one";
 pub const NOT_PUSHED: &str = "it has commits that are not pushed";
 pub const PUSH_WAY: &str = "run heimr commit --push on that Mac and then heimr sync on this one";
 pub const NO_UPSTREAM: &str = "the branch there follows none on the Git host";
@@ -674,7 +674,7 @@ pub const STEP_OPEN: &str = " is not finished there";
 pub const STEP_WAY: &str = "finish or abort it on that Mac";
 const FETCH_FAILED: &str = "git fetch failed";
 pub const FETCH_FAILS: &str = "its fetches have failed since";
-pub const UPSTREAM_WAY: &str = "`git switch <branch>` in the repository on that Mac goes to one that does, and `git branch -u origin/<branch>` makes this one follow it";
+pub const UPSTREAM_WAY: &str = "`git switch <branch>` in the repository on that Mac switches to one that does, and `git branch -u origin/<branch>` makes this one follow it";
 
 fn short(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
@@ -734,7 +734,7 @@ fn update_repo(
         note_open_step(step, report);
     } else if !update.git(&["symbolic-ref", "-q", "HEAD"])?.ok() {
         report.notes.push(format!(
-            "{NO_BRANCH}, so new commits do not arrive; `git -C {} switch <branch>` goes back to one",
+            "{NO_BRANCH}, so new commits do not arrive; `git -C {} switch <branch>` returns to one",
             crate::output::shell_quote(&ctx.repo.to_string_lossy())
         ));
         report.behind = Some(NO_BRANCH.to_string());
@@ -760,7 +760,7 @@ fn note_followed(ctx: &Ctx, source: Option<&remote::Source>, report: &mut Report
 fn note_fetch(ctx: &Ctx, source: Option<&remote::Source>, fetched: &Output, report: &mut Report) {
     if let Some(gone) = source.and_then(|s| s.gone(ctx, fetched)) {
         report.notes.push(format!(
-            "{gone}, so new commits do not arrive; `heimr sync` on the agent's Mac says how to follow a renamed branch"
+            "{gone}, so new commits do not arrive; `heimr sync` on the agent's Mac shows how to follow a renamed branch"
         ));
         report.behind = Some(gone);
     } else if !fetched.ok() && !source.is_some_and(|s| s.waits_for_first_push(ctx, fetched)) {
@@ -798,7 +798,7 @@ pub fn fetch_way(why: &str, there: &str) -> String {
         format!("if no Git runs on {there}, delete that lock file")
     } else {
         format!(
-            "run heimr sync on {there}, which waits longer than the agent and shows what Git says"
+            "run heimr sync on {there}, which waits longer than the agent and shows the message from Git"
         )
     }
 }
@@ -833,7 +833,7 @@ fn unchecked_history(ctx: &Ctx, policy: &Policy) -> Result<Option<String>> {
     let base = repo::whole_commit(ctx.sys, &ctx.repo, &checked);
     let Some((base, commits)) = base.map_or(Ok(None), since)? else {
         return Ok(Some(format!(
-            "the last checked commit {} is no longer in the agent's repository, so heimr cannot tell which commits came in without a check; nothing applied; after a review, heimr agent install on the agent's Mac accepts the history as it is",
+            "the last checked commit {} is no longer in the agent's repository, so heimr cannot determine which commits came in without a check; nothing applied; after a review, heimr agent install on the agent's Mac accepts the history as it is",
             short(&checked)
         )));
     };
@@ -852,7 +852,7 @@ fn unchecked_history(ctx: &Ctx, policy: &Policy) -> Result<Option<String>> {
         && !(arrived && repo::newer(ctx, &base, "HEAD"))
     {
         return Ok(Some(format!(
-            "the agent's repository went back behind the last checked commit {}, so an older configuration would come back; nothing applied; after a review, heimr agent install on the agent's Mac accepts the history as it is",
+            "the agent's repository is now behind the last checked commit {}, so an older configuration would come back; nothing applied; after a review, heimr agent install on the agent's Mac accepts the history as it is",
             short(&base)
         )));
     }
@@ -1076,7 +1076,7 @@ fn upstream_tips(
         return Ok((vec![tip.to_string()], false));
     }
     report.notes.push(format!(
-        "the upstream branch went back from {} to {}; someone rewrote it, so newer commits the agent saw there are gone, and a signed fix among them does not arrive; after a review, heimr agent install on the agent's Mac accepts the branch as it is",
+        "the upstream branch moved back from {} to {}; it was rewritten, so newer commits the agent saw there are gone, and a signed fix among them does not arrive; after a review, heimr agent install on the agent's Mac accepts the branch as it is",
         short(&lost),
         short(tip)
     ));
@@ -1163,7 +1163,7 @@ impl Update<'_> {
         }
         let first = said.lines().map(str::trim).find(|l| !l.is_empty());
         if let Some(line) = first.filter(|_| !said.contains("would be overwritten")) {
-            return Ok(format!("Git says: {line}"));
+            return Ok(format!("Git reported: {line}"));
         }
         let changed = "files were changed and not committed";
         let named = said.lines().filter_map(|l| l.strip_prefix('\t'));
@@ -1253,7 +1253,7 @@ impl Update<'_> {
         } else {
             let why = self.why_not_forward(target, rewritten, &merged.stderr)?;
             report.notes.push(format!(
-                "cannot fast-forward to {upstream} because {why}; the agent's repository stays as it is until someone runs `heimr sync` on the agent's Mac"
+                "cannot fast-forward to {upstream} because {why}; the agent's repository remains unchanged until `heimr sync` is run on the agent's Mac"
             ));
             report.behind = Some(why);
         }
@@ -1289,7 +1289,7 @@ impl Update<'_> {
                     || ctx.config.root.machine.contains_key(&ctx.machine);
                 if listed_here && !names.is_empty() && !names.contains(&ctx.machine) {
                     anyhow::bail!(SectionGone(format!(
-                        "it has no {section} section any more (known: {}); if that Mac has a new name there, run `heimr sync` on the agent's Mac and then `heimr machine rename {old} <new name>`, otherwise put the section back",
+                        "it has no {section} section any more (known: {}); if that Mac has a new name there, run `heimr sync` on the agent's Mac and then `heimr machine rename {old} <new name>`, otherwise restore the section",
                         names.join(", "), section = crate::tomlutil::machine_header(&ctx.machine), old = crate::output::quoted_names(&[&ctx.machine]))));
                 }
                 c.desired_for(&ctx.machine)
@@ -1502,7 +1502,7 @@ fn sent_to(ctx: &Ctx, (kind, url): (&str, &str), headers: Option<&str>, news: &N
     }
     if headers.is_some() && !url.starts_with("https://") {
         ui::warn(&format!(
-            "notification target {url:?} is not https, so the header file does not go there; skipped"
+            "notification target {url:?} is not https, so the header file is not sent there; skipped"
         ));
         return Delivery::Settled;
     }
@@ -2088,7 +2088,7 @@ impl<'a> AgentRun<'a> {
         }
         if missing > 0 {
             report.notes.push(format!(
-                "{} could not be applied; the notes above say why",
+                "{} could not be applied; the notes above show the reason",
                 crate::output::n(missing, "entry", "entries")
             ));
         }
@@ -2343,7 +2343,7 @@ fn show_run(report: &Report) {
         ui::note(&format!("applied {key}"));
     }
     if !report.waiting.is_empty() {
-        ui::hint("heimr status", "shows what waits for you");
+        ui::hint("heimr status", "shows the entries that require a decision");
     }
     let mark = if report.ok {
         ui::Mark::Ok
@@ -2735,12 +2735,12 @@ pub fn lost_note(ctx: &Ctx, repo: &str) -> String {
 pub fn unanswered(ctx: &Ctx) -> Option<String> {
     let plist = plist_path(ctx);
     if !ctx.sys.exists(&plist) {
-        return Some("the agent is not installed, so nothing picks requests up; `heimr agent install` sets it up".into());
+        return Some("the agent is not installed, so no requests are processed; `heimr agent install` sets it up".into());
     }
     match owner(ctx, &plist)? {
         Owner::Here => None,
         Owner::Elsewhere(repo) => Some(format!(
-            "the agent on this Mac works for {}, so nothing picks requests up for this repository; `heimr agent install` takes it over",
+            "the agent on this Mac works for {}, so no requests are processed for this repository; `heimr agent install` takes it over",
             ui::tilde(&ctx.home, Path::new(&repo))
         )),
         Owner::Nowhere(repo) => Some(format!(
@@ -2941,7 +2941,7 @@ pub fn loads_at_login(ctx: &Ctx, label: &str, out: &Output) -> Result<()> {
         return Ok(());
     }
     ui::note(&format!(
-        "nobody is logged in at the screen, so launchd takes {label} only at the next login there; heimr agent install --background runs the agent until then"
+        "no user is logged in at the screen, so launchd takes {label} only at the next login there; heimr agent install --background runs the agent until then"
     ));
     Ok(())
 }
@@ -2957,7 +2957,7 @@ fn confirmed_targets(ctx: &Ctx) -> Result<BTreeMap<String, String>> {
         ));
     }
     if !ctx.interactive {
-        ui::note("reports go nowhere for now; heimr agent install in a terminal asks whether they may go there, and no flag answers that");
+        ui::note("reports are not sent anywhere at present; heimr agent install in a terminal asks whether they may be sent there, and no option answers that question");
         return Ok(BTreeMap::new());
     }
     let yes = ui::confirm("Send the reports there?", "no")?;
@@ -2975,7 +2975,7 @@ fn check_install(ctx: &Ctx, policy: &Policy) -> Result<()> {
     }
     validate_domains(&policy.domains).context("--domains")?;
     if policy.require_signed && policy.signers.is_none() {
-        bail!("--require-signed needs --signers with the allowed signers; without them Git would trust every key in your own Git and GPG setup");
+        bail!("--require-signed needs --signers with the allowed signers; without them Git would trust every key in the existing Git and GPG setup");
     }
     for path in [&policy.signers, &policy.notify_headers, &policy.git_key]
         .into_iter()
@@ -3076,7 +3076,7 @@ fn print_policy(ctx: &Ctx, policy: &Policy) {
             "git",
             match &policy.git_key {
                 Some(k) => format!("with its own key {k}"),
-                None => "with the keys of your SSH setup".to_string(),
+                None => "with the keys of the SSH setup".to_string(),
             },
         ),
         (
@@ -3107,7 +3107,9 @@ pub fn uninstall(ctx: &Ctx) -> Result<i32> {
         );
         ui::done(
             ui::Mark::Fail,
-            &format!("The agent on this Mac belongs to {repo}, so it stays; nothing was removed."),
+            &format!(
+                "The agent on this Mac belongs to {repo}, so it remains; nothing was removed."
+            ),
         );
         return Ok(1);
     }
@@ -3148,7 +3150,7 @@ pub fn take_down(ctx: &Ctx, going: &[&Ctx]) -> Result<Option<String>> {
     if let Some(repo) = &of_another {
         if !goes_along(&path, going) {
             ui::note(&format!(
-                "the agent on this Mac belongs to {repo} and stays"
+                "the agent on this Mac belongs to {repo} and remains"
             ));
         }
     } else {
@@ -3180,7 +3182,7 @@ pub fn take_down(ctx: &Ctx, going: &[&Ctx]) -> Result<Option<String>> {
 fn background_stays(daemon: Removal) -> Option<String> {
     match daemon {
         Removal::Gone => None,
-        Removal::Stays => Some("The background agent stays and still answers requests at the login window; heimr agent uninstall in a terminal removes it.".into()),
+        Removal::Stays => Some("The background agent remains and still answers requests at the login window; heimr agent uninstall in a terminal removes it.".into()),
         Removal::StillLoaded => Some(format!(
             "The background agent is still there: launchd keeps it loaded until the next restart. sudo launchctl bootout system/{} unloads it by hand.",
             crate::background::LABEL
@@ -3192,7 +3194,7 @@ fn tell_held(ctx: &Ctx, policy: &Policy, held: &[String]) {
     if held.is_empty() {
         return;
     }
-    ui::note(&format!("held for a person: {}", held.join(", ")));
+    ui::note(&format!("held for a user: {}", held.join(", ")));
     let held_as = |name: &str| {
         held.iter()
             .any(|label| label.starts_with(&format!("{name} ")))
@@ -3243,7 +3245,7 @@ pub fn status(ctx: &Ctx) -> Result<i32> {
     if !r.waiting.is_empty() {
         ui::blank();
         ui::note(&format!(
-            "waiting for a person, new or in conflict: {}",
+            "waiting for a user, new or in conflict: {}",
             r.waiting.join(", ")
         ));
     }
@@ -3284,21 +3286,21 @@ pub(crate) fn failing_fetches(r: &Report) -> Option<&str> {
 
 fn how_it_went(r: &Report) -> (ui::Mark, &'static str) {
     if !r.ok {
-        (ui::Mark::Warn, "needs a look")
+        (ui::Mark::Warn, "needs attention")
     } else if failing_fetches(r).is_some() {
-        (ui::Mark::Warn, "went through, but no new commits arrive")
+        (ui::Mark::Warn, "was completed, but no new commits arrive")
     } else if !r.unread.is_empty() {
         (
             ui::Mark::Warn,
-            "went through, but not everything could be read",
+            "was completed, but not everything could be read",
         )
     } else if r.notes.iter().any(|note| note.starts_with(FETCH_FAILED)) {
         (
             ui::Mark::Step,
-            "went through without new commits, because the fetch failed",
+            "was completed without new commits, because the fetch failed",
         )
     } else {
-        (ui::Mark::Ok, "went through")
+        (ui::Mark::Ok, "was completed")
     }
 }
 
@@ -3413,7 +3415,7 @@ fn report_facts(r: &Report) -> Vec<(String, String)> {
         (
             "applied".to_string(),
             format!(
-                "{}; root skipped {}, held for a person {}",
+                "{}; root skipped {}, held for a user {}",
                 r.applied.len(),
                 r.skipped_root.len(),
                 r.held.len()

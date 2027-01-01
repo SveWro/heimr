@@ -177,10 +177,12 @@ impl Area for Menubar {
             .filter_map(|e| extra_of(e))
             .find(|n| !valid_extra(n))
         {
-            anyhow::bail!("{bad:?} is not the name of a menu extra; the menu bar was left alone");
+            anyhow::bail!(
+                "{bad:?} is not the name of a menu extra; the menu bar was left unchanged"
+            );
         }
         let Some(mut list) = try_current_extras(ctx.sys) else {
-            anyhow::bail!("cannot read {DOMAIN}; the menu bar was left alone");
+            anyhow::bail!("cannot read {DOMAIN}; the menu bar was left unchanged");
         };
         for e in sel {
             let Some(name) = extra_of(e) else {

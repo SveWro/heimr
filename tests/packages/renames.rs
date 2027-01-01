@@ -738,7 +738,7 @@ fn a_formula_homebrew_does_not_read_is_named_in_prune_and_upgrade() {
     let out = printed!("untrusted_formula_scenario");
     for (line, times) in [
         (
-            "left alone: formula me/tap/tool; Homebrew does not read it",
+            "left unchanged: formula me/tap/tool; Homebrew does not read it",
             1,
         ),
         ("Nothing else to remove", 1),
@@ -1276,7 +1276,7 @@ fn a_name_the_base_ignores_scenario() {
 fn an_ignore_list_in_the_base_is_named_as_such() {
     let out = printed!("a_name_the_base_ignores_scenario");
     for line in [
-        "wget is on the ignore list in base.toml, so heimr upgrade leaves it alone; the same entry with a - in front",
+        "wget is on the ignore list in base.toml, so heimr upgrade leaves it unchanged; the same entry with a - in front",
         "wget is on the ignore list in base.toml, so --except changes nothing",
     ] {
         assert!(out.contains(line), "{line}\n{out}");
@@ -1289,11 +1289,11 @@ fn a_name_that_changes_nothing_is_told_why() {
     for line in [
         "openssl@3 has nothing newer",
         "openssl@3 has nothing newer, so --except changes nothing",
-        "wget is on the ignore list in heimr.toml, so heimr upgrade leaves it alone",
+        "wget is on the ignore list in heimr.toml, so heimr upgrade leaves it unchanged",
         "wget is on the ignore list in heimr.toml, so --except changes nothing",
-        "icu4c is pinned with brew pin, so heimr upgrade leaves it alone",
+        "icu4c is pinned with brew pin, so heimr upgrade leaves it unchanged",
         "icu4c is pinned with brew pin, so --except changes nothing",
-        "heimr upgrade leaves cowsay alone: npm installed it from a folder, a file or Git",
+        "heimr upgrade leaves cowsay unchanged: npm installed it from a folder, a file or Git",
         "No package on this Mac is named \"other/tap/node\"",
         "this Mac has formula/nodejs",
         "--except formula/docker names no package on this Mac",
@@ -1424,7 +1424,7 @@ fn a_token_in_the_address_of_a_tap_keeps_the_tap_and_its_packages_on_this_mac() 
         let error = heimr::search::add(&ctx, &mut state, name, options, "shared").unwrap_err();
         let error = format!("{error:#}");
         let why =
-            "the address of the tap me/tap on this Mac holds what looks like an npm token, so it stays on this Mac";
+            "the address of the tap me/tap on this Mac holds what looks like an npm token, so it remains on this Mac";
         assert!(error.contains(why), "{error}");
         assert!(!error.contains("npm_"), "{error}");
         assert_eq!(text(&sys), before, "{name}");
@@ -1835,5 +1835,5 @@ fn an_app_of_a_cask_listed_under_both_names_is_replaced_once() {
     assert_eq!(flat.matches("moves 1").count(), 2, "{out}");
     let counted = "Applied 0 of 2, 2 still differ.";
     assert_eq!(flat.matches(counted).count(), 2, "{out}");
-    assert!(!flat.contains("stays where it is"), "{out}");
+    assert!(!flat.contains("remains where it is"), "{out}");
 }

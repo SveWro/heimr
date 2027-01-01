@@ -95,17 +95,17 @@ impl Left {
         if !step.group.has(&ctx.config, &step.from) {
             let lie = if self.files.len() == 1 { "lies" } else { "lie" };
             return anyhow!(
-                "{old} was renamed to {new}, and {files} {lie} under the old name still, so {undone}\nmove what belongs to {new} to {after}, or take it out of the repository"
+                "{old} was renamed to {new}, and {files} {lie} under the old name still, so {undone}\nmove what belongs to {new} to {after}, or remove it from the repository"
             );
         }
         let commands = by_hand(ctx, &self.files, &format!("Files for {}", step.from));
         if self.is_gone {
             return anyhow!(
-                "{old} was renamed to {new}, which was removed since, and there is a {old} again, so heimr cannot tell whether it gets {files}, and {undone}\ntake what was for the old one out of the repository\ncommit what is for the new {old} with {commands}"
+                "{old} was renamed to {new}, which was removed since, and there is a {old} again, so heimr cannot determine whether {files} should go to it, and {undone}\nremove what was for the old one from the repository\ncommit what is for the new {old} with {commands}"
             );
         }
         anyhow!(
-            "{old} was renamed to {new}, and there is a {old} again, so heimr cannot tell which of the two gets {files}, and {undone}\nmove what belongs to {new} to {after}\ncommit what is for the new {old} with {commands}"
+            "{old} was renamed to {new}, and there is a {old} again, so heimr cannot determine to which of the two {files} should go, and {undone}\nmove what belongs to {new} to {after}\ncommit what is for the new {old} with {commands}"
         )
     }
 }
@@ -190,9 +190,9 @@ pub(super) fn question(ctx: &Ctx, steps: &[Renamed]) -> Question {
         ),
     };
     let mut ways = vec![
-        format!("if the rename lies in a stash, bring it back with `{git} stash pop` first"),
+        format!("if the rename lies in a stash, restore it with `{git} stash pop` first"),
         format!(
-            "if it was taken back, {moves}{} and run the command again",
+            "if it was reverted, {moves}{} and run the command again",
             taken_away(ctx, &files)
         ),
     ];
